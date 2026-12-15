@@ -346,6 +346,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       }
 
       async function markSent(jobId: string, record: CardRecord): Promise<void> {
+        // A newer card (a re-ask under a new stage) may have been noted while this one was on its way. Never mark that one sent.
+        const now = await ctx.state.get<CardRecord>(cardKey(jobId)).catch(() => undefined);
+        if (now && now.stageId !== record.stageId) return;
         await ctx.state.set(cardKey(jobId), { ...record, sent: true }).catch((err: unknown) => {
           ctx.log.warn(`channel-telegram: the approval card for job ${jobId} arrived, but that could not be noted, so it may be sent once more: ${err instanceof Error ? err.message : String(err)}`);
         });
@@ -449,6 +452,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
       }
       const resendEvery = cfg.resendCardsEverySec ?? 60;
+      if (typeof resendEvery !== 'number' || !Number.isFinite(resendEvery) || resendEvery < 0) {
+        throw new Error('channel-telegram: resendCardsEverySec must be a number of seconds, 0 or more (0 turns the timer off).');
+      }
       if (resendEvery > 0) {
         const timer = setInterval(queueResend, resendEvery * 1000);
         timer.unref();

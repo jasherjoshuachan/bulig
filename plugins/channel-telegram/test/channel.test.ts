@@ -22,6 +22,13 @@ describe('starting up', () => {
     await expect(boot(fake, { allowedChatIds: [] })).rejects.toThrow(/allowedChatIds/);
   });
 
+  it('refuses a resendCardsEverySec that is not 0 or more seconds', async () => {
+    for (const bad of [-1, Number.NaN, '60' as unknown as number]) {
+      const fake = await startFake();
+      await expect(boot(fake, { resendCardsEverySec: bad })).rejects.toThrow(/resendCardsEverySec/);
+    }
+  });
+
   it('is denied without the grant', async () => {
     const fake = await startFake();
     await expect(boot(fake, {}, { grants: false })).rejects.toThrow(/channel\.send:telegram/);

@@ -82,7 +82,14 @@ mkdir -p "$root/etc/bulig" "$root/etc/systemd/system/bulig-worker.service.d" "$r
 : >"$root/run/netns/bulig-worker"
 chmod 700 "$root/etc/bulig" "$root/var/lib/bulig-checks"
 printf 'postgres://bulig:pw@%%2Fvar%%2Frun%%2Fpostgresql:5436/bulig' >"$root/etc/bulig/pg-url"
-cp "$deploy/systemd/bulig-worker.service" "$deploy/systemd/bulig-pasta.service" "$root/etc/systemd/system/"
+cp "$deploy/systemd/bulig.service" "$deploy/systemd/bulig-worker.service" "$deploy/systemd/bulig-pasta.service" "$root/etc/systemd/system/"
+# The units' tools: a folder of stand-ins, put on each copied unit's PATH (the real units say /usr/local/bin:/usr/bin:/bin).
+toolbin="$work/toolbin"
+mkdir -p "$toolbin"
+for t in git gh claude; do printf '#!/bin/sh\nexit 0\n' >"$toolbin/$t"; chmod +x "$toolbin/$t"; done
+for u in bulig.service bulig-worker.service; do
+  sed -i.bak "s|^Environment=PATH=.*|Environment=PATH=$toolbin|" "$root/etc/systemd/system/$u" && rm -f "$root/etc/systemd/system/$u.bak"
+done
 printf '[Service]\nIPAddressDeny=2001:db8::10/128 203.0.113.10/32\n' >"$root/etc/systemd/system/bulig-worker.service.d/10-host-addresses.conf"
 cp "$root/etc/systemd/system/bulig-worker.service.d/10-host-addresses.conf" "$root/etc/systemd/system/bulig-pasta.service.d/"
 cat >"$root/var/lib/bulig-checks/precheck.snapshot" <<'DATA'
@@ -106,6 +113,29 @@ if [ "$(wc -l <"$log/fence" | tr -d ' ')" = "2" ]; then ok "and only those two c
 if ! grep -q "^warn" "$work/out"; then ok "no warnings when the drop-in matches the machine and no new listener appeared"; else bad "unexpected warnings: $(grep '^warn' "$work/out")"; fi
 if grep -q "ok    the fence holds" "$work/out"; then ok "and says so"; else bad "output: $(cat "$work/out")"; fi
 
+echo "the tools each unit runs"
+if grep -q "^ok    bulig.service finds git gh on its PATH, as bulig$" "$work/out" && grep -q "^ok    bulig-worker.service finds git claude on its PATH, as bulig-worker$" "$work/out"; then ok "it says both units find their tools"; else bad "output: $(cat "$work/out")"; fi
+echo 0 >"$log/psql-n"; : >"$log/setpriv"
+hrun || true
+if grep -q "^setpriv --reuid=bulig --regid=bulig --init-groups env -i PATH=$toolbin HOME=/nonexistent /bin/sh -c" "$log/setpriv" && grep -q "^setpriv --reuid=bulig-worker --regid=bulig-worker --init-groups env -i PATH=$toolbin " "$log/setpriv"; then ok "it looks as each unit's own user, on the PATH from that unit's file, with nothing else from the environment"; else bad "setpriv log: $(cat "$log/setpriv")"; fi
+mv "$toolbin/gh" "$work/gh.away"
+echo 0 >"$log/psql-n"
+expect_fail_msg "a kernel with no gh fails health, and says which tool and where it looked" "bulig.service cannot find gh on its PATH ($toolbin), as bulig" bash "$h" --wait 1 --no-fence
+mv "$work/gh.away" "$toolbin/gh"
+mv "$toolbin/claude" "$work/claude.away"; mv "$toolbin/git" "$work/git.away"
+echo 0 >"$log/psql-n"
+expect_fail_msg "a missing tool in the worker fails health too, and every missing one is named" "bulig-worker.service cannot find git claude on its PATH" bash "$h" --wait 1 --no-fence
+echo 0 >"$log/psql-n"
+bash "$h" --wait 1 --no-fence >"$work/out" 2>&1 || true
+if grep -q "bulig.service cannot find git on its PATH" "$work/out"; then ok "the kernel's missing git is named on its own line"; else bad "output: $(cat "$work/out")"; fi
+mv "$work/claude.away" "$toolbin/claude"; mv "$work/git.away" "$toolbin/git"
+cp "$root/etc/systemd/system/bulig.service" "$work/bulig.service.keep"
+sed -i.bak '/^Environment=PATH=/d' "$root/etc/systemd/system/bulig.service" && rm -f "$root/etc/systemd/system/bulig.service.bak"
+echo 0 >"$log/psql-n"; : >"$log/setpriv"
+hrun || true
+if grep -q "^setpriv --reuid=bulig --regid=bulig --init-groups env -i PATH=/usr/local/bin:/usr/bin:/bin " "$log/setpriv"; then ok "a unit file with no PATH line is checked on systemd's default PATH"; else bad "setpriv log: $(cat "$log/setpriv")"; fi
+cp "$work/bulig.service.keep" "$root/etc/systemd/system/bulig.service"
+
 echo "the database is the one the kernel's pg-url names"
 printf 'postgres://bulig:pw@%%2Fvar%%2Frun%%2Fpostgresql:5432/bulig' >"$root/etc/bulig/pg-url"
 echo 0 >"$log/psql-n"
@@ -117,10 +147,11 @@ echo 0 >"$log/psql-n"
 expect_fail_msg "a cluster that is down on the pg-url port fails" "is not online on port 5432" env STUB_CLUSTERS="18 main 5432 down postgres /x /y" bash "$h" --wait 1 --no-fence
 echo 0 >"$log/psql-n"; : >"$log/setpriv"
 expect_ok "a peer-only socket is read as the bulig OS user" env STUB_PEER_ONLY=1 STUB_CLUSTERS="18 main 5432 online postgres /x /y" bash "$h" --wait 1 --no-fence
-if grep -q "^setpriv --reuid=bulig --regid=bulig --init-groups" "$log/setpriv"; then ok "through setpriv, as bulig"; else bad "setpriv log: $(cat "$log/setpriv")"; fi
+if grep -q "^setpriv --reuid=bulig --regid=bulig --init-groups env -u PGPASSFILE .*psql" "$log/setpriv"; then ok "through setpriv, as bulig"; else bad "setpriv log: $(cat "$log/setpriv")"; fi
 echo 0 >"$log/psql-n"; : >"$log/setpriv"
 expect_ok "a password socket is not retried as another user" env STUB_CLUSTERS="18 main 5432 online postgres /x /y" bash "$h" --wait 1 --no-fence
-if [ ! -s "$log/setpriv" ]; then ok "setpriv is not called"; else bad "setpriv called: $(cat "$log/setpriv")"; fi
+# (The tool check runs as each unit's user through setpriv on every run; only the psql read matters here.)
+if ! grep -q "psql" "$log/setpriv"; then ok "setpriv is not called for psql"; else bad "setpriv called for psql: $(cat "$log/setpriv")"; fi
 printf 'postgres://bulig:pw@%%2Fvar%%2Frun%%2Fpostgresql:5436/bulig' >"$root/etc/bulig/pg-url"
 
 echo "the fence fails health"

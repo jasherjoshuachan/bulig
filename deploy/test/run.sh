@@ -509,6 +509,13 @@ own_out="$(export STUB_DATA="$w/data"; . "$deploy/lib/common.sh"; . "$deploy/lib
 if grep -q '^> bulig-cli@w1.service active running' <<<"$own_out" && ! grep -q '^> run-u3' <<<"$own_out" && grep -q '^info  run-u3.service' <<<"$own_out" && ! grep -q 'info  bulig' <<<"$own_out"; then ok "a Bulig template instance is never counted as churn (it stays in the diff), a transient one next to it is"; else bad "Bulig's own as churn: $own_out"; fi
 
 
+# snapshot_unit_state stops reading at the unit it wants. On a real host the section behind it is far bigger than a pipe, so a lookup that
+# quits early kills the writer with SIGPIPE, and under pipefail the whole postcheck died with exit 141 and no message (16 Dec 2026 release).
+{ printf '## every service unit and its state (x)\nfirst.service active running\n'; seq -f 'filler%g.service inactive dead' 1 200000; } >"$work/big-snap"
+big_out="$(set -euo pipefail; export STUB_DATA="$w/data"; . "$deploy/lib/common.sh"; . "$deploy/lib/snapshot.sh"; snapshot_unit_state "$work/big-snap" first.service)"; big_rc=$?
+if [ "$big_rc" = 0 ] && [ "$big_out" = "active running" ]; then ok "a unit near the top of a big snapshot is read without SIGPIPE (exit 0, its state)"; else bad "big snapshot lookup: exit $big_rc, '$big_out'"; fi
+
+
 finish
 suite_rc=$?
 # The other suites: the restore drill and backup (stubbed tools), and the server half of a release (stubbed systemd).

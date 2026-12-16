@@ -582,6 +582,7 @@ M = [
     ("postcheck: files in a Bulig drop-in folder are not Bulig's", "run.sh", "lib/snapshot.sh", """find "$R/etc/systemd/system" -type f -not -name '*bulig*' -not -path "$R/etc/systemd/system/bulig*" """, """find "$R/etc/systemd/system" -type f -not -name '*bulig*' """),
     ("postcheck: links in a Bulig folder are not Bulig's", "run.sh", "lib/snapshot.sh", """find "$R/etc/systemd/system" -type l -not -name '*bulig*' -not -path "$R/etc/systemd/system/bulig*" """, """find "$R/etc/systemd/system" -type l -not -name '*bulig*' """),
     ("postcheck: any folder with bulig in its name is Bulig's", "run.sh", "lib/snapshot.sh", """find "$R/etc/systemd/system" -type f -not -name '*bulig*' -not -path "$R/etc/systemd/system/bulig*" """, """find "$R/etc/systemd/system" -type f -not -name '*bulig*' -not -path "$R/etc/systemd/system/*bulig*" """),
+    ("postcheck: a unit-state lookup quits at the match again (SIGPIPE)", "run.sh", "lib/snapshot.sh", """'!seen && $1 == u { print $2, $3; seen = 1 }'""", """'$1 == u { print $2, $3; exit }'"""),
     # ---- postcheck: timer-started run state and per-session containers are reported, not compared; everything else still fails ----
     ("postcheck: the raw snapshots are compared again (the fix reverted)", "run.sh", "postcheck.sh", '"$after.before" "$after.after" >"$after.diff"', '"$before" "$after" >"$after.diff"'),
     ("postcheck: no service counts as started by a timer", "run.sh", "lib/snapshot.sh", '    if timer_started "$u" "$before" "$after"; then\n', '    if false; then\n'),

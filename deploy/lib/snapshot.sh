@@ -415,8 +415,9 @@ snapshot_has_unit() {
 }
 
 # snapshot_unit_state <file> <unit>: its active and sub state in that snapshot ("active running"), or nothing when it is not there.
+# awk reads to the end on purpose: quitting at the match closes the pipe, and the section writer dies of SIGPIPE (exit 141 under pipefail).
 snapshot_unit_state() {
-  snapshot_section "$1" '^## every service unit and its state' | awk -v u="$2" '$1 == u { print $2, $3; exit }'
+  snapshot_section "$1" '^## every service unit and its state' | awk -v u="$2" '!seen && $1 == u { print $2, $3; seen = 1 }'
 }
 
 # snapshot_drop <file> <services> <containers> <unit files> [<listener lines> [<no meta> [<owner lines>]]]: the file without those services'

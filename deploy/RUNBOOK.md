@@ -354,7 +354,7 @@ Everything above was checked as text, with `systemd-analyze verify` (which reads
 - Both services are `Restart=always`. A lost lease makes `serve` exit non-zero and systemd starts it again within 5 seconds.
 - `bulig serve` refuses to start with no channel, so the VPS config enables `channel-cli` and leaves `channel-telegram` out. The config also leaves `worker-claude-code` out of `enabled`: the kernel has no in-process worker here, all work goes through `bulig-worker`.
 - `/opt/bulig` is read-only to both services on purpose. A release is built and checked by root and never handed to a Bulig user.
-- The kernel unit's caps (1G, 100%, 256 tasks) are assumed in ADR 0011 (item 13), not measured. The worker's (3G, 250%, 512) are the ADR's.
+- The kernel unit's caps (1G, 100%, 256 tasks) are assumed in ADR 0011 (item 13), not measured. The worker's (6G, 500%, 1024 for its 4 slots: 1.5 GB, 1.25 CPUs and 256 tasks per slot) are the ADR's (update of 17 Dec 2026).
 - With no `aws` CLI the R2 calls go through a docker container (image pinned by digest) fed by stdin and stdout: no host mount, and the R2 key travels on stdin, never in docker's arguments or environment.
 - Passfiles and downloads live in a 0700 folder under `/var/lib/bulig-checks` (root's), never in the host's `/tmp`, also when you run a script by hand.
 - Everything uses a Postgres connection with an explicit host (the socket folder `/var/run/postgresql`) and port, and passwords travel in a private PGPASSFILE (host field `localhost`, which is how libpq looks up a socket), never on a command line (any user on this host can read other processes' arguments).

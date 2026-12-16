@@ -287,9 +287,12 @@ echo "caps (ADR 0011)"
 want bulig.service MemoryMax 1G
 want bulig.service CPUQuota 100%
 want bulig.service TasksMax 256
-want bulig-worker.service MemoryMax 3G
-want bulig-worker.service CPUQuota 250%
-want bulig-worker.service TasksMax 512
+want bulig-worker.service MemoryMax 6G
+want bulig-worker.service CPUQuota 500%
+want bulig-worker.service TasksMax 1024
+# 4 slots, each with the budget a slot had at 2 (1.5 GB, 1.25 CPUs, 256 tasks): ADR 0011, update of 17 Dec 2026.
+if value bulig-worker.service ExecStart | grep -q -- ' --slots 4 '; then ok "the worker takes at most 4 stages at once (--slots 4), and its caps are 4 slots' worth"; else bad "the worker's --slots is not 4: $(value bulig-worker.service ExecStart)"; fi
+if grep -q 'per slot 1.5 GB, 1.25 CPUs and 256 tasks' "$sd/bulig-worker.service" && grep -q 'Change --slots and these together' "$sd/bulig-worker.service"; then ok "and the unit says the caps are per slot"; else bad "the worker unit does not say its caps are per slot"; fi
 
 echo "the worker's command line against the CLI in PR #50"
 cmdline="$(value bulig-worker.service ExecStart)"

@@ -38,6 +38,13 @@ if (prompt.includes('FAKE:lockcacheroot')) {
 }
 if (prompt.includes('FAKE:lockgh')) lockIn(process.env.GH_CONFIG_DIR);
 
+// What plan mode does (#80): write the plan under Claude Code's own folder, CLAUDE_CONFIG_DIR or ~/.claude. Then a normal result.
+if (prompt.includes('FAKE:planfile')) {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude'), 'plans');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'plan.md'), 'PLAN-MARKER\n');
+}
+
 if (prompt.includes('FAKE:straggler')) {
   // A command that outlives a NORMAL close (#75): it holds none of the run's stdio (its stdout is a pipe to this process, closed
   // once it said "ready"), ignores SIGTERM, and every 20 ms writes the run's npm cache back. This process waits for "ready", marks

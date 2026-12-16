@@ -1481,6 +1481,20 @@ describe('scope guard on commit.requested', () => {
     expect(existsSync(join(cwd, lookalike))).toBe(true);
   });
 
+  it('a blank or space-like character appended to a name is refused too (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-blank');
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    const names = ['\u2800', '\u00a0', '\u2028', '\ufffc'].map((ch) => `src/app.js${ch}`);
+    write(cwd, 'src/app.js');
+    for (const n of names) write(cwd, n);
+    const r = await commit(h, cwd, { scope: ['src/*'] });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).outOfScope).toEqual([...names].sort());
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
   it('lists every out-of-scope file, not just the first', async () => {
     const h = await setup();
     const cwd = await worktree(h, 'bulig/s-5');

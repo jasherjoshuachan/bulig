@@ -32,6 +32,50 @@ describe('invisible characters in a committed path (#79)', () => {
   });
 });
 
+describe('blank, space-like and unassigned code points (#79)', () => {
+  const blanks = [
+    0x00a0, 0x1680, 0x2000, 0x2005, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, // Zs, Zl, Zp
+    0x2800, 0xfffc, // braille blank, object replacement
+    0xd800, 0xdfff, // lone surrogates (Cs)
+    0xe000, 0xf8ff, 0xf0000, // private use (Co)
+  ];
+  const name = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  it('a committed path with one of them is never a repo path and never in scope', () => {
+    for (const cp of blanks) {
+      const full = `src/app.js${String.fromCodePoint(cp)}`;
+      expect(isPlainRepoPath(full), name(cp)).toBe(false);
+      expect(matchesGlob(full, 'src/*'), name(cp)).toBe(false);
+      expect(matchesScope(full, ['src/**']), name(cp)).toBe(false);
+    }
+  });
+
+  it('a scope line with one of them in the middle is refused', () => {
+    for (const cp of blanks) {
+      const ch = String.fromCodePoint(cp);
+      expect(normalizeScopeEntry(`src/a${ch}b.js`).ok, name(cp)).toBe(false);
+      expect(parseScopeBlock(`SCOPE:\n- src/a${ch}b.js`).ok, name(cp)).toBe(false);
+    }
+  });
+
+  it('a scope line with one at the end is refused, or comes out clean when trim() removes it', () => {
+    for (const cp of blanks) {
+      const ch = String.fromCodePoint(cp);
+      const r = normalizeScopeEntry(`src/app.js${ch}`);
+      if (r.ok) expect(r.pattern, name(cp)).toBe('src/app.js');
+    }
+    expect(normalizeScopeEntry('src/app.js\u2800').ok).toBe(false);
+    expect(normalizeScopeEntry('src/app.js\ufffc').ok).toBe(false);
+  });
+
+  it('a plain space and ordinary letters in any script are still allowed', () => {
+    expect(isPlainRepoPath('docs/my notes.md')).toBe(true);
+    expect(matchesGlob('docs/my notes.md', 'docs/*')).toBe(true);
+    expect(normalizeScopeEntry('docs/my notes.md')).toEqual({ ok: true, pattern: 'docs/my notes.md' });
+    expect(isPlainRepoPath('src/日本語 é.md')).toBe(true);
+  });
+});
+
 describe('matchesGlob', () => {
   it('matches a literal path exactly', () => {
     expect(matchesGlob('README.md', 'README.md')).toBe(true);

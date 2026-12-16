@@ -50,14 +50,15 @@ export type ScopeParse = { ok: true; scope: string[] } | { ok: false; error: str
 
 const nfc = (s: string): string => s.normalize('NFC');
 /**
- * Control, format and invisible code points: they change what a name looks like without changing what it is (an RTL
- * override, a zero-width space, a variation selector). Default_Ignorable_Code_Point also covers the Hangul fillers
- * (U+115F, U+1160, U+3164, U+FFA0); a test lists them, so an engine that lacked it would fail.
+ * Code points that change what a name looks like without changing what it is: control and format characters (an RTL
+ * override, a zero-width space), default-ignorables (variation selectors, Hangul fillers), line and paragraph
+ * separators, every space except a plain U+0020 (no-break space, ideographic space), blanks that draw nothing (U+2800
+ * braille blank, U+FFFC object replacement), lone surrogates and private use. A plain space stays allowed.
  */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
-/** True when the text holds a control, format or invisible code point. Scope lines and committed file paths both use it. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc]|(?!\u0020)\p{Zs}/u;
+/** True when the text holds an invisible, blank or space-like code point (see INVISIBLE). Scope lines and committed file paths both use it. */
 export const hasInvisibleChar = (s: string): boolean => INVISIBLE.test(s);
-/** A raw line longer than this is refused before any regex runs. The real limit is checked on the finished pattern. */
+/** A raw line longer than this is refused before any regex runs: four times the limit leaves room for ./ and // that normalizing removes. The real limit is checked on the finished pattern. */
 const MAX_RAW_LENGTH = 4 * MAX_PATTERN_LENGTH;
 
 /** Clean one SCOPE line into a pattern, or say why it can't be one. */

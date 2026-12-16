@@ -5,18 +5,18 @@ import { fileURLToPath } from 'node:url';
 import type { ChildProcess } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-// rmSync throws for the run's npm cache while `failing` is on, every time it is called, so the unlock-and-retry cannot help either.
+// rm rejects for the run's npm cache while `failing` is on, every time it is called, so the unlock-and-retry cannot help either.
 const state = vi.hoisted(() => ({ failing: false, calls: 0 }));
-vi.mock('node:fs', async (importOriginal) => {
-  const real = await importOriginal<typeof import('node:fs')>();
-  const rmSync = ((path: Parameters<typeof real.rmSync>[0], opts?: Parameters<typeof real.rmSync>[1]) => {
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>();
+  const rm = (async (path: Parameters<typeof real.rm>[0], opts?: Parameters<typeof real.rm>[1]) => {
     if (state.failing && String(path).includes('bulig-npm-')) {
       state.calls++;
       throw Object.assign(new Error(`EPERM: operation not permitted, rm '${String(path)}'`), { code: 'EPERM' });
     }
-    return real.rmSync(path, opts);
-  }) as typeof real.rmSync;
-  return { ...real, default: { ...real, rmSync }, rmSync };
+    return real.rm(path, opts);
+  }) as typeof real.rm;
+  return { ...real, default: { ...real, rm }, rm };
 });
 
 const { buildArgs, run } = await import('../src/index.ts');

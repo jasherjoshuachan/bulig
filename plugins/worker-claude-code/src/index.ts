@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, constants as fsConstants, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { constants as fsConstants, mkdtempSync, realpathSync } from 'node:fs';
+import { chmod, lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,6 +49,12 @@ export interface WorkerConfig {
 
 export const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const KILL_GRACE_MS = 3000;
+/**
+ * After a run's process closes, how long to wait for the rest of its process group to be gone after the SIGKILL sweep, before the
+ * run's folders are removed anyway (and that is said in one line). SIGKILL cannot be ignored, so only a process stuck in the kernel
+ * (uninterruptible I/O) takes this long.
+ */
+const GROUP_GONE_MS = 2000;
 const STOP_GRACE_MS = 10_000;
 
 /** Tools a read-only stage may use. It can look at the code and the git history, nothing else. */
@@ -718,29 +725,30 @@ const stderrWarn = (line: string) => void process.stderr.write(`${line}\n`);
  * removed. A sandboxed command can write in the run's npm cache, so it can leave a folder there that the worker cannot empty
  * (`chmod 500` on a folder with a file in it makes rmSync throw EACCES). Symlinks are never followed (lstat, and a link is skipped):
  * chmod would change the target, which can be anywhere. Only owner bits are ever added, and only on what this user owns, so a
- * link swapped in between the lstat and the chmod gains nothing this user could not already do. Errors are ignored: the retried
- * rmSync says what is left.
+ * link swapped in between the lstat and the chmod gains nothing this user could not already do, and by the time this runs the run's
+ * whole process group has been killed (run's sweep), so nothing of the run is left to swap one in (#75). Errors are ignored: the
+ * retried rm says what is left. Async, like the rm: a big locked tree must not hold up the event loop (#75).
  */
-export function unlockTree(root: string): void {
+export async function unlockTree(root: string): Promise<void> {
   const stack = [root];
   while (stack.length > 0) {
     const path = stack.pop()!;
     let st;
     try {
-      st = lstatSync(path);
+      st = await lstat(path);
     } catch {
       continue;
     }
     if (st.isSymbolicLink()) continue;
     try {
-      chmodSync(path, (st.mode & 0o7777) | (st.isDirectory() ? 0o700 : 0o600));
+      await chmod(path, (st.mode & 0o7777) | (st.isDirectory() ? 0o700 : 0o600));
     } catch {
       // fall through: the retry reports what could not go
     }
     if (!st.isDirectory()) continue;
     let names: string[] = [];
     try {
-      names = readdirSync(path);
+      names = await readdir(path);
     } catch {
       continue;
     }
@@ -752,17 +760,19 @@ export function unlockTree(root: string): void {
  * Remove a per-run folder and never throw. If the first try fails (a sandboxed command locked part of it), unlock the tree and try
  * once more; if that fails too, say so in one line (the path and the error code) and move on. A cleanup that threw would escape the
  * child's 'close' listener and end the whole worker process, taking every other slot's run with it (review of #71, 24 Oct 2026).
+ * Async and never rejects: removing a 20k-entry tree with rmSync held the event loop for 3 to 5 s, and 101k entries for 25 s, close to
+ * the 30 s after which the kernel takes a remote worker for lost (#75).
  */
-export function removeRunDir(dir: string, warn: (line: string) => void = stderrWarn): void {
+export async function removeRunDir(dir: string, warn: (line: string) => void = stderrWarn): Promise<void> {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
     return;
   } catch {
     // locked by the run: unlock and try once more
   }
   try {
-    unlockTree(dir);
-    rmSync(dir, { recursive: true, force: true });
+    await unlockTree(dir);
+    await rm(dir, { recursive: true, force: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err));
     try {
@@ -798,11 +808,13 @@ export function run(
       resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` });
       return;
     }
-    // Never throws (removeRunDir), so no caller below needs to guard it.
-    const cleanup = () => {
-      removeRunDir(ghDir, warn);
-      if (npmDir) removeRunDir(npmDir, warn);
-      if (claudeDir) removeRunDir(claudeDir, warn);
+    // Never rejects (removeRunDir), so no caller below needs to guard it.
+    const cleanup = async () => {
+      await Promise.all([
+        removeRunDir(ghDir, warn),
+        npmDir ? removeRunDir(npmDir, warn) : undefined,
+        claudeDir ? removeRunDir(claudeDir, warn) : undefined,
+      ]);
     };
     try {
       npmDir = mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX));
@@ -810,8 +822,7 @@ export function run(
       // Claude Code's own folder for this run only (see CLAUDE_CONFIG_PREFIX), when it logs in from the environment.
       if (logsInFromEnv(env)) claudeDir = realpathSync(mkdtempSync(join(tmpdir(), CLAUDE_CONFIG_PREFIX)));
     } catch (err) {
-      cleanup();
-      resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` });
+      void cleanup().finally(() => resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` }));
       return;
     }
     let child: ChildProcess;
@@ -819,8 +830,7 @@ export function run(
       const childEnv = withNpmCache(hardenEnv(env, ghDir), npmDir);
       child = spawn(bin, withRunWritable(args, npmDir), { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: claudeDir ? withClaudeConfig(childEnv, claudeDir) : childEnv, detached: true });
     } catch (err) {
-      cleanup();
-      resolve({ ok: false, result: '', error: `could not start ${bin}: ${(err as Error).message}` });
+      void cleanup().finally(() => resolve({ ok: false, result: '', error: `could not start ${bin}: ${(err as Error).message}` }));
       return;
     }
     children.add(child);
@@ -830,26 +840,34 @@ export function run(
     let timedOut = false;
     let settled = false;
     // The run always resolves, whatever the bookkeeping or the cleanup does: `settled` is set first, so a run whose resolve was
-    // skipped would hang for good. And nothing may escape: this runs in the child's 'close' listener, where a throw ends the process.
+    // skipped would hang for good. And nothing may escape: this runs in the child's 'close' listener, where a throw (or a rejection)
+    // ends the process.
+    // THE SWEEP (#75): Claude has closed, but something it started can still be running in its process group: a command that let go
+    // of the run's stdout and ignores SIGTERM outlives the close, and in a probe it wrote the npm cache back after it was removed. So
+    // the whole group gets SIGKILL, and the folders go only once the group is empty (or GROUP_GONE_MS has passed, which is said).
     const done = (r: RunResult) => {
       if (settled) return;
       settled = true;
-      try {
+      void (async () => {
         try {
-          clearTimeout(timer);
-          children.delete(child);
-          cleanup();
-          untrack();
-        } finally {
-          resolve(r);
+          try {
+            clearTimeout(timer);
+            children.delete(child);
+            signalGroup(child, 'SIGKILL');
+            if (!(await groupGone(child, GROUP_GONE_MS))) warn(`worker-claude-code: processes of the run (group ${child.pid}) still alive ${GROUP_GONE_MS} ms after SIGKILL; removing its folders anyway`);
+            await cleanup();
+            untrack();
+          } finally {
+            resolve(r);
+          }
+        } catch (err) {
+          try {
+            warn(`worker-claude-code: after a run: ${err instanceof Error ? err.message : String(err)}`);
+          } catch {
+            // nothing more to do
+          }
         }
-      } catch (err) {
-        try {
-          warn(`worker-claude-code: after a run: ${err instanceof Error ? err.message : String(err)}`);
-        } catch {
-          // nothing more to do
-        }
-      }
+      })();
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -893,6 +911,25 @@ export function terminate(child: ChildProcess, graceMs: number): void {
   signalGroup(child, 'SIGTERM');
   child.once('exit', () => signalGroup(child, 'SIGKILL')); // sweep anything the run left behind
   setTimeout(() => signalGroup(child, 'SIGKILL'), graceMs).unref();
+}
+
+/**
+ * True once no process is left in the child's process group, false if one still is after `maxMs`. The group's id is the child's pid
+ * (it was started detached), and Linux does not hand that number to a new process while any member of the group is alive. EPERM means
+ * the id now belongs to someone else's process, so the run's own group is gone. A child that never got a pid has no group.
+ */
+async function groupGone(child: ChildProcess, maxMs: number): Promise<boolean> {
+  if (child.pid === undefined) return true;
+  const until = Date.now() + maxMs;
+  for (;;) {
+    try {
+      process.kill(-child.pid, 0);
+    } catch {
+      return true; // ESRCH: empty. EPERM: not ours.
+    }
+    if (Date.now() >= until) return false;
+    await new Promise((r) => setTimeout(r, 20));
+  }
 }
 
 /**

@@ -45,7 +45,19 @@ if (prompt.includes('FAKE:planfile')) {
   writeFileSync(join(dir, 'plan.md'), 'PLAN-MARKER\n');
 }
 
-if (prompt.includes('FAKE:grandchild')) {
+if (prompt.includes('FAKE:straggler')) {
+  // A command that outlives a NORMAL close (#75): it holds none of the run's stdio (its stdout is a pipe to this process, closed
+  // once it said "ready"), ignores SIGTERM, and every 20 ms writes the run's npm cache back. This process waits for "ready", marks
+  // the grandchild's pid, prints a normal result and exits 0, so the run closes while the grandchild is still going.
+  const cache = process.env.npm_config_cache;
+  const code = `const fs=require('fs');process.on('SIGTERM',()=>{});fs.writeSync(1,'ready\\n');fs.closeSync(1);setInterval(()=>{try{fs.mkdirSync(${JSON.stringify(cache)},{recursive:true});fs.writeFileSync(${JSON.stringify(cache)}+'/stray.txt','back\\n')}catch{}},20)`;
+  const g = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'ignore'] });
+  g.stdout.once('data', () => {
+    mark(`GRANDCHILD ${g.pid}`);
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'left one behind', session_id: 's-straggler', total_cost_usd: 0 }));
+    process.exit(0);
+  });
+} else if (prompt.includes('FAKE:grandchild')) {
   // Like a Bash tool child: a grandchild that ignores SIGTERM. The leader exits on SIGTERM and leaves it behind.
   // The grandchild says "ready" only once its SIGTERM handler is in, and the leader marks nothing before that, so a
   // test that sees the PID mark knows both processes are set up and the GRANDCHILD line is already there.

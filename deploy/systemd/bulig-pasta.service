@@ -27,7 +27,18 @@ ExecStart=/usr/bin/pasta -f -e --config-net --netns /run/netns/bulig-worker --ru
 # later, and health found the namespace with no global address and rolled the release back. This wait holds the unit in "activating" until
 # eth0 has an address, so the worker (After=, Before= here) and health only run once the worker has a network. 10 s and it fails the start.
 # "+": run as plain root, outside this unit's sandbox, because `ip -n` remounts /sys in a mount namespace of its own (read only, no network).
-ExecStartPost=+/usr/bin/timeout 10 /bin/sh -c 'until /usr/bin/ip -n bulig-worker -o addr show scope global | /usr/bin/grep -q .; do /usr/bin/sleep 0.1; done'
+# IF THE READY CHECK FAILS, PASTA STARTS THE WORKER ONCE IT RECOVERS (issue #70). The worker Requires= this unit, so a failed check also fails
+# the worker's queued start ("A dependency job ... failed"), and this unit's own Restart=always later brings pasta back but not the worker. So a
+# failing check leaves a marker in /run, and the next start that passes the check removes it and starts the worker, if the worker is enabled
+# (--no-block: the worker's job waits until this unit is active, After=). Only a failed check leaves the marker, so a worker stopped on purpose
+# (release-remote.sh, the RUNBOOK's stop and restore steps, setup) stays stopped through pasta restarts and crashes.
+# Upholds= was measured and rejected: it starts the worker again within a second of any `systemctl stop bulig-worker` while pasta runs, and the
+# worker Wants= the kernel, so the kernel would come back too (in the middle of a database restore, for one).
+# Measured 17 Dec 2026 on systemd 255.4-1ubuntu8.19 in a throwaway container, with stand-in units carrying this unit's hardening: a failed boot
+# start and a failed restart both brought the worker back once the check passed, a stopped worker stayed stopped through a pasta restart and two
+# kill -9s, a running worker stayed up through three, and the "+" prefix lets systemctl past RestrictAddressFamilies= (no AF_UNIX here).
+ExecStartPost=+/bin/sh -c '/usr/bin/timeout 10 /bin/sh -c "until /usr/bin/ip -n bulig-worker -o addr show scope global | /usr/bin/grep -q .; do /usr/bin/sleep 0.1; done" && exit 0; : > /run/bulig-worker-start-pending; exit 1'
+ExecStartPost=+/bin/sh -c 'test -e /run/bulig-worker-start-pending || exit 0; rm -f /run/bulig-worker-start-pending; /usr/bin/systemctl is-enabled --quiet bulig-worker.service || exit 0; exec /usr/bin/systemctl start --no-block bulig-worker.service'
 Restart=always
 RestartSec=2
 

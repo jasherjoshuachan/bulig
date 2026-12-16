@@ -246,7 +246,11 @@ for f in "-t none" "-u none" "-T none" "-U none" "--no-map-gw"; do
 done
 want bulig-pasta.service Type simple
 want bulig-pasta.service Restart always
-if [ "$(value bulig-pasta.service ExecStartPost)" = "+/usr/bin/timeout 10 /bin/sh -c 'until /usr/bin/ip -n bulig-worker -o addr show scope global | /usr/bin/grep -q .; do /usr/bin/sleep 0.1; done'" ]; then ok "pasta is ready only once the namespace has a global address (10 s, then the start fails)"; else bad "pasta has no readiness wait (Type=simple is ready before the namespace is configured): $(value bulig-pasta.service ExecStartPost)"; fi
+pready="+/bin/sh -c '/usr/bin/timeout 10 /bin/sh -c \"until /usr/bin/ip -n bulig-worker -o addr show scope global | /usr/bin/grep -q .; do /usr/bin/sleep 0.1; done\" && exit 0; : > /run/bulig-worker-start-pending; exit 1'"
+pretry="+/bin/sh -c 'test -e /run/bulig-worker-start-pending || exit 0; rm -f /run/bulig-worker-start-pending; /usr/bin/systemctl is-enabled --quiet bulig-worker.service || exit 0; exec /usr/bin/systemctl start --no-block bulig-worker.service'"
+if [ "$(value bulig-pasta.service ExecStartPost)" = "$pready"$'\n'"$pretry" ]; then ok "pasta is ready only once the namespace has a global address (10 s, then the start fails and leaves a marker), and a later start that passes starts the worker again if the marker is there and the worker is enabled (#70)"; else bad "pasta's ExecStartPost lines changed (readiness wait, then the worker retry after a failed check): $(value bulig-pasta.service ExecStartPost)"; fi
+if has bulig-pasta.service Upholds; then bad "bulig-pasta.service sets Upholds=$(value bulig-pasta.service Upholds) (it would start the worker again after every deliberate stop)"; else ok "pasta does not uphold the worker (a deliberate stop of the worker stays stopped)"; fi
+if grep -q 'Upholds= was measured and rejected' "$PS" && grep -q 'issue #70' "$PS"; then ok "and the pasta unit says why a marker, not Upholds="; else bad "the pasta unit does not explain the worker retry"; fi
 want bulig-pasta.service BindsTo bulig-netns.service
 if value bulig-pasta.service After | grep -q 'bulig-netns.service'; then ok "pasta starts after the namespace"; else bad "pasta ordering: $(value bulig-pasta.service After)"; fi
 want bulig-pasta.service Before bulig-worker.service
@@ -275,7 +279,7 @@ echo "the worker runs only in its namespace"
 want bulig-worker.service BindsTo bulig-netns.service
 # Requires= pasta, not BindsTo= (measured on systemd 255.4: a BindsTo= worker stays down after a pasta crash; a Requires= one stays up)
 want bulig-worker.service Requires bulig-pasta.service
-if grep -q 'Requires pasta, not BindsTo' "$sd/bulig-worker.service" && grep -q 'STAYED DOWN' "$sd/bulig-worker.service" && grep -q 'REMAINING GAP' "$sd/bulig-worker.service"; then ok "and says why Requires, not BindsTo (the measured crash test), and the gap after a failed boot start"; else bad "the worker unit does not explain Requires=bulig-pasta.service"; fi
+if grep -q 'Requires pasta, not BindsTo' "$sd/bulig-worker.service" && grep -q 'STAYED DOWN' "$sd/bulig-worker.service" && grep -q 'issue #70' "$sd/bulig-worker.service"; then ok "and says why Requires, not BindsTo (the measured crash test), and who starts it again after a failed start"; else bad "the worker unit does not explain Requires=bulig-pasta.service"; fi
 if value bulig-worker.service After | grep -q 'bulig-netns.service' && value bulig-worker.service After | grep -q 'bulig-pasta.service' && value bulig-worker.service Wants | grep -q 'bulig-pasta.service'; then ok "the worker starts after the namespace and pasta, and wants pasta"; else bad "worker namespace ordering: After=$(value bulig-worker.service After) Wants=$(value bulig-worker.service Wants)"; fi
 if ! value bulig-worker.service IPAddressAllow | grep -q '127.74.3.1'; then ok "the worker no longer allows 127.74.3.1 (in its namespace that is its own loopback; the gateway is 198.18.74.1)"; else bad "the worker still allows 127.74.3.1"; fi
 

@@ -244,7 +244,7 @@ describe("npm's cache inside the sandbox (job 9628d02c)", () => {
 
 describe('a run cleans up after itself whatever the sandboxed command left (review of #71)', () => {
   /** One run of the fake claude through run(), with its env dumped so the test knows the run's folders. */
-  async function once(prompt: string, untrack: () => void = () => {}) {
+  async function once(prompt: string, untrack: () => void = () => {}, extraEnv: Record<string, string> = {}) {
     const dump = join(tmp(), 'env.json');
     const warnings: string[] = [];
     const out = await run(
@@ -252,7 +252,7 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
       buildArgs({ stage: 'build', prompt, model: 'm', mode: 'edit', cwd: tmp() }),
       tmp(),
       10_000,
-      { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_CLAUDE_ENV_DUMP: dump },
+      { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_CLAUDE_ENV_DUMP: dump, ...extraEnv },
       new Set<ChildProcess>(),
       () => untrack,
       (line) => void warnings.push(line),
@@ -339,7 +339,53 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     expect(r.warnings).toEqual(['worker-claude-code: after a run: untrack broke']);
   });
 
-  it('removeRunDir never follows a symlink out of the folder: the target keeps its mode and stays', () => {
+  it('a grandchild that outlives a normal close and ignores SIGTERM is killed before the folders go, so it cannot write them back (#75)', async () => {
+    const markFile = join(tmp(), 'mark');
+    const r = await once('FAKE:straggler', () => {}, { FAKE_CLAUDE_MARK: markFile });
+    const pid = Number(/GRANDCHILD (\d+)/.exec(readFileSync(markFile, 'utf8'))![1]);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      expect(r.out).toMatchObject({ ok: true, result: 'left one behind' });
+      expect(alive()).toBe(false);
+      expect(existsSync(r.npmDir)).toBe(false);
+      await new Promise((res) => setTimeout(res, 300)); // the grandchild wrote every 20 ms while it lived
+      expect(existsSync(r.npmDir)).toBe(false);
+      expect(r.warnings).toEqual([]);
+    } finally {
+      if (alive()) process.kill(pid, 'SIGKILL');
+      rmSync(r.npmDir, { recursive: true, force: true });
+    }
+  });
+
+  it('removeRunDir is async: it returns before a big tree is gone, the event loop keeps turning, and it never rejects (#75)', async () => {
+    const dir = join(tmp(), 'big');
+    for (let d = 0; d < 20; d++) {
+      mkdirSync(join(dir, `d${d}`), { recursive: true });
+      for (let f = 0; f < 100; f++) writeFileSync(join(dir, `d${d}`, `f${f}`), '');
+    }
+    chmodSync(join(dir, 'd7'), 0o500); // locked, so the unlock-and-retry path runs too
+    let ticks = 0;
+    const tick = setInterval(() => ticks++, 0);
+    try {
+      const p = removeRunDir(dir, () => {});
+      expect(p).toBeInstanceOf(Promise);
+      expect(existsSync(dir)).toBe(true);
+      await expect(p).resolves.toBeUndefined();
+    } finally {
+      clearInterval(tick);
+    }
+    expect(existsSync(dir)).toBe(false);
+    expect(ticks).toBeGreaterThan(0);
+  });
+
+  it('removeRunDir never follows a symlink out of the folder: the target keeps its mode and stays', async () => {
     const outside = join(tmp(), 'outside');
     writeFileSync(outside, 'keep\n');
     chmodSync(outside, 0o400);
@@ -347,7 +393,7 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     mkdirSync(join(dir, 'x'), { recursive: true });
     symlinkSync(outside, join(dir, 'x', 'link'));
     chmodSync(join(dir, 'x'), 0o500);
-    removeRunDir(dir, () => {});
+    await removeRunDir(dir, () => {});
     expect(existsSync(dir)).toBe(false);
     expect(readFileSync(outside, 'utf8')).toBe('keep\n');
     expect(statSync(outside).mode & 0o777).toBe(0o400);

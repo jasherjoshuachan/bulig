@@ -1,5 +1,28 @@
 # 0011. The kernel on the server, workers over Tailscale
 
+## Update, 17 Dec 2026: one machine, one worker, four slots
+
+This record was written on 19 Oct 2026 for a shared server and a Mac worker over Tailscale. Two things have changed since. Where the rest of
+the record disagrees with this section, this section wins. The title stays as it was.
+
+- **Where Bulig runs.** The server this record names was retired on 25 Nov 2026. Since 27-28 Nov the kernel and its worker run in a Linux
+  virtual machine on the same Mac that would have run the Mac worker (#81-#83). The worker does not reach the gateway on `127.0.0.1`: it runs
+  in a network namespace of its own and reaches the gateway through pasta (#64-#73, `bulig-worker.service`). The gateway is reachable only
+  from inside the VM. Nothing there is on the tailnet.
+- **No Mac worker (Jasher, 17 Dec 2026).** It was dropped before it was built, for four reasons. It would run on the same hardware as the
+  server worker, so it adds no capacity a slot cannot. It would run as Jasher's own user, able to read his whole home folder, where the server
+  worker is fenced (its own user, namespace and filters). The scheduler has no "server first" rule: a worker takes the oldest stage it is
+  allowed to, so a Mac worker would take about half the stages, not the overflow. And reaching the gateway from the macOS side would need a
+  tunnel or a VM restart, plus a token of its own. The sections below on the Mac worker, Tailscale, and VPS-first order are kept as history.
+- **Four slots instead.** The one worker takes up to 4 stages at once (`--slots 4`, was 2). Its caps grow with it, so each slot keeps the
+  budget it had: 1.5 GB, 1.25 CPUs and 256 tasks per slot, so `MemoryMax=6G`, `CPUQuota=500%` and `TasksMax=1024` (were 3G, 250% and 512).
+  `CPUWeight=50` and `Nice=10` stay, so the VM's other services still come first when CPUs are short. When this was decided the VM had 8 CPUs,
+  16 GB of RAM with about 11 GB available, and a load of about 0.3. Not measured: what one Claude run uses on Linux. The worker had been
+  idle since its last restart (peak 79 MB), so the per-slot budget is today's, not a new measurement. The first busy day should be read
+  (`systemctl show -p MemoryPeak bulig-worker`) before the number moves again.
+- **What a slot does not change.** One lane per job folder still holds, so the extra slots fill only when three or more jobs run at once.
+  Claude usage is still shared with Jasher's other work: more slots allow more runs at the same time, not more runs in a day.
+
 ## Context
 
 Steps 1 and 2 of the build order are done. The record can be Postgres (ADR 0007), a stage has one owner at a time (ADR 0010), and the kernel runs today on the Mac under launchd. Step 4 moves the kernel to ths-prod-01 and lets more than one machine do the work. Step 5 turns the gates from warnings into refusals.
@@ -17,7 +40,7 @@ Four things are true today and shape the choices below.
 
 One kernel runs on ths-prod-01 as a systemd unit, `bulig.service`, as its own unix user `bulig`. Claude workers run in a second unit, `bulig-worker.service`, as a different unix user, `bulig-worker`. The kernel unit runs with its in-process local worker disabled. The worker unit runs `bulig worker` against the kernel gateway on `127.0.0.1:7431`, exactly as the Mac worker does over Tailscale, so the VPS worker is just another worker that happens to be local. The kernel's record is a Postgres 16 cluster made for Bulig, on port 5436 (free when checked on 19 Oct 2026; the setup step refuses to continue if it is taken), bound to `127.0.0.1`, with its own role and database. No existing cluster, unit or file is touched. The Mac keeps its own kernel and its SQLite file until the cutover, and the two run side by side without sharing anything.
 
-Both units are boxed so client production cannot feel them. The worker unit, which runs every Claude session and their children (node test workers, git, `gh`), carries `MemoryMax=3G`, `CPUQuota=250%` (two and a half of the eight CPUs) and `TasksMax=512` (it counts threads, and two Claude sessions running node test workers can pass 256). The kernel unit has its own, lower caps, which the deploy kit sets (assumed, see the list at the end), because it no longer starts Claude. Both use the hardening set already used by the credential broker unit (`NoNewPrivileges`, `ProtectSystem=strict` with named `ReadWritePaths`, `PrivateTmp`, `PrivateDevices`, kernel and cgroup protections, a restricted address family list). The release layout is `/opt/bulig/releases/<sha>` with a `current` symlink, and a deploy swaps the link. The kernel user's home is `/var/lib/bulig`. The worker user, `bulig-worker`, has its own home, `/var/lib/bulig-worker`, which holds the Claude login (`~/.claude*`), git config and its clones in `work/`, and it is listed in that unit's `ReadWritePaths`. Neither unit uses `ProtectHome` to hide its home, because the broker has no home to protect and Bulig does.
+Both units are boxed so client production cannot feel them. The worker unit, which runs every Claude session and their children (node test workers, git, `gh`), carries `MemoryMax=6G`, `CPUQuota=500%` (five of the eight CPUs) and `TasksMax=1024` (it counts threads, and two Claude sessions running node test workers can pass 256): 1.5 GB, 1.25 CPUs and 256 tasks for each of its 4 slots. Until 17 Dec 2026 it had 2 slots and 3G, 250% and 512. The kernel unit has its own, lower caps, which the deploy kit sets (assumed, see the list at the end), because it no longer starts Claude. Both use the hardening set already used by the credential broker unit (`NoNewPrivileges`, `ProtectSystem=strict` with named `ReadWritePaths`, `PrivateTmp`, `PrivateDevices`, kernel and cgroup protections, a restricted address family list). The release layout is `/opt/bulig/releases/<sha>` with a `current` symlink, and a deploy swaps the link. The kernel user's home is `/var/lib/bulig`. The worker user, `bulig-worker`, has its own home, `/var/lib/bulig-worker`, which holds the Claude login (`~/.claude*`), git config and its clones in `work/`, and it is listed in that unit's `ReadWritePaths`. Neither unit uses `ProtectHome` to hide its home, because the broker has no home to protect and Bulig does.
 
 Code does not live in a folder both users share. The kernel's repositories and worktrees are under `/var/lib/bulig/repos`, owned by `bulig`, mode `0750`, and the kernel unit runs with `UMask=0077`. The worker's clones are under `/var/lib/bulig-worker/work`, owned by `bulig-worker`, mode `0700`. Neither user can read the other's tree. A stage's code crosses only as a patch: the worker edits in its own clone and sends a patch to the kernel over the gateway (in the `result` call), and the kernel applies it in its own worktree, then commits and pushes as `bulig`. There is no shared group and no shared work folder. `bulig-worker` cannot read `/etc/bulig` or the kernel's credentials, and `bulig` cannot read the worker's Claude login.
 
@@ -59,10 +82,10 @@ No duplicate PR comes from the guards ADR 0010 already put where the effects hap
 
 ### Slots and order
 
-- The VPS worker has 2 slots. The Mac worker has 2 slots (assumed).
+- The server's worker has 4 slots (2 until 17 Dec 2026). There is no Mac worker (see the update at the top).
 - One code-writing lane per worktree. Two stages never share a worktree.
 - Per project, stages are taken first in, first out.
-- A free slot on the VPS is offered the stage first. The Mac worker gets a stage only when the VPS slots are full or the VPS worker is not connected. So the VPS goes first and the Mac joins, as Jasher asked.
+- A free slot on the VPS is offered the stage first. The Mac worker gets a stage only when the VPS slots are full or the VPS worker is not connected. So the VPS goes first and the Mac joins, as Jasher asked. (Moot since 17 Dec 2026: there is one worker, and the scheduler never built this order.)
 
 ### Replays never open a stage
 
@@ -96,6 +119,8 @@ The bar is **7 days and 10 real jobs with zero false warnings**. A real job is o
 
 - **Server yes, fixed list.** I may create a `bulig` unix user and a new Postgres 16 cluster on its own port. The existing clusters stay untouched. I may also add a systemd unit with CPU and memory caps and an R2 backup timer, and run Bulig on the VPS in parallel with the Mac. Cutover (Telegram moving to the VPS) waits for him.
 - **Workers: both, VPS first.** A worker on the VPS takes jobs by default. The Mac worker joins over Tailscale. One job lane per worktree, with a slot cap on each machine.
+
+**Addition, 17 Dec 2026.** "Skip the Mac worker. Plan raising the VM worker's slots and update ADR 0011 to match." This replaces the Mac worker in the second answer above. The server worker taking jobs by default, one lane per worktree and the slot cap all stand.
 - **Old record: copy it over.** One-off SQLite to Postgres copy, with a dry run and a count check first. The SQLite file stays on the Mac as a backup.
 - **Enforce bar: 7 days and 10 real jobs with zero false warnings, then he flips it** with one command after I show him the record.
 
@@ -103,11 +128,11 @@ The bar is **7 days and 10 real jobs with zero false warnings**. A real job is o
 
 ## The house analogy
 
-We are moving the household into a flat in a shared building. Other families live there too, and some of them are paying clients, so the first rule is that we do not make noise in their rooms. The kernel is the landlord of our flat: it holds the book of who is in which room and keeps it safe. The workers are the people who do the work in the rooms. The VPS worker lives in the flat. The Mac worker comes over from next door by a private corridor (Tailscale), shows its own pass (the token), and works in a room the landlord gave it. If someone stops answering the landlord's knock for 30 seconds, the landlord takes back the key and gives the room to someone else, once. The gates are the house rules. Today they are notices on the wall. After a clean week they become locked doors, and only Jasher turns that key.
+We are moving the household into a flat in a shared building. Other families live there too, and some of them are paying clients, so the first rule is that we do not make noise in their rooms. The kernel is the landlord of our flat: it holds the book of who is in which room and keeps it safe. The workers are the people who do the work in the rooms. The VPS worker lives in the flat. The Mac worker comes over from next door by a private corridor (Tailscale), shows its own pass (the token), and works in a room the landlord gave it. (Since 17 Dec 2026 nobody comes over from next door. Next door turned out to be the same building, so the worker who lives in the flat got two more rooms instead.) If someone stops answering the landlord's knock for 30 seconds, the landlord takes back the key and gives the room to someone else, once. The gates are the house rules. Today they are notices on the wall. After a clean week they become locked doors, and only Jasher turns that key.
 
 ## Consequences
 
-- Bulig gets a second home with its own users, cluster and limits. If it misbehaves, it hits its own ceiling (the worker unit, where Claude runs, is capped at 3 GB and 2.5 CPUs) and not the neighbours.
+- Bulig gets a second home with its own users, cluster and limits. If it misbehaves, it hits its own ceiling (the worker unit, where Claude runs, is capped at 6 GB and 5 CPUs since 17 Dec 2026, 1.5 GB and 1.25 CPUs per slot) and not the neighbours.
 - Two units and two users cost one more thing to deploy and a patch check to keep right. In return, with the patch path and the git hardening in place, the process that runs Claude cannot read the kernel's credentials.
 - A worker is one more thing that can die, and that is now a normal event: the stage is resumed once on another worker, and a second failure asks a human.
 - The worker endpoint is a new door. It is closed to the public interface by binding, and closed to the tailnet by a token on top of ACLs. Anyone with the Tailscale address and no token gets a refusal.
@@ -120,8 +145,8 @@ We are moving the household into a flat in a shared building. Other families liv
 ## Known limits
 
 - **One kernel, no standby.** If ths-prod-01 is down, Bulig is down until systemd or Jasher brings it back. The nightly dump covers disaster recovery, and the drill says how long that takes. A standby is a later step (target spec section 6).
-- **Tailscale has no tags or ACLs for Bulig yet.** Both machines are on the tailnet with no tags. Until tags and ACLs are set in the admin console (only Jasher can), the token is the only gate on the worker endpoint.
-- **On the Mac, the worker runs as Jasher's own user.** Isolation there is the allowlisted environment only. A Claude session on the Mac can read what Jasher's user can read. The VPS split into two users does not apply to the Mac.
+- **Tailscale has no tags or ACLs for Bulig yet.** Both machines are on the tailnet with no tags. Until tags and ACLs are set in the admin console (only Jasher can), the token is the only gate on the worker endpoint. (Off the path since the move: the gateway is not on the tailnet.)
+- **On the Mac, the worker runs as Jasher's own user.** Isolation there is the allowlisted environment only. A Claude session on the Mac can read what Jasher's user can read. The VPS split into two users does not apply to the Mac. (No Mac worker since 17 Dec 2026.)
 - **The `bulig-worker` user has no Claude login.** Sessions on the VPS need a token made with `claude setup-token`, which is interactive and is Jasher's to do. It is stored as the `claude-token` credential file of the worker unit. Until then the VPS worker cannot run real stages, and the Mac worker takes everything.
 - **Claude usage is shared.** Bulig jobs and the other jobs on the server draw on the same Claude quota. The slot caps limit how much Bulig can use at once. They do not cap how much it uses over a day.
 - **A kernel crash costs up to 30 s,** as in ADR 0010, and a worker lost mid-stage costs the lease (30 s) plus the stage's work so far, because the second attempt starts the stage again.
@@ -134,7 +159,7 @@ We are moving the household into a flat in a shared building. Other families liv
 - **The usage cap and the visible cost meter** (target spec section 3, row 5). The protocol carries nothing about cost today, and a cap needs the worker to report tokens. Left for a later ADR. The slot caps are the only limit for now.
 - A standby kernel.
 - **An R2 token scoped to `bulig/`.** Until Jasher issues one, the backup key is shared with other personal services.
-- **A separate user for the Mac worker.** It runs as Jasher's own user for now.
+- **A separate user for the Mac worker.** It runs as Jasher's own user for now. (Dropped with the Mac worker, 17 Dec 2026.)
 - Wake-ups through `LISTEN/NOTIFY`. Workers poll by long poll.
 - More than two workers, or workers on other machines.
 - Moving Telegram. That is the cutover.
@@ -146,9 +171,9 @@ These were outside Jasher's four answers. Each has the cautious default and is e
 
 1. **Port 7431** for the worker endpoint, and **5436** for the cluster, 5436 was free on 19 Oct 2026 and the setup step refuses if it is taken. 7431 is checked the same way.
 2. **Long poll of 25 s** for `claim`.
-3. **Mac worker has 2 slots,** the same as the VPS worker.
+3. **Mac worker has 2 slots,** the same as the VPS worker. (Dropped 17 Dec 2026: there is no Mac worker, and the server worker has 4.)
 4. **One resume, then BLOCKED.** A stage lost twice goes to a human and not to a third worker. The alternative is more retries, which risks burning quota on a stage that kills every worker.
-5. **`TasksMax=512`.** Chosen to hold a few Claude sessions and their children, not measured. This ADR owns the number, and the deploy kit copies it.
+5. **`TasksMax=512`.** Chosen to hold a few Claude sessions and their children, not measured. (1024 since 17 Dec 2026, for 4 slots: still 256 per slot, still not measured.) This ADR owns the number, and the deploy kit copies it.
 6. **Backup restore drill weekly** (this ADR owns the cadence, and the deploy kit copies it), and the nightly dump at a quiet hour. Retention of the dumps (30 days, assumed) is a setting.
 7. **R2 credentials come from an existing Keychain or VPS item if one covers Bulig.** If none does, Jasher is asked for them. Nothing is created in his name without his yes.
 8. **A real job for the soak** means the full pipeline on a real repo. Sandbox and synthetic jobs do not count, even though they run on the same machine.
@@ -156,5 +181,5 @@ These were outside Jasher's four answers. Each has the cautious default and is e
 10. **`--force` on `bulig gates enforce`** exists as an escape hatch, and it is Jasher's to use. The alternative is no escape hatch at all.
 11. **Tailscale tags and ACLs** are set by Jasher in the admin console when he is ready. The design does not wait for them.
 12. **Workers are told apart by token only.** The worker id in `claim` is a label and is checked against the token's own id. A worker cannot claim as another.
-13. **Kernel unit caps after the split.** The kernel no longer starts Claude, so its `MemoryMax` and `CPUQuota` can be lower than the 4G and 300% that the single unit had when it also ran Claude. The deploy kit (PR #48) builds the units and sets the kernel number, and it is not measured. The worker unit's `MemoryMax=3G`, `CPUQuota=250%` and `TasksMax=512` are this ADR's.
+13. **Kernel unit caps after the split.** The kernel no longer starts Claude, so its `MemoryMax` and `CPUQuota` can be lower than the 4G and 300% that the single unit had when it also ran Claude. The deploy kit (PR #48) builds the units and sets the kernel number, and it is not measured. The worker unit's `MemoryMax=6G`, `CPUQuota=500%` and `TasksMax=1024` (since 17 Dec 2026; 3G, 250% and 512 before) are this ADR's.
 14. **The R2 bucket key is shared with other personal services** until Jasher issues an R2 token scoped to `bulig/`. Until then a Bulig bug or a leaked Bulig credential can reach the other services' objects, and the sha256 index is the guard on what a drill restores. Issuing the scoped token is Jasher's, and it is not yet done.

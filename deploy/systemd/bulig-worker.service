@@ -47,9 +47,9 @@ SetCredential=github-read-token:none
 EnvironmentFile=/etc/bulig/worker.env
 Environment=HOME=/var/lib/bulig-worker
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-# %d is this unit's credentials directory, %S is /var/lib. --slots 2: at most two jobs at once on this machine. $BULIG_WORKER_REPOS is
+# %d is this unit's credentials directory, %S is /var/lib. --slots 4: at most four stages at once (ADR 0011, update of 17 Dec 2026). $BULIG_WORKER_REPOS is
 # split into words on purpose (one --repo per repository).
-ExecStart=/usr/bin/node /opt/bulig/current/packages/cli/bin/bulig.mjs worker --kernel http://198.18.74.1:7431 --id vps --token-file %d/worker-token --claude-token-file %d/claude-token --work-dir %S/bulig-worker/work --slots 2 $BULIG_WORKER_REPOS
+ExecStart=/usr/bin/node /opt/bulig/current/packages/cli/bin/bulig.mjs worker --kernel http://198.18.74.1:7431 --id vps --token-file %d/worker-token --claude-token-file %d/claude-token --work-dir %S/bulig-worker/work --slots 4 $BULIG_WORKER_REPOS
 Restart=always
 RestartSec=5
 TimeoutStopSec=60
@@ -57,10 +57,11 @@ KillMode=control-group
 # Private to bulig-worker.
 UMask=0077
 
-# Caps (ADR 0011). With the kernel's, this leaves the rest of the 8 CPUs and 15 GB to client production.
-MemoryMax=3G
-CPUQuota=250%
-TasksMax=512
+# Caps (ADR 0011): per slot 1.5 GB, 1.25 CPUs and 256 tasks, the budget each of the 2 slots had before 17 Dec 2026, times the 4 slots
+# above. Change --slots and these together. CPUWeight and Nice below keep the host's other services ahead when CPUs are short.
+MemoryMax=6G
+CPUQuota=500%
+TasksMax=1024
 CPUWeight=50
 Nice=10
 LimitNOFILE=65536

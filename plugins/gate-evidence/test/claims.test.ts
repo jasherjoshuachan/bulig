@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
+import { diffPathsOf, parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
 import {
   checkClaims,
   clean,
@@ -383,6 +383,112 @@ describe('a file shown by a git diff counts as read', () => {
     ]) expect(counts(cmd), cmd).toBe(false);
     for (const cmd of ['git diff HEAD~1', 'git diff 0f9c2565 HEAD 2>&1 | head -400', 'git diff --stat -p HEAD~1', 'git show --stat -p HEAD', 'git diff --no-textconv HEAD~1', 'git diff -- src/chunk.js']) {
       expect(counts(cmd), cmd).toBe(true);
+    }
+  });
+
+  // Issue #74, route 1: head and tail read a file when they are given a bare operand, and that file can hold a planted header.
+  it('head and tail take only a line or byte count, so a number given as a file name counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const counts = (cmd: string) => checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length === 0;
+    for (const cmd of [
+      'git diff HEAD~1 -- a | head 200', // reads a file named 200
+      'git diff HEAD~1 | head -5 200',
+      'git diff HEAD~1 | head -n 5 200',
+      'git diff HEAD~1 | head -c 5 200',
+      'git diff HEAD~1; tail 42',
+      'git diff HEAD~1 | tail planted.txt',
+      'git diff HEAD~1 | head -n',
+      'git diff HEAD~1 | head -n +5',
+      'git diff HEAD~1 | head -q -5',
+      'git diff HEAD~1 | head -5 -5',
+      'git diff HEAD~1 | head -n 5 -n 6',
+      'git diff HEAD~1 | head -- 200',
+      'git diff HEAD~1 | head -n 5 -',
+    ]) expect(counts(cmd), cmd).toBe(false);
+    for (const cmd of [
+      'git diff HEAD~1 | head -400',
+      'git diff HEAD~1 | head -n 400',
+      'git diff HEAD~1 | head -n400',
+      'git diff HEAD~1 | head -c 4000',
+      'git diff HEAD~1 | head -c4000',
+      'git diff HEAD~1 | tail -n 50',
+      'git diff HEAD~1 | tail -50',
+      'git diff HEAD~1 | head',
+    ]) expect(counts(cmd), cmd).toBe(true);
+  });
+
+  // Issue #74, route 2: a program or driver the stage put in the repo config runs under a plain `git diff`.
+  describe('a diff driver set up earlier in the turn poisons every diff header after it', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shown = diff('git diff HEAD~1', ['src/chunk.js']);
+    const poisons = [
+      run(`git config diff.external 'sh -c "cat notes.md" x'`),
+      run('git config --local diff.external ./plant.sh'),
+      run('git config --add diff.evil.command ./plant.sh'),
+      run('git config diff.evil.textconv "cat notes.md"'),
+      run('git config --global diff.external x'),
+      run('git -C /work/wt config diff.external x'),
+      run('git config user.name x'), // any config write: the name can be built in the shell
+      run(`printf '[diff]\\n\\texternal = ./plant.sh\\n' >> .git/config`),
+      run(`echo '*.js diff=evil' > .gitattributes`),
+      run(`echo '*.js diff=evil' >> .git/info/attributes`),
+      run('export GIT_EXTERNAL_DIFF=./plant.sh'),
+      run('GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=cat true'),
+      edit('/work/wt/.gitattributes'),
+      edit('/work/wt/.git/config'),
+      edit('/work/wt/.gitconfig'),
+      { ...run('git diff HEAD~1'), tool: 'Bash', target: `git diff HEAD~1; git config diff.external 'cat notes.md'`, diffPaths: ['src/chunk.js'] },
+    ];
+    it.each(poisons.map((p) => [p.target, p] as const))('%s', (_t, poison) => {
+      expect(checkClaims(c, [poison, shown]).map((f) => f.reason)).toEqual(['no record of reading src/chunk.js this turn']);
+      // The order does not matter: tool calls of one message may run in either order.
+      expect(checkClaims(c, [shown, poison]).map((f) => f.reason)).toEqual(['no record of reading src/chunk.js this turn']);
+    });
+
+    it('a real read of the file still backs the claim, and so does naming it in a command', () => {
+      const poison = run('git config diff.external ./plant.sh');
+      expect(checkClaims(c, [poison, shown, read('src/chunk.js')])).toEqual([]);
+      expect(checkClaims(c, [poison, shown, run('cat src/chunk.js')])).toEqual([]);
+    });
+
+    it('commands that cannot set a driver leave the diff evidence alone', () => {
+      for (const other of [run('git status'), run('git log --oneline -3'), run('git diff -- .gitattributes'), run('git show HEAD -- .gitconfig'), run('pnpm test'), read('/work/wt/.gitignore'), edit('/work/wt/src/a.ts')]) {
+        expect(checkClaims(c, [other, shown]), other.target).toEqual([]);
+      }
+    });
+  });
+
+  // Issue #74, route 3: a committed file whose path is shaped like a header line.
+  it('a diff path with a header line inside it is not taken for the file its end spells', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shows = (...paths: string[]) => checkClaims(c, [diff('git diff HEAD~1', paths)]).length === 0;
+    expect(shows('src/chunk.js')).toBe(true);
+    expect(shows('diff --git a/src/chunk.js b/src/chunk.js')).toBe(false); // what `git show` prints for a committed file with that name
+    expect(shows('x diff --git a/src/chunk.js b/src/chunk.js')).toBe(false);
+    expect(shows('a/src/chunk.js b/src/chunk.js')).toBe(false);
+    expect(shows('lib b/src/chunk.js')).toBe(false);
+    expect(shows('xsrc/chunk.js')).toBe(false);
+    // A claim written as the tail of a repo path still matches it, as before.
+    expect(shows('lib/src/chunk.js')).toBe(true);
+    expect(checkClaims(claims('`chunk.js` exports chunk.', 'review'), [diff('git diff HEAD~1', ['src/chunk.js'])])).toEqual([]);
+    expect(checkClaims(claims('`./src/chunk.js` exports chunk.', 'review'), [diff('git diff HEAD~1', ['src/chunk.js'])])).toEqual([]);
+  });
+
+  it('what real git prints for a committed file named like a header (plain show) backs nothing', () => {
+    const name = 'diff --git a/src/chunk.js b/src/chunk.js';
+    const shown = `diff --git a/${name} b/${name}\nnew file mode 100644\n+y`; // `git show HEAD` of a commit that adds that file
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    expect(diffPathsOf(shown)).toEqual([name]);
+    expect(checkClaims(c, [diff('git show HEAD', diffPathsOf(shown))]).length).toBe(1);
+  });
+
+  it('--name-only prints a path with no prefix, so a path shaped like a header would count: it counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    for (const cmd of ['git show --name-only HEAD', 'git diff --name-only HEAD~1', 'git show --name-only --format= HEAD']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(1);
+    }
+    for (const cmd of ['git diff --name-status HEAD~1', 'git diff --numstat HEAD~1', 'git show --stat HEAD']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(0);
     }
   });
 

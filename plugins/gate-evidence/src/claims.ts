@@ -274,13 +274,18 @@ const normal = (p: string) => p.replace(/^(?:\.\/)+/, '').replace(/\\/g, '/');
 
 /** `git diff` or `git show`, after git's own options. `-c` is left out: it can set an alias or an external diff program. */
 const GIT_DIFF = /^git(?:\s+(?:-C\s+\S+|--no-pager|--git-dir=\S+|--work-tree=\S+))*\s+(?:diff|show)\b/;
-/** A pager-like filter with options only (`head -200`, `tail -n 50`): it can cut git's output, not add to it. */
-const FILTER = /^(?:head|tail)(?:\s+-[\w-]+)*(?:\s+\d+)?$/;
+/**
+ * A pager-like filter that is given only a count: `head -200`, `head -n 200`, `head -n200`, `head -c 4000`, `tail -c4000`,
+ * or nothing at all. It can cut git's output, not add to it. Any other operand is a file name (`head 200` reads a file
+ * called 200, which can hold a planted header line), so a command with one is not a diff printed by git.
+ */
+const FILTER = /^(?:head|tail)(?:\s+(?:-\d+|-[nc]\s*\d+))?$/;
 /**
  * Options that print lines without the diff's own prefix, so file or message text can start a line with `diff --git`:
- * word diffs, changed indicators or prefixes, an output file, an external diff or textconv, and a commit format (`%B`).
+ * word diffs, changed indicators or prefixes, an output file, an external diff or textconv, a commit format (`%B`), and
+ * `--name-only`, which prints a changed path on a line of its own (a committed path shaped like a header line is then a header).
  */
-const UNPREFIXED = /^(?:--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
+const UNPREFIXED = /^(?:--name-only|--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
 /** The worker cuts a command at 300 characters (one less before an emoji), so a target this long may have lost its end. */
 const CUT_AT = 299;
 
@@ -311,6 +316,38 @@ const printedByGitDiff = (command: string) => {
 
 const samePath = (have: string, want: string) => have === want || have.endsWith(`/${want}`);
 
+/**
+ * A path that has a header line inside it: `diff --git ` or ` b/` (the split between the two halves of a header). A repo
+ * file can be called that (`diff --git a/src/a.ts b/src/a.ts` is a valid nested path), and then `git show` prints a
+ * header whose path is the whole name. Such a path is never taken for the file its end spells.
+ */
+const HEADER_SHAPED = /(?:^|\s)diff --git |\sb\//;
+
+/**
+ * Is the path of a `diff --git` header the file that was claimed? The same path, or the claim is the tail of it at a `/`
+ * ("`chunk.js`" for `src/chunk.js`, as a sentence is free to write it). A header path with a header line inside it is
+ * equal to the claim or nothing: matching it on its end would let a committed file called
+ * `diff --git a/src/a.ts b/src/a.ts` stand in for `src/a.ts`.
+ */
+const diffPathIs = (have: string, want: string) => have === want || (have.endsWith(`/${want}`) && !HEADER_SHAPED.test(have));
+
+/**
+ * A command or edit of this turn that can put a program or a driver into git's hands: any `git config`, a change to the
+ * config files or the attributes files, the settings and variables that name an external diff, a textconv or a
+ * driver command. Any of them, anywhere in the turn, takes the headers of every later or earlier git diff out of evidence
+ * (the calls of one message may run in any order). A plain `git diff` or `git show` is never one of them (see
+ * printedByGitDiff: its `-c` is refused), so `git diff -- .gitattributes` is not.
+ */
+const DIFF_PROGRAM =
+  /\bgit\b(?:\s+(?:-C\s+\S+|--[\w=./-]+|-[a-zA-Z]\s+\S+))*\s+config\b|\bdiff\.(?:\S*\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_EXTERNAL_DIFF|GIT_CONFIG|GIT_ATTR|core\.attributes|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
+/** Files whose edit can set a diff program, by path: the repo's own config and attributes, and anything inside `.git`. */
+const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes)$/;
+
+const setsDiffProgram = (rec: EvidenceRecord): boolean => {
+  if (rec.kind === 'edit') return DIFF_CONFIG_FILE.test(normal(rec.target));
+  return rec.kind === 'run' && !printedByGitDiff(rec.target) && DIFF_PROGRAM.test(rec.target);
+};
+
 /** `lodash` from `lodash/chunk.js`, `@scope/pkg` from `@scope/pkg/file.js`, by npm's rules for names. A path with no file after the package name gives nothing. */
 export function packageOf(path: string): string | undefined {
   const m = /^((?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*)\/(.+)$/.exec(path);
@@ -338,19 +375,21 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
 }
 
 /** Is `path` the file of this record, or named by the command of a run/search record? */
-function touches(rec: EvidenceRecord, path: string): boolean {
+function touches(rec: EvidenceRecord, path: string, diffTrusted: boolean): boolean {
   const want = normal(path);
   const have = normal(rec.target);
   if (rec.kind === 'read' || rec.kind === 'edit') return samePath(have, want);
   if (rec.kind !== 'run' || !rec.ok) return false;
   if (words(have).some((w) => normal(w.replace(/^["'`]|["'`]$/g, '')) === want || normal(w).endsWith(`/${want}`))) return true;
   // A successful `git diff <base> HEAD` showed every file it printed a header for. A `--stat` prints no headers, so it shows none.
-  return !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => samePath(normal(p), want));
+  return diffTrusted && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => diffPathIs(normal(p), want));
 }
 
 /** Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything. */
 export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts): Finding[] {
   const runs = records.filter((r) => r.kind === 'run');
+  // A turn that set up a diff program or driver cannot vouch for what its later `git diff` printed.
+  const diffTrusted = !records.some(setsDiffProgram);
   const all: Finding[] = [];
   const out = { push: (f: Finding) => void (all.some((x) => x.reason === f.reason) || all.push(f)) };
   for (const claim of claims) {
@@ -378,7 +417,7 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
       case 'file':
         for (const path of claim.paths) {
           if (isModuleRef(path, claim, repo)) continue;
-          if (!records.some((r) => touches(r, path))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
+          if (!records.some((r) => touches(r, path, diffTrusted))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
         }
         break;
     }

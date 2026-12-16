@@ -15,8 +15,8 @@ BindsTo=bulig-netns.service
 # A pasta crash (kill -9 of its main process, three times): pasta came back on its own each time, and the Requires= worker stayed active (so
 # did the Wants= one). The BindsTo= worker went inactive and STAYED DOWN, so BindsTo= would turn every pasta crash into a lasting outage.
 # `systemctl stop bulig-pasta` stops the worker with either, and starting pasta again brings it back with neither.
-# REMAINING GAP: after a failed start at boot, the worker is not tried again when pasta recovers later (pasta's Restart=always); it stays
-# down until started by hand or by a release. Upholds= on pasta or a timer could close it; left for later.
+# AFTER A FAILED START (pasta's ready check failing at boot or on a restart), pasta itself starts the worker again once a later start passes the
+# check (bulig-pasta.service, issue #70). Upholds= on pasta was measured and rejected: it undoes every deliberate stop of the worker.
 Requires=bulig-pasta.service
 StartLimitIntervalSec=300
 StartLimitBurst=10

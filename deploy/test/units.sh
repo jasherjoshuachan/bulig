@@ -63,7 +63,7 @@ if value bulig.service LoadCredential | grep -q 'github-read-token'; then bad "t
 if value bulig-worker.service LoadCredential | grep -q 'gh-token'; then bad "the worker unit holds the kernel's GitHub token (the one that can push)"; else ok "the worker unit never holds the kernel's gh-token"; fi
 if grep -qiE '^[A-Za-z]+=.*telegram' "$sd/bulig-worker.service"; then bad "the worker unit holds the Telegram bot token"; else ok "the worker unit never holds the Telegram bot token (no setting names it)"; fi
 if value bulig-worker.service LoadCredential | grep -qE 'pg-url|gh-token|config|worker-tokens'; then bad "the worker unit holds a kernel secret or the config"; else ok "the worker unit holds no kernel secret and no config"; fi
-if [ "$(value bulig.service Environment | tr '\n' ' ')" = "HOME=/var/lib/bulig PATH=/usr/local/bin:/usr/bin:/bin " ]; then ok "the kernel's environment is only HOME and PATH (no secret in it)"; else bad "kernel environment: $(value bulig.service Environment)"; fi
+if [ "$(value bulig.service Environment | tr '\n' ' ')" = "HOME=/var/lib/bulig PATH=/usr/local/bin:/usr/bin:/bin NODE_OPTIONS=--network-family-autoselection-attempt-timeout=2000 " ]; then ok "the kernel's environment is only HOME, PATH and the connect-attempt timeout (no secret in it)"; else bad "kernel environment: $(value bulig.service Environment)"; fi
 
 echo "network and sockets: what each unit can reach"
 DENY="127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 198.18.0.0/15"

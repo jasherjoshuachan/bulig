@@ -3,6 +3,7 @@
 #   1. bulig.service and bulig-worker.service are active, and so is what the worker's network stands on: the gateway addresses on lo
 #      (127.74.3.1 and 198.18.74.1, bulig-loopback.service), the worker's network namespace (/run/netns/bulig-worker, bulig-netns.service) and
 #      pasta (bulig-pasta.service), which has given the namespace an address of its own
+#      and each unit finds the tools it runs (bulig: git, gh; bulig-worker: git, claude) as its own user, on its unit's PATH
 #   2. the kernel holds the executor lease and keeps renewing it (two reads 11 s apart, the heartbeat is every 10 s)
 #   3. the Postgres cluster "16 bulig" is online on port 5436
 #   4. the fence holds (fence-check.sh): from inside each Bulig unit's properties, other tenants' services, the docker bridge, tailscale, the
@@ -93,6 +94,31 @@ if systemctl is-active --quiet bulig-worker.service; then
 else
   bad "bulig-worker.service is $(systemctl is-active bulig-worker.service 2>&1 || true)"
 fi
+
+# The tools each unit runs, as its own user, on the PATH its installed unit file sets. A missing one does not stop a unit from starting:
+# a job then gets as far as it can and fails at the step that needs the tool (16 Dec 2026: no gh on the host, so the first job
+# there pushed its branch and failed at "gh pr create").
+unit_path() {
+  local p=""
+  [ -f "$R/etc/systemd/system/$1" ] && p="$(sed -n 's/^Environment=PATH=//p' "$R/etc/systemd/system/$1" | tail -n 1)"
+  echo "${p:-/usr/local/bin:/usr/bin:/bin}"
+}
+check_unit_tools() {
+  local unit="$1" user="$2" path tool missing=""
+  shift 2
+  path="$(unit_path "$unit")"
+  for tool in "$@"; do
+    # shellcheck disable=SC2016
+    setpriv --reuid="$user" --regid="$user" --init-groups env -i PATH="$path" HOME=/nonexistent /bin/sh -c 'command -v "$1"' _ "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  if [ -z "$missing" ]; then
+    ok "$unit finds $* on its PATH, as $user"
+  else
+    bad "$unit cannot find${missing} on its PATH ($path), as $user: jobs fail at the step that needs it. Install it under /usr/local or /usr."
+  fi
+}
+check_unit_tools bulig.service bulig git gh
+check_unit_tools bulig-worker.service bulig-worker git claude
 
 # 2. Read the lease row twice, as the bulig role over the unix socket, on the port in pg-url (password through a private PGPASSFILE, never a command line).
 work="$(private_tmpdir)"

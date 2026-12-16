@@ -96,7 +96,7 @@ else
 fi
 
 # The tools each unit runs, as its own user, on the PATH its installed unit file sets. A missing one does not stop a unit from starting:
-# a job then gets as far as it can and fails at the step that needs the tool (16 Dec 2026: no gh on the selfhost VM, so the first job
+# a job then gets as far as it can and fails at the step that needs the tool (16 Dec 2026: no gh on the host, so the first job
 # there pushed its branch and failed at "gh pr create").
 unit_path() {
   local p=""

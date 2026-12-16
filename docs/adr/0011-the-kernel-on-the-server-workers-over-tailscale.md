@@ -20,7 +20,7 @@ the record disagrees with this section, this section wins. The title stays as it
   16 GB of RAM with about 11 GB available, and a load of about 0.3. Not measured: what one Claude run uses on Linux. The worker had been
   idle since its last restart (peak 79 MB), so the per-slot budget is today's, not a new measurement. The first busy day should be read
   (`systemctl show -p MemoryPeak bulig-worker`) before the number moves again.
-- **What a slot does not change.** One lane per job folder still holds, so the extra slots fill only when three or more jobs run at once.
+- **What a slot does not change.** One lane per worktree still holds, so the extra slots fill only when three or more jobs run at once.
   Claude usage is still shared with Jasher's other work: more slots allow more runs at the same time, not more runs in a day.
 
 ## Context
@@ -147,7 +147,7 @@ We are moving the household into a flat in a shared building. Other families liv
 - **One kernel, no standby.** If ths-prod-01 is down, Bulig is down until systemd or Jasher brings it back. The nightly dump covers disaster recovery, and the drill says how long that takes. A standby is a later step (target spec section 6).
 - **Tailscale has no tags or ACLs for Bulig yet.** Both machines are on the tailnet with no tags. Until tags and ACLs are set in the admin console (only Jasher can), the token is the only gate on the worker endpoint. (Off the path since the move: the gateway is not on the tailnet.)
 - **On the Mac, the worker runs as Jasher's own user.** Isolation there is the allowlisted environment only. A Claude session on the Mac can read what Jasher's user can read. The VPS split into two users does not apply to the Mac. (No Mac worker since 17 Dec 2026.)
-- **The `bulig-worker` user has no Claude login.** Sessions on the VPS need a token made with `claude setup-token`, which is interactive and is Jasher's to do. It is stored as the `claude-token` credential file of the worker unit. Until then the VPS worker cannot run real stages, and the Mac worker takes everything.
+- **The `bulig-worker` user has no Claude login.** Sessions on the VPS need a token made with `claude setup-token`, which is interactive and is Jasher's to do. It is stored as the `claude-token` credential file of the worker unit. Until then the VPS worker cannot run real stages, and the Mac worker takes everything. (Moot by 17 Dec 2026: the worker ran real Claude sessions on 16 Dec 2026, and there is no Mac worker.)
 - **Claude usage is shared.** Bulig jobs and the other jobs on the server draw on the same Claude quota. The slot caps limit how much Bulig can use at once. They do not cap how much it uses over a day.
 - **A kernel crash costs up to 30 s,** as in ADR 0010, and a worker lost mid-stage costs the lease (30 s) plus the stage's work so far, because the second attempt starts the stage again.
 - **A worker that is alive but cut off from the kernel keeps running its Claude session** until its next heartbeat is refused. The fence stops its result from being written. It cannot recall a `git push` already sent, which is why the guards sit at the effect.

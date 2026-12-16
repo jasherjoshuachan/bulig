@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { diffPathsOf, parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
+import { diffPathsOf, MAX_LINE_BYTES, parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
 import {
   checkClaims,
   clean,
@@ -731,5 +731,83 @@ describe('from the real worktree facts to the gate', () => {
     } finally {
       rmSync(wt, { recursive: true, force: true });
     }
+  });
+});
+
+// Review of #93, round 2: four ways to make git print a header that git did not print for that file, each run through the
+// real worker stream parser. The rule that closes them is the same for all: a turn's diff headers count only when nothing
+// in the turn is in doubt (a command cut at 300 characters, a command with a newline in it, a dropped record, a git config
+// or a driver set up in any spelling).
+describe('a turn in doubt backs nothing by its diff headers (fail closed)', () => {
+  const line = (o: unknown) => JSON.stringify(o);
+  const use = (id: string, command: string) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const answer = (id: string, content: string) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: false }] } });
+  const text = '`src/chunk.js` exports chunk.\nVERDICT: PASS';
+  const HEADER = 'diff --git a/src/chunk.js b/src/chunk.js'; // what a planted file or driver prints
+  const REAL = 'diff --git a/src/other.js b/src/other.js\n--- a/src/other.js\n+++ b/src/other.js\n+x'; // what git printed: another file
+  const findings = (...calls: [string, string][]) => {
+    const lines = calls.flatMap(([cmd, out], n) => [use(`t${n}`, cmd), answer(`t${n}`, out)]);
+    const out = parseClaudeOutput([...lines, line({ type: 'result', is_error: false, result: text, session_id: 's' })].join('\n'));
+    return checkClaims(findClaims(text, 'review'), parseRecords(out.evidence)).map((f) => f.reason);
+  };
+  const UNBACKED = ['no record of reading src/chunk.js this turn'];
+
+  it('baseline: the same review with no bypass is flagged when git never printed that file, and backed when it did', () => {
+    expect(findings(['git diff HEAD~1', REAL])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1', `${HEADER}\n+x`])).toEqual([]); // a real header, nothing in doubt
+    expect(findings(['git status', ''], ['git diff HEAD~1', `${HEADER}\n+x`])).toEqual([]);
+  });
+
+  it('1. a config command past the worker\'s 300-character cut is not seen, so the cut command poisons the turn', () => {
+    expect(findings([`: ${'x'.repeat(300)}; git config diff.external ./plant.sh`, ''], ['git diff HEAD~1', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1', HEADER], [`: ${'x'.repeat(300)}; git config diff.external ./plant.sh`, ''])).toEqual(UNBACKED);
+    // A cut command that is nothing more than a long git diff poisons too: the end of it was not seen.
+    expect(findings([`git diff HEAD~1 -- ${'a/'.repeat(150)}`, ''], ['git diff HEAD~1', HEADER])).toEqual(UNBACKED);
+  });
+
+  it('2. quotes, backslashes and a path to git do not hide git config', () => {
+    for (const cmd of [
+      `git conf''ig diff.ext''ernal "$PWD/plant.sh"`,
+      '/usr/bin/git config diff.ext"ernal" "$PWD/plant.sh"',
+      'git c\\onfig diff.external ./plant.sh',
+      `"git" 'config' diff.external ./plant.sh`,
+      'command git config diff.external ./plant.sh',
+      'env git config diff.external ./plant.sh',
+      'git -c include.path=./evil config user.name x',
+      'git${IFS}config diff.external ./plant.sh',
+      `git c''onfig diff.external ./plant.sh`, // the word is in two pieces, so no `conf` is whole until the quotes are gone
+      `gi''t co\\nfig diff.external ./plant.sh`,
+      '/usr/bin/gi"t" c"o"nfig diff.external ./plant.sh',
+      'sh plant.sh diff.ext"ernal"', // no git in it at all: the name of the setting is enough
+      `echo '[di''ff]' >> cfg`,
+      'git config include.path ./plant.cfg',
+      'git config includeIf.gitdir:/.path ./plant.cfg',
+      'git config core.attributesfile ./attrs',
+    ]) expect(findings([cmd, ''], ['git diff HEAD~1', HEADER]), cmd).toEqual(UNBACKED);
+  });
+
+  it('3. a command with a newline in it keeps the newline as a split, so a second command is seen', () => {
+    expect(findings(['git diff HEAD~1\ncat planted.txt', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1\r\ncat planted.txt', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1 \\\n| cat planted.txt', HEADER])).toEqual(UNBACKED);
+    // One trailing newline is not a second command.
+    expect(findings(['git diff HEAD~1\n', `${HEADER}\n+x`])).toEqual([]);
+  });
+
+  it('4. when the worker drops records at its cap, the turn has a marker and its diff headers back nothing', () => {
+    const noise = Array.from({ length: 300 }, (_, n): [string, string] => [`true # ${n}`, '']);
+    expect(findings(['git diff HEAD~1', HEADER], ...noise, ['git config diff.external ./plant.sh', ''])).toEqual(UNBACKED);
+    // Exactly at the cap nothing is dropped, so nothing is in doubt.
+    expect(findings(['git diff HEAD~1', HEADER], ...noise.slice(0, 299))).toEqual([]);
+  });
+
+  it('a stream line too long to read may have held a command: the turn is in doubt', () => {
+    const big = line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'big', name: 'Bash', input: { command: `git config diff.external ./plant.sh #${'x'.repeat(MAX_LINE_BYTES)}` } }] } });
+    const out = parseClaudeOutput([use('t0', 'git diff HEAD~1'), answer('t0', HEADER), big, line({ type: 'result', is_error: false, result: text, session_id: 's' })].join('\n'));
+    expect(checkClaims(findClaims(text, 'review'), parseRecords(out.evidence)).map((f) => f.reason)).toEqual(UNBACKED);
+  });
+
+  it('a diff of another repo or of files outside any repo prints headers for files that are not the worktree\'s', () => {
+    expect(findings(['git diff --no-index a b', HEADER])).toEqual(UNBACKED);
   });
 });

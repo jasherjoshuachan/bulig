@@ -287,7 +287,7 @@ const FILTER = /^(?:head|tail)(?:\s+(?:-\d+|-[nc]\s*\d+))?$/;
  * quoting a path, so a committed path with a newline in it can make a header line. A short option with a `z` in it is refused
  * too (`-Sz`): a missed diff only costs a warning.
  */
-const UNPREFIXED = /^(?:-[A-Za-z]*z|--name-only|--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
+const UNPREFIXED = /^(?:-[A-Za-z]*z|--no-index|--name-only|--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
 /** The worker cuts a command at 300 characters (one less before an emoji), so a target this long may have lost its end. */
 const CUT_AT = 299;
 
@@ -334,26 +334,42 @@ const HEADER_SHAPED = /(?:^|\s)diff --git |\sb\//;
 const diffPathIs = (have: string, want: string) => have === want || (have.endsWith(`/${want}`) && !HEADER_SHAPED.test(have));
 
 /**
- * A command or edit of this turn that can put a program or a driver into git's hands: any `git config`, a change to the
- * config files (repo, global or system) or the attributes files, the settings and variables that name an external diff, a textconv or a
- * driver command. Any of them, anywhere in the turn, takes the headers of every later or earlier git diff out of evidence
- * (the calls of one message may run in any order). A plain `git diff` or `git show` is never one of them (see
- * printedByGitDiff: its `-c` is refused), so `git diff -- .gitattributes` is not.
+ * The worker's name for the record it adds when it could not keep every tool call of the run (more than 300 of them, or a
+ * stream line too long to read). Worker-claude-code exports the same name as EVIDENCE_DOUBT_TOOL.
+ */
+const DOUBT_TOOL = 'evidence-doubt';
+
+/**
+ * Words in a command that put a program or a driver into git's hands, or name where one is kept: a diff external, textconv
+ * or driver command, a config include, the attributes file, any `GIT_` variable, the config and attributes files. Matched
+ * against the command after quotes and backslashes are taken out (see unquoted), so `diff.ext"ernal"` is `diff.external`.
+ * Every repeat is bounded, so the time is at most the square of the command's length.
  */
 const DIFF_PROGRAM =
-  /\bdiff\.(?:[\w.-]{0,80}\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_EXTERNAL_DIFF|GIT_CONFIG|GIT_ATTR|core\.attributes|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
+  /\bdiff\.(?:[\w.-]{0,80}\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_|core\.attributes|\binclude(?:if)?\.|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
 
-/** A word with the quotes, brackets and `;` a shell puts around it taken off: `"git`, `(git`, `config)`. */
-const bare = (w: string) => w.replace(/^[("'`$]+|[)"'`;]+$/g, '');
+/** The command with quotes, backticks and backslashes taken out, so `git conf''ig` reads `git config`. Shell tricks that build a word from variables are still out of reach. */
+const unquoted = (command: string) => command.replace(/[\\'"`]/g, '');
+
+/** A word with the brackets and `;` a shell puts around it taken off, and the folders in front of a program: `(/usr/bin/git`, `config)`. */
+const bare = (w: string) => {
+  const t = w.replace(/^[($]+|[);]+$/g, '');
+  return t.startsWith('-') ? t : t.replace(/^.*\//, '');
+};
 /** Git options that take the next word as their value. */
 const OPTION_WITH_VALUE = /^-[Cc]$/;
 
 /**
- * Does the command run `git config`, with any options in front of it (`git -C dir -c a=b config`)? Read word by word,
- * with no pattern that can try one run of words two ways, so the time is at most the square of the word count.
+ * Could this command run `git config`? Taken out of its quotes first. True for `git ... config` with any options between
+ * (`git -C dir -c a=b config`, `/usr/bin/git config`), and for any command with `git` somewhere before `conf` (so
+ * `git${IFS}config`, `env git conf''ig` and `git commit -m "fix config"` all count: a false warning costs a line, a miss lets a
+ * diff program through). Two scans of the text, no pattern that can try one run of words two ways.
  */
 function runsGitConfig(command: string): boolean {
-  const ws = words(command).map(bare);
+  const text = unquoted(command).toLowerCase();
+  const g = text.indexOf('git');
+  if (g >= 0 && text.indexOf('conf', g) >= 0) return true;
+  const ws = words(text).map(bare);
   for (let i = 0; i < ws.length; i++) {
     if (ws[i] !== 'git') continue;
     let j = i + 1;
@@ -366,9 +382,22 @@ function runsGitConfig(command: string): boolean {
 /** Files whose edit can set a diff program, by path: the repo's own config and attributes, anything inside `.git`, and the global (`~/.config/git/`, `~/.gitconfig`) and system (`/etc/gitconfig`) config. */
 const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes|git\/(?:config|attributes)|etc\/gitconfig)$/;
 
-const setsDiffProgram = (rec: EvidenceRecord): boolean => {
+/**
+ * Is there a reason to doubt that the diff headers of this turn were printed by git for those files? Any one record is enough,
+ * and it does not matter where in the list it is (the calls of one message can run in either order):
+ * - the worker could not keep every call of the run (the `evidence-doubt` record);
+ * - a command at or over the worker's cut length: the end of it, where `git config` may be, was lost;
+ * - a command, other than a plain `git diff` or `git show`, that could run `git config`, names a diff program, a config include or a config or attributes file;
+ * - an edit of a config or attributes file (repo, global or system).
+ * A plain `git diff` or `git show` is never one of them (printedByGitDiff refuses `-c` and `VAR=`), so `git diff -- .gitattributes` is not.
+ */
+const inDoubt = (rec: EvidenceRecord): boolean => {
+  if (rec.kind === 'other') return rec.tool === DOUBT_TOOL;
   if (rec.kind === 'edit') return DIFF_CONFIG_FILE.test(normal(rec.target));
-  return rec.kind === 'run' && !printedByGitDiff(rec.target) && (DIFF_PROGRAM.test(rec.target) || runsGitConfig(rec.target));
+  if (rec.kind !== 'run') return false;
+  if (rec.target.length >= CUT_AT) return true;
+  if (printedByGitDiff(rec.target)) return false;
+  return DIFF_PROGRAM.test(unquoted(rec.target)) || runsGitConfig(rec.target);
 };
 
 /** `lodash` from `lodash/chunk.js`, `@scope/pkg` from `@scope/pkg/file.js`, by npm's rules for names. A path with no file after the package name gives nothing. */
@@ -411,8 +440,8 @@ function touches(rec: EvidenceRecord, path: string, diffTrusted: boolean): boole
 /** Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything. */
 export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts): Finding[] {
   const runs = records.filter((r) => r.kind === 'run');
-  // A turn that set up a diff program or driver cannot vouch for what its later `git diff` printed.
-  const diffTrusted = !records.some(setsDiffProgram);
+  // Fail closed: a turn with anything in doubt (see inDoubt) cannot vouch for what its `git diff` printed.
+  const diffTrusted = !records.some(inDoubt);
   const all: Finding[] = [];
   const out = { push: (f: Finding) => void (all.some((x) => x.reason === f.reason) || all.push(f)) };
   for (const claim of claims) {

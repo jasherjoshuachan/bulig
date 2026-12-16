@@ -34,7 +34,20 @@ export interface TelegramConfig {
   apiBase?: string;
   /** Seconds one getUpdates call waits for news. Default 30. */
   pollTimeoutSec?: number;
+  /**
+   * How often, in seconds, an approval card that never reached Telegram is sent again. Default 60. It is also sent again
+   * on start. 0 turns the timer off (start still sends it).
+   */
+  resendCardsEverySec?: number;
 }
+
+/** An approval card as it was asked for, and whether every chat it was meant for got it. Kept in plugin state under card:<jobId>. */
+interface CardRecord {
+  stageId: string;
+  payload: Record<string, unknown>;
+  sent: boolean;
+}
+const cardKey = (jobId: string) => `card:${jobId}`;
 
 export interface TelegramChannelOptions {
   fetch?: FetchLike;
@@ -62,6 +75,7 @@ const MAX_TEXT = 4000;
  */
 const stageRef = (stageId: string): string => createHash('sha256').update(stageId).digest('base64url').slice(0, 12);
 const SUBSCRIPTIONS = [
+  'kernel.started',
   'approval.requested',
   'job.status',
   'stage.completed',
@@ -304,6 +318,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       for (const pattern of SUBSCRIPTIONS) {
         ctx.on(pattern, (e) => {
+          if (e.type === 'kernel.started') return queueResend();
           if (e.type === 'approval.requested') return askForApproval(e);
           const line = progressLine(e);
           if (line) sayJob(e.jobId, line);
@@ -314,19 +329,46 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const p = (e.payload ?? {}) as Record<string, unknown>;
         const jobId = e.jobId ?? String(p.jobId ?? '');
         const kind = String(p.kind);
-        const head = [`[${short(jobId)}] approval needed: ${kind}`];
-        if (kind === 'merge' && p.url) head.push(`PR ${one(p.url)}`);
         // The buttons name this exact approval stage, so a card left over from an earlier question cannot answer a later one.
         if (typeof p.stageId !== 'string' || p.stageId === '') {
           ctx.log.warn(`channel-telegram: approval.requested for job ${jobId} names no approval stage, so its card has no buttons`);
           return sayJob(jobId, `[${short(jobId)}] approval needed: ${kind}, but the request names no approval stage, so there are no buttons. Use /cancel ${short(jobId)}.`);
         }
+        const record: CardRecord = { stageId: p.stageId, payload: p, sent: false };
+        later(async () => {
+          // Noted before the send, so a card that does not arrive is sent again (issue #85). The pipeline counts the question as
+          // asked once this event exists, so nothing else would ever send it again.
+          await ctx.state.set(cardKey(jobId), record).catch((err: unknown) => {
+            ctx.log.warn(`channel-telegram: could not note the approval card for job ${jobId}, so it will not be sent again if this send fails: ${err instanceof Error ? err.message : String(err)}`);
+          });
+          if (await deliverCard(jobId, p)) await markSent(jobId, record);
+        });
+      }
+
+      async function markSent(jobId: string, record: CardRecord): Promise<void> {
+        // A newer card (a re-ask under a new stage) may have been noted while this one was on its way. Never mark that one sent.
+        const now = await ctx.state.get<CardRecord>(cardKey(jobId)).catch(() => undefined);
+        if (now && now.stageId !== record.stageId) return;
+        await ctx.state.set(cardKey(jobId), { ...record, sent: true }).catch((err: unknown) => {
+          ctx.log.warn(`channel-telegram: the approval card for job ${jobId} arrived, but that could not be noted, so it may be sent once more: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+
+      /**
+       * Send an approval card to every chat it is meant for. True only if every chat got the card with its buttons. A chat
+       * that did not is logged, and the card is sent again later (see resendCards), to every chat.
+       */
+      async function deliverCard(jobId: string, p: Record<string, unknown>): Promise<boolean> {
+        const kind = String(p.kind);
+        const stageId = String(p.stageId);
+        const head = [`[${short(jobId)}] approval needed: ${kind}`];
+        if (kind === 'merge' && p.url) head.push(`PR ${one(p.url)}`);
         const buttons = {
           reply_markup: {
             inline_keyboard: [
               [
-                { text: '✅ Approve', callback_data: `ap:${jobId}:${kind}:${stageRef(p.stageId)}` },
-                { text: '❌ Deny', callback_data: `dn:${jobId}:${kind}:${stageRef(p.stageId)}` },
+                { text: '✅ Approve', callback_data: `ap:${jobId}:${kind}:${stageRef(stageId)}` },
+                { text: '❌ Deny', callback_data: `dn:${jobId}:${kind}:${stageRef(stageId)}` },
               ],
             ],
           },
@@ -336,27 +378,87 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const scope = kind === 'plan' && Array.isArray(p.scope) ? p.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${x.replace(/\s+/g, ' ')}`) : [];
         if (scope.length) head.push('', 'Files this job may change:', ...scope);
         const text = `${head.join('\n')}\n\n${summary}`;
-        if (text.length <= MAX_TEXT) return sayJob(jobId, text, buttons);
-        // Too long for one message: send the header and the whole scope first, in order, then the plan with the buttons.
-        // If any piece of the scope fails to send, the buttons are withheld in that chat: a job must not be approvable
-        // when the approver could not see what it may change.
-        const pieces = chunkLines(head, MAX_TEXT - 20);
-        later(async () => {
-          for (const chat_id of await targets(jobId)) {
+        let all = true;
+        for (const chat_id of await targets(jobId)) {
+          if (text.length <= MAX_TEXT) {
             try {
-              for (const [i, piece] of pieces.entries()) {
-                await api.call('sendMessage', { chat_id, text: clip(pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece) });
-              }
+              await api.call('sendMessage', { chat_id, text: clip(text), ...buttons });
             } catch (err) {
-              ctx.log.warn(`channel-telegram: scope list did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
-              await api
-                .call('sendMessage', { chat_id, text: `[${short(jobId)}] approval needed: ${kind}, but the list of files could not be sent, so there are no buttons. Use /cancel ${short(jobId)} or ask for the approval again.` })
-                .catch(() => undefined);
-              continue;
+              all = false;
+              ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
             }
-            await api.call('sendMessage', { chat_id, text: clip(`[${short(jobId)}] approval needed: ${kind} (plan text, after the list above)\n\n${summary}`), ...buttons });
+            continue;
           }
+          // Too long for one message: send the header and the whole scope first, in order, then the plan with the buttons.
+          // If any piece of the scope fails to send, the buttons are withheld in that chat: a job must not be approvable
+          // when the approver could not see what it may change.
+          const pieces = chunkLines(head, MAX_TEXT - 20);
+          try {
+            for (const [i, piece] of pieces.entries()) {
+              await api.call('sendMessage', { chat_id, text: clip(pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece) });
+            }
+          } catch (err) {
+            all = false;
+            ctx.log.warn(`channel-telegram: scope list did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
+            await api
+              .call('sendMessage', { chat_id, text: `[${short(jobId)}] approval needed: ${kind}, but the list of files could not be sent, so there are no buttons yet. It will be sent again.` })
+              .catch(() => undefined);
+            continue;
+          }
+          try {
+            await api.call('sendMessage', { chat_id, text: clip(`[${short(jobId)}] approval needed: ${kind} (plan text, after the list above)\n\n${summary}`), ...buttons });
+          } catch (err) {
+            all = false;
+            ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        return all;
+      }
+
+      /**
+       * Send again every approval card that never arrived, for a job still waiting on that same stage. A card for a stage
+       * that is closed (answered, or re-asked under a new stage) is left alone: its buttons would be refused anyway.
+       */
+      async function resendCards(): Promise<void> {
+        let waiting: Job[];
+        try {
+          waiting = await ctx.jobs.list({ status: 'awaiting_approval' });
+        } catch (err) {
+          ctx.log.warn(`channel-telegram: could not list the jobs waiting on an approval, so no card was sent again: ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+        for (const job of waiting) {
+          try {
+            const card = await ctx.state.get<CardRecord>(cardKey(job.id));
+            if (!card || card.sent) continue;
+            const open = (await ctx.jobs.stages(job.id)).find((s) => s.name.startsWith('approve-') && s.status === 'running');
+            if (!open || open.id !== card.stageId) continue;
+            ctx.log.info(`channel-telegram: the approval card for job ${job.id} never arrived. Sending it again.`);
+            if (await deliverCard(job.id, card.payload)) await markSent(job.id, card);
+          } catch (err) {
+            ctx.log.warn(`channel-telegram: could not send the approval card for job ${job.id} again: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+
+      // One resend in the send queue at a time: a timer tick while one is waiting adds nothing.
+      let resendQueued = false;
+      function queueResend(): void {
+        if (resendQueued) return;
+        resendQueued = true;
+        later(async () => {
+          resendQueued = false;
+          await resendCards();
         });
+      }
+      const resendEvery = cfg.resendCardsEverySec ?? 60;
+      if (typeof resendEvery !== 'number' || !Number.isFinite(resendEvery) || resendEvery < 0) {
+        throw new Error('channel-telegram: resendCardsEverySec must be a number of seconds, 0 or more (0 turns the timer off).');
+      }
+      if (resendEvery > 0) {
+        const timer = setInterval(queueResend, resendEvery * 1000);
+        timer.unref();
+        ac.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
       }
 
       /** Create a job for a chat. The chat is recorded as soon as the job exists, before anything waiting on `creating` can send. */
@@ -470,6 +572,16 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(job.title, 200), job.repo];
         if (waiting) lines.push(`Waiting for your ${waiting}.`);
         say([chat], lines.join('\n'));
+        // A person who cannot find the card gets it again here, with buttons for the stage that is open now.
+        if (waiting) {
+          const card = await ctx.state.get<CardRecord>(cardKey(job.id));
+          const open = (await ctx.jobs.stages(job.id)).find((s) => s.name.startsWith('approve-') && s.status === 'running');
+          if (card && open && open.id === card.stageId) {
+            later(async () => {
+              if (await deliverCard(job.id, card.payload)) await markSent(job.id, card);
+            });
+          }
+        }
       }
 
       async function history(chat: number, arg: string): Promise<void> {

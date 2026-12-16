@@ -22,6 +22,13 @@ describe('starting up', () => {
     await expect(boot(fake, { allowedChatIds: [] })).rejects.toThrow(/allowedChatIds/);
   });
 
+  it('refuses a resendCardsEverySec that is not 0 or more seconds', async () => {
+    for (const bad of [-1, Number.NaN, '60' as unknown as number]) {
+      const fake = await startFake();
+      await expect(boot(fake, { resendCardsEverySec: bad })).rejects.toThrow(/resendCardsEverySec/);
+    }
+  });
+
   it('is denied without the grant', async () => {
     const fake = await startFake();
     await expect(boot(fake, {}, { grants: false })).rejects.toThrow(/channel\.send:telegram/);
@@ -546,11 +553,15 @@ describe('/status, /history, /cancel', () => {
     const b = await boot(fake);
     const job = await b.d.waitForApproval('merge');
     fake.say(CHAT, `/status ${job.id.slice(0, 6)}`);
-    await until(() => fake.texts(CHAT).length === 2, 'approval + status');
+    await until(() => fake.texts(CHAT).length === 3, 'approval + status + the card again');
     const text = fake.texts(CHAT)[1]!;
     expect(text).toContain('awaiting approval');
     expect(text).toContain('Fix the thing');
     expect(text).toContain('Waiting for your merge approval.');
+    // The card comes back with buttons for the open stage, so a lost or buried card can always be found.
+    const again = fake.of('sendMessage')[2]!.params;
+    expect(again.text).toContain('approval needed: merge');
+    expect(again.reply_markup.inline_keyboard[0][0].callback_data).toBe(`ap:${job.id}:merge:${job.ref}`);
   });
 
   it('/status says so for an unknown id and for no jobs', async () => {
@@ -1329,5 +1340,67 @@ describe('chunkLines', () => {
     }
     // A limit smaller than one emoji still makes progress.
     expect(chunkLines([robot + robot], 1).join('')).toBe(robot + robot);
+  });
+});
+
+describe('an approval card that does not arrive (issue #85)', () => {
+  const BAD = { kind: 'status' as const, status: 400, body: { ok: false, error_code: 400, description: 'Bad Request' } };
+  // Every attempt at a card with buttons, the failed one included (the fake records a call before it answers with a fault).
+  const cards = (fake: Awaited<ReturnType<typeof startFake>>) => fake.of('sendMessage').filter((c) => c.params.reply_markup?.inline_keyboard?.length);
+
+  it('is sent again by the timer, once, with buttons for the same stage', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, { resendCardsEverySec: 0.05 });
+    fake.fail('sendMessage', BAD);
+    const job = await b.d.waitForApproval('plan');
+    await until(() => cards(fake).length === 2, 'the failed card, then the card sent again');
+    expect(cards(fake)[1]!.params.reply_markup.inline_keyboard[0][0].callback_data).toBe(`ap:${job.id}:plan:${job.ref}`);
+    await until(async () => ((await new SqliteStore(b.dbPath).getState('channel-telegram', `card:${job.id}`)) as { sent?: boolean } | undefined)?.sent === true, 'the card noted as sent');
+    // Once it arrived, later ticks send nothing more.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(cards(fake)).toHaveLength(2);
+    expect(b.warnings.some((w) => /did not send, and will be sent again/.test(w))).toBe(true);
+  });
+
+  it('is sent again on the next start, even with the timer off', async () => {
+    const fake = await startFake();
+    const dbPath = join(tempDir(), 'bulig.sqlite');
+    const first = await boot(fake, { resendCardsEverySec: 0 }, { dbPath });
+    fake.fail('sendMessage', BAD);
+    const job = await first.d.waitForApproval('plan');
+    await until(() => first.warnings.some((w) => /did not send/.test(w)), 'the failed send');
+    await shutdown(first);
+    expect(cards(fake)).toHaveLength(1);
+    await boot(fake, { resendCardsEverySec: 0 }, { dbPath });
+    await until(() => cards(fake).length === 2, 'the card, sent on start');
+    expect(cards(fake)[1]!.params.reply_markup.inline_keyboard[0][0].callback_data).toBe(`ap:${job.id}:plan:${job.ref}`);
+  });
+
+  it('is not sent again once its stage is closed', async () => {
+    const fake = await startFake();
+    const dbPath = join(tempDir(), 'bulig.sqlite');
+    const first = await boot(fake, { resendCardsEverySec: 0 }, { dbPath });
+    fake.fail('sendMessage', BAD);
+    const job = await first.d.waitForApproval('plan');
+    await until(() => first.warnings.some((w) => /did not send/.test(w)), 'the failed send');
+    // The pipeline re-asks under a new stage, or the job was answered another way: this card's stage is no longer open.
+    await first.d.ctx.jobs.finishStage(job.stageId, 'failed', { interrupted: true });
+    await shutdown(first);
+    await boot(fake, { resendCardsEverySec: 0.05 }, { dbPath });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(cards(fake)).toHaveLength(1);
+  });
+
+  it('a card that arrived is not sent again on the next start', async () => {
+    const fake = await startFake();
+    const dbPath = join(tempDir(), 'bulig.sqlite');
+    const first = await boot(fake, { resendCardsEverySec: 0 }, { dbPath });
+    await first.d.waitForApproval('plan');
+    await until(() => cards(fake).length === 1, 'the card');
+    await shutdown(first);
+    const second = await boot(fake, { resendCardsEverySec: 0.05 }, { dbPath });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(cards(fake)).toHaveLength(1);
+    expect(second.warnings.filter((w) => /approval card/.test(w))).toEqual([]);
   });
 });

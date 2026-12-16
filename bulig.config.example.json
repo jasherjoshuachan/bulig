@@ -16,7 +16,8 @@
       "allowedChatIds": [123456789],
       "allowedUserIds": [123456789],
       "repos": { "my-project": "~/Projects/my-project" },
-      "pollTimeoutSec": 30
+      "pollTimeoutSec": 30,
+      "resendCardsEverySec": 60
     },
     "worker-gateway": {
       "listen": ["127.0.0.1"],

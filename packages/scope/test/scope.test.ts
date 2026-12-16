@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { isRepoPath, matchesGlob, matchesScope, normalizeScopeEntry, parseScopeBlock, SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '../src/index.ts';
+import { hasInvisibleChar, isPlainRepoPath, isRepoPath, matchesGlob, matchesScope, normalizeScopeEntry, parseScopeBlock, SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '../src/index.ts';
 
 describe('path depth cap', () => {
   const deep = (n: number) => `${Array.from({ length: n - 1 }, (_, i) => `d${i}`).join('/')}/f.txt`;
@@ -10,6 +10,25 @@ describe('path depth cap', () => {
     expect(matchesGlob(deep(32), 'd0/**')).toBe(true);
     expect(matchesGlob(deep(33), 'd0/**')).toBe(false);
     expect(matchesScope(deep(33), ['d0/**'])).toBe(false);
+  });
+});
+
+describe('invisible characters in a committed path (#79)', () => {
+  it('a changed file path with a control, format or invisible code point is never a repo path or in scope', () => {
+    for (const ch of ['\u0085', '\u034f', '\u200b', '\u202e', '\u3164', '\ufe0f', '\ufeff', '\u{e0100}']) {
+      const path = `src/app.js${ch}`;
+      expect(isPlainRepoPath(path), `U+${ch.codePointAt(0)!.toString(16)}`).toBe(false);
+      expect(isRepoPath(path)).toBe(false);
+      expect(matchesGlob(path, 'src/*')).toBe(false);
+      expect(matchesScope(path, ['src/**'])).toBe(false);
+    }
+    expect(matchesGlob('src/app.js', 'src/*')).toBe(true);
+    expect(matchesGlob('src/日本語.md', 'src/*')).toBe(true);
+  });
+
+  it('the one predicate is shared by scope lines and paths', () => {
+    expect(hasInvisibleChar('src/app.js\u034f')).toBe(true);
+    expect(hasInvisibleChar('src/app.js')).toBe(false);
   });
 });
 

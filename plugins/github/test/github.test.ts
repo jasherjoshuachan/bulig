@@ -1466,6 +1466,21 @@ describe('scope guard on commit.requested', () => {
     expect(committed(cwd)).toEqual(['README.md']);
   });
 
+  it('a src/* scope does not cover src/app.js with an invisible character appended (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-invisible');
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    const lookalike = 'src/app.js\u034f';
+    write(cwd, 'src/app.js');
+    write(cwd, lookalike);
+    const r = await commit(h, cwd, { scope: ['src/*'] });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).outOfScope).toEqual([lookalike]);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+    expect(existsSync(join(cwd, lookalike))).toBe(true);
+  });
+
   it('lists every out-of-scope file, not just the first', async () => {
     const h = await setup();
     const cwd = await worktree(h, 'bulig/s-5');

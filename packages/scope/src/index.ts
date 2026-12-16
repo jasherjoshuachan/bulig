@@ -49,14 +49,14 @@ export type ScopeEntry = { ok: true; pattern: string } | { ok: false; error: str
 export type ScopeParse = { ok: true; scope: string[] } | { ok: false; error: string };
 
 const nfc = (s: string): string => s.normalize('NFC');
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f]/;
 /**
  * Control, format and invisible code points: they change what a name looks like without changing what it is (an RTL
  * override, a zero-width space, a variation selector). Default_Ignorable_Code_Point also covers the Hangul fillers
  * (U+115F, U+1160, U+3164, U+FFA0); a test lists them, so an engine that lacked it would fail.
  */
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+/** True when the text holds a control, format or invisible code point. Scope lines and committed file paths both use it. */
+export const hasInvisibleChar = (s: string): boolean => INVISIBLE.test(s);
 /** A raw line longer than this is refused before any regex runs. The real limit is checked on the finished pattern. */
 const MAX_RAW_LENGTH = 4 * MAX_PATTERN_LENGTH;
 
@@ -66,7 +66,7 @@ export function normalizeScopeEntry(raw: string, opts: { allowBroad?: boolean } 
   const bad = (why: string): ScopeEntry => ({ ok: false, error: `${shown}: ${why}` });
   let p = raw.trim();
   if (!p) return bad('empty');
-  if (INVISIBLE.test(p)) return bad('contains a control, format or invisible character');
+  if (hasInvisibleChar(p)) return bad('contains a control, format or invisible character');
   if (p.includes('\\')) return bad('uses a backslash; write paths with /');
   if (p.startsWith('/') || p.startsWith('~') || /^[A-Za-z]:/.test(p)) return bad('absolute paths are not allowed; use a path relative to the repo root');
   // This guard comes before the note check: that regex is quadratic on a long line, so it only ever sees a short one.
@@ -248,9 +248,9 @@ function matchParts(pat: string[], parts: string[]): boolean {
   return go(0, 0);
 }
 
-/** True for a well-formed path inside the repo: relative, no empty parts, no "." or ".." parts. Any depth. */
+/** True for a well-formed path inside the repo: relative, no invisible characters, no empty parts, no "." or ".." parts. Any depth. */
 export function isPlainRepoPath(path: string): boolean {
-  if (!path || path.startsWith('/') || path.includes('\\') || CONTROL.test(path)) return false;
+  if (!path || path.startsWith('/') || path.includes('\\') || hasInvisibleChar(path)) return false;
   return path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 

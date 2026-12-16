@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
-import { isPlainRepoPath, isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
+import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
 import { readCredential } from '@bulig/credentials';
 import { kernelGit } from '@bulig/git';
 import { exec, type ExecResult } from './exec.ts';
@@ -112,6 +112,9 @@ export function symlinkOnPath(root: string, rel: string): string | undefined {
   }
   return undefined;
 }
+
+/** True when no part of the path is empty, "." or "..", so it can be looked up under the worktree. Any characters otherwise. */
+const hasPlainParts = (path: string): boolean => path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
 const lstatOrNull = (p: string) => {
   try {
@@ -472,8 +475,9 @@ export default definePlugin({
         const outside: string[] = [];
         const links: string[] = [];
         for (const path of changed) {
-          // The symlink check runs at any depth; only the scope match has a depth cap.
-          const link = isPlainRepoPath(path) ? symlinkOnPath(cwd, path) : undefined;
+          // The symlink check runs at any depth and for any characters in a name (an invisible one makes a path
+          // not a repo path, but a symlink with such a name must still be refused); only the scope match has a cap.
+          const link = hasPlainParts(path) ? symlinkOnPath(cwd, path) : undefined;
           if (link) links.push(path);
           else if (isOutside(path)) outside.push(path);
         }

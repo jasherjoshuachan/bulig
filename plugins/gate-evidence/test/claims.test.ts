@@ -387,7 +387,7 @@ describe('a file shown by a git diff counts as read', () => {
   });
 
   // Issue #74, route 1: head and tail read a file when they are given a bare operand, and that file can hold a planted header.
-  it('head and tail take only a line or byte count, so a number given as a file name counts for nothing', () => {
+  it('head and tail take only a line count, so a number given as a file name counts for nothing', () => {
     const c = claims('`src/chunk.js` exports chunk.', 'review');
     const counts = (cmd: string) => checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length === 0;
     for (const cmd of [
@@ -397,6 +397,10 @@ describe('a file shown by a git diff counts as read', () => {
       'git diff HEAD~1 | head -c 5 200',
       'git diff HEAD~1; tail 42',
       'git diff HEAD~1 | tail planted.txt',
+      'git diff HEAD~1 | head -c 4000', // a byte cut can end a line early, so what follows starts a line of its own
+      'git diff HEAD~1 | head -c4000',
+      'git diff HEAD~1 | tail -c 4000',
+      'git diff HEAD~1 | tail -c4000',
       'git diff HEAD~1 | head -n',
       'git diff HEAD~1 | head -n +5',
       'git diff HEAD~1 | head -q -5',
@@ -409,8 +413,6 @@ describe('a file shown by a git diff counts as read', () => {
       'git diff HEAD~1 | head -400',
       'git diff HEAD~1 | head -n 400',
       'git diff HEAD~1 | head -n400',
-      'git diff HEAD~1 | head -c 4000',
-      'git diff HEAD~1 | head -c4000',
       'git diff HEAD~1 | tail -n 50',
       'git diff HEAD~1 | tail -50',
       'git diff HEAD~1 | head',
@@ -437,6 +439,9 @@ describe('a file shown by a git diff counts as read', () => {
       edit('/work/wt/.gitattributes'),
       edit('/work/wt/.git/config'),
       edit('/work/wt/.gitconfig'),
+      edit('/work/wt/.GIT/config'), // a case-insensitive disk opens the same file
+      edit('/work/wt/.GitAttributes'),
+      edit('/Users/x/.Config/Git/Config'),
       edit('/home/u/.gitconfig'),
       edit('/home/u/.config/git/config'), // the global config of git, read by every repo
       edit('/home/u/.config/git/attributes'),

@@ -275,11 +275,12 @@ const normal = (p: string) => p.replace(/^(?:\.\/)+/, '').replace(/\\/g, '/');
 /** `git diff` or `git show`, after git's own options. `-c` is left out: it can set an alias or an external diff program. */
 const GIT_DIFF = /^git(?:\s+(?:-C\s+\S+|--no-pager|--git-dir=\S+|--work-tree=\S+))*\s+(?:diff|show)\b/;
 /**
- * A pager-like filter that is given only a count: `head -200`, `head -n 200`, `head -n200`, `head -c 4000`, `tail -c4000`,
- * or nothing at all. It can cut git's output, not add to it. Any other operand is a file name (`head 200` reads a file
+ * A pager-like filter that is given only a count: `head -200`, `head -n 200`, `head -n200`,
+ * or nothing at all. It can cut git's output by lines, not add to it. A byte count (`-c`) can end a line early, so the rest
+ * starts a line of its own. Any other option or operand is a file name (`head 200` reads a file
  * called 200, which can hold a planted header line), so a command with one is not a diff printed by git.
  */
-const FILTER = /^(?:head|tail)(?:\s+(?:-\d+|-[nc]\s*\d+))?$/;
+const FILTER = /^(?:head|tail)(?:\s+(?:-\d+|-n\s*\d+))?$/;
 /**
  * Options that print lines without the diff's own prefix, so file or message text can start a line with `diff --git`:
  * word diffs, changed indicators or prefixes, an output file, an external diff or textconv, a commit format (`%B`), and
@@ -380,7 +381,7 @@ function runsGitConfig(command: string): boolean {
 }
 
 /** Files whose edit can set a diff program, by path: the repo's own config and attributes, anything inside `.git`, and the global (`~/.config/git/`, `~/.gitconfig`) and system (`/etc/gitconfig`) config. */
-const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes|git\/(?:config|attributes)|etc\/gitconfig)$/;
+const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes|git\/(?:config|attributes)|etc\/gitconfig)$/i;
 
 /**
  * Is there a reason to doubt that the diff headers of this turn were printed by git for those files? Any one record is enough,

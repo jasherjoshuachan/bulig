@@ -214,6 +214,30 @@ export function sandboxSettings(extraDomains: readonly string[] = []): Record<st
  */
 export const NPM_CACHE_PREFIX = 'bulig-npm-';
 
+/**
+ * CLAUDE CODE'S OWN FOLDER, PER RUN (#80). Claude Code keeps its state in one folder, `~/.claude` unless CLAUDE_CONFIG_DIR says
+ * otherwise: every session's full transcript (`projects/`), the plan files plan mode writes (`plans/`), file history, shell snapshots.
+ * Read and Glob are not limited to the worktree, so a later job, in any repository, could read an earlier job's plan and transcript,
+ * code included, and a prompt-injected job could leave text there for the next one. Measured 17 Dec 2026 with the real CLI and these
+ * very arguments: job A, a read-only stage, put a marker in its plan; job B, in another repository, found it in both A's plan file and
+ * A's transcript. With CLAUDE_CONFIG_DIR set to a fresh folder per run (removed with the run) job B found nothing and HOME held none of it.
+ * So each run that logs in from the environment (a token, which is how the server's worker logs in) gets its own empty folder here,
+ * made and removed like the gh and npm ones. A host that logs Claude in through its own `~/.claude` (an interactive login) keeps it:
+ * a fresh folder would have no login. There the plan files are still shared between runs; that host runs Claude as its owner's own
+ * user anyway (ADR 0011). `--no-session-persistence` (buildArgs) stops the transcripts on every host: no run is ever resumed.
+ */
+export const CLAUDE_CONFIG_PREFIX = 'bulig-claude-';
+
+/** True when the child logs in from the environment (a token or key), so it needs nothing from a Claude folder of its own. */
+export function logsInFromEnv(env: NodeJS.ProcessEnv): boolean {
+  return [...CLAUDE_AUTH].some((n) => env[n]);
+}
+
+/** The child's environment with Claude Code's folder set to `dir`, whatever the host's CLAUDE_CONFIG_DIR was. */
+export function withClaudeConfig(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
+  return { ...env, CLAUDE_CONFIG_DIR: dir };
+}
+
 /** The child's environment with npm's cache set to `cacheDir`. Any other spelling of the variable (npm reads it in any case) goes. */
 export function withNpmCache(env: NodeJS.ProcessEnv, cacheDir: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -245,10 +269,11 @@ export function withRunWritable(args: readonly string[], dir: string): string[] 
 
 /**
  * The argument list for one run. Every run is a fresh session: there is no resume or continue flag,
- * so a reviewer never sees the build session's context.
+ * so a reviewer never sees the build session's context. And nothing is ever resumed, so no session is saved to disk either
+ * (`--no-session-persistence`): a saved transcript is something a later job could read (#80).
  */
 export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains: readonly string[] = []): string[] {
-  const args = ['-p', req.prompt, '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains))];
+  const args = ['-p', req.prompt, '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence'];
   if (req.mode === 'edit') {
     args.push('--permission-mode', 'acceptEdits', '--allowedTools', EDIT_TOOLS.join(','), '--disallowedTools', EDIT_DENIED_TOOLS.join(','));
   } else {
@@ -766,6 +791,7 @@ export function run(
     // sandbox matches paths after symlinks are resolved (macOS's temp folder is a symlink).
     let ghDir: string;
     let npmDir = '';
+    let claudeDir = '';
     try {
       ghDir = mkdtempSync(join(tmpdir(), 'bulig-gh-'));
     } catch (err) {
@@ -776,10 +802,13 @@ export function run(
     const cleanup = () => {
       removeRunDir(ghDir, warn);
       if (npmDir) removeRunDir(npmDir, warn);
+      if (claudeDir) removeRunDir(claudeDir, warn);
     };
     try {
       npmDir = mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX));
       npmDir = realpathSync(npmDir);
+      // Claude Code's own folder for this run only (see CLAUDE_CONFIG_PREFIX), when it logs in from the environment.
+      if (logsInFromEnv(env)) claudeDir = realpathSync(mkdtempSync(join(tmpdir(), CLAUDE_CONFIG_PREFIX)));
     } catch (err) {
       cleanup();
       resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` });
@@ -787,7 +816,8 @@ export function run(
     }
     let child: ChildProcess;
     try {
-      child = spawn(bin, withRunWritable(args, npmDir), { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: withNpmCache(hardenEnv(env, ghDir), npmDir), detached: true });
+      const childEnv = withNpmCache(hardenEnv(env, ghDir), npmDir);
+      child = spawn(bin, withRunWritable(args, npmDir), { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: claudeDir ? withClaudeConfig(childEnv, claudeDir) : childEnv, detached: true });
     } catch (err) {
       cleanup();
       resolve({ ok: false, result: '', error: `could not start ${bin}: ${(err as Error).message}` });

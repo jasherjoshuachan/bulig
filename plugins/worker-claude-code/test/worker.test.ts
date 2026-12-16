@@ -27,6 +27,8 @@ import worker, {
   withNpmCache,
   withRunWritable,
   removeRunDir,
+  CLAUDE_CONFIG_PREFIX,
+  logsInFromEnv,
   repoFactsOf,
   readWorktreeFile,
   MAX_PACKAGE_JSON_BYTES,
@@ -101,6 +103,12 @@ const req = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('buildArgs', () => {
+  it('saves no session to disk, in either mode: nothing is ever resumed, and a saved transcript is readable by a later job (#80)', () => {
+    for (const mode of ['readonly', 'edit'] as const) {
+      expect(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })).toContain('--no-session-persistence');
+    }
+  });
+
   it('readonly uses plan mode and the read-only tool list', () => {
     const args = buildArgs({ stage: 'plan', prompt: 'p', model: 'opus', mode: 'readonly', cwd: '/x' });
     expect(args.slice(0, 7)).toEqual(['-p', 'p', '--output-format', 'stream-json', '--verbose', '--model', 'opus']);
@@ -252,6 +260,53 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     const env = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, string>;
     return { out, warnings, npmDir: env.npm_config_cache!, ghDir: env.GH_CONFIG_DIR! };
   }
+
+  it('a run that logs in from a token gets a Claude folder of its own, and its plan file goes with it (#80)', async () => {
+    const home = tmp();
+    const dump = join(tmp(), 'env.json');
+    const out = await run(
+      FAKE,
+      buildArgs({ stage: 'plan', prompt: 'FAKE:planfile', model: 'm', mode: 'readonly', cwd: tmp() }),
+      tmp(),
+      10_000,
+      { PATH: process.env.PATH, HOME: home, CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: join(home, 'shared'), FAKE_CLAUDE_ENV_DUMP: dump },
+      new Set<ChildProcess>(),
+      () => () => {},
+      () => {},
+    );
+    const env = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, string>;
+    expect(out.ok).toBe(true);
+    expect(env.CLAUDE_CONFIG_DIR!.startsWith(join(realpathSync(tmpdir()), CLAUDE_CONFIG_PREFIX))).toBe(true); // not the host's
+    expect(existsSync(env.CLAUDE_CONFIG_DIR!)).toBe(false); // removed with the run, plan file and all
+    expect(existsSync(join(home, 'shared'))).toBe(false);
+    expect(existsSync(join(home, '.claude'))).toBe(false);
+  });
+
+  it('a run with no token keeps the host\'s Claude folder: a fresh one would have no login (#80)', async () => {
+    const home = tmp();
+    const dump = join(tmp(), 'env.json');
+    const out = await run(
+      FAKE,
+      buildArgs({ stage: 'plan', prompt: 'FAKE:planfile', model: 'm', mode: 'readonly', cwd: tmp() }),
+      tmp(),
+      10_000,
+      { PATH: process.env.PATH, HOME: home, FAKE_CLAUDE_ENV_DUMP: dump },
+      new Set<ChildProcess>(),
+      () => () => {},
+      () => {},
+    );
+    const env = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, string>;
+    expect(out.ok).toBe(true);
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(readFileSync(join(home, '.claude', 'plans', 'plan.md'), 'utf8')).toBe('PLAN-MARKER\n'); // the known limit on such a host
+  });
+
+  it('logsInFromEnv: a token or key in the environment, and nothing else', () => {
+    expect(logsInFromEnv({ CLAUDE_CODE_OAUTH_TOKEN: 't' })).toBe(true);
+    expect(logsInFromEnv({ ANTHROPIC_API_KEY: 'k' })).toBe(true);
+    expect(logsInFromEnv({ ANTHROPIC_AUTH_TOKEN: 'a' })).toBe(true);
+    expect(logsInFromEnv({ CLAUDE_CODE_OAUTH_TOKEN: '', HOME: '/h', CLAUDE_CONFIG_DIR: '/c' })).toBe(false);
+  });
 
   it('a 0500 folder with a file in it, inside the npm cache: the run resolves, the cache is gone, nothing to report', async () => {
     const r = await once('FAKE:lockcache');

@@ -38,6 +38,13 @@ if (prompt.includes('FAKE:lockcacheroot')) {
 }
 if (prompt.includes('FAKE:lockgh')) lockIn(process.env.GH_CONFIG_DIR);
 
+// What plan mode does (#80): write the plan under Claude Code's own folder, CLAUDE_CONFIG_DIR or ~/.claude. Then a normal result.
+if (prompt.includes('FAKE:planfile')) {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude'), 'plans');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'plan.md'), 'PLAN-MARKER\n');
+}
+
 if (prompt.includes('FAKE:grandchild')) {
   // Like a Bash tool child: a grandchild that ignores SIGTERM. The leader exits on SIGTERM and leaves it behind.
   // The grandchild says "ready" only once its SIGTERM handler is in, and the leader marks nothing before that, so a

@@ -283,9 +283,11 @@ const FILTER = /^(?:head|tail)(?:\s+(?:-\d+|-[nc]\s*\d+))?$/;
 /**
  * Options that print lines without the diff's own prefix, so file or message text can start a line with `diff --git`:
  * word diffs, changed indicators or prefixes, an output file, an external diff or textconv, a commit format (`%B`), and
- * `--name-only`, which prints a changed path on a line of its own (a committed path shaped like a header line is then a header).
+ * `--name-only`, which prints a changed path on a line of its own, and `-z` (alone or in a cluster like `-pz`), which stops git
+ * quoting a path, so a committed path with a newline in it can make a header line. A short option with a `z` in it is refused
+ * too (`-Sz`): a missed diff only costs a warning.
  */
-const UNPREFIXED = /^(?:--name-only|--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
+const UNPREFIXED = /^(?:-[A-Za-z]*z|--name-only|--word-diff|--color-words|--output|--line-prefix|--src-prefix|--dst-prefix|--ext-diff|--textconv|--format|--pretty)/;
 /** The worker cuts a command at 300 characters (one less before an emoji), so a target this long may have lost its end. */
 const CUT_AT = 299;
 
@@ -333,19 +335,40 @@ const diffPathIs = (have: string, want: string) => have === want || (have.endsWi
 
 /**
  * A command or edit of this turn that can put a program or a driver into git's hands: any `git config`, a change to the
- * config files or the attributes files, the settings and variables that name an external diff, a textconv or a
+ * config files (repo, global or system) or the attributes files, the settings and variables that name an external diff, a textconv or a
  * driver command. Any of them, anywhere in the turn, takes the headers of every later or earlier git diff out of evidence
  * (the calls of one message may run in any order). A plain `git diff` or `git show` is never one of them (see
  * printedByGitDiff: its `-c` is refused), so `git diff -- .gitattributes` is not.
  */
 const DIFF_PROGRAM =
-  /\bgit\b(?:\s+(?:-C\s+\S+|--[\w=./-]+|-[a-zA-Z]\s+\S+))*\s+config\b|\bdiff\.(?:\S*\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_EXTERNAL_DIFF|GIT_CONFIG|GIT_ATTR|core\.attributes|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
-/** Files whose edit can set a diff program, by path: the repo's own config and attributes, and anything inside `.git`. */
-const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes)$/;
+  /\bdiff\.(?:[\w.-]{0,80}\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_EXTERNAL_DIFF|GIT_CONFIG|GIT_ATTR|core\.attributes|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
+
+/** A word with the quotes, brackets and `;` a shell puts around it taken off: `"git`, `(git`, `config)`. */
+const bare = (w: string) => w.replace(/^[("'`$]+|[)"'`;]+$/g, '');
+/** Git options that take the next word as their value. */
+const OPTION_WITH_VALUE = /^-[Cc]$/;
+
+/**
+ * Does the command run `git config`, with any options in front of it (`git -C dir -c a=b config`)? Read word by word,
+ * with no pattern that can try one run of words two ways, so the time is at most the square of the word count.
+ */
+function runsGitConfig(command: string): boolean {
+  const ws = words(command).map(bare);
+  for (let i = 0; i < ws.length; i++) {
+    if (ws[i] !== 'git') continue;
+    let j = i + 1;
+    while (j < ws.length && ws[j]!.startsWith('-')) j += OPTION_WITH_VALUE.test(ws[j]!) ? 2 : 1;
+    if (ws[j] === 'config') return true;
+  }
+  return false;
+}
+
+/** Files whose edit can set a diff program, by path: the repo's own config and attributes, anything inside `.git`, and the global (`~/.config/git/`, `~/.gitconfig`) and system (`/etc/gitconfig`) config. */
+const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes|git\/(?:config|attributes)|etc\/gitconfig)$/;
 
 const setsDiffProgram = (rec: EvidenceRecord): boolean => {
   if (rec.kind === 'edit') return DIFF_CONFIG_FILE.test(normal(rec.target));
-  return rec.kind === 'run' && !printedByGitDiff(rec.target) && DIFF_PROGRAM.test(rec.target);
+  return rec.kind === 'run' && !printedByGitDiff(rec.target) && (DIFF_PROGRAM.test(rec.target) || runsGitConfig(rec.target));
 };
 
 /** `lodash` from `lodash/chunk.js`, `@scope/pkg` from `@scope/pkg/file.js`, by npm's rules for names. A path with no file after the package name gives nothing. */

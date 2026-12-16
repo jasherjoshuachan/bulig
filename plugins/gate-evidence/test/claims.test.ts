@@ -437,6 +437,14 @@ describe('a file shown by a git diff counts as read', () => {
       edit('/work/wt/.gitattributes'),
       edit('/work/wt/.git/config'),
       edit('/work/wt/.gitconfig'),
+      edit('/home/u/.gitconfig'),
+      edit('/home/u/.config/git/config'), // the global config of git, read by every repo
+      edit('/home/u/.config/git/attributes'),
+      edit('/etc/gitconfig'), // the system config
+      edit('/work/wt/.git/info/attributes'),
+      run('git -C a -C b config diff.external x'),
+      run('git -c core.pager=cat config diff.external x'),
+      run(`sh -c "git config diff.external ./plant.sh"`),
       { ...run('git diff HEAD~1'), tool: 'Bash', target: `git diff HEAD~1; git config diff.external 'cat notes.md'`, diffPaths: ['src/chunk.js'] },
     ];
     it.each(poisons.map((p) => [p.target, p] as const))('%s', (_t, poison) => {
@@ -488,6 +496,53 @@ describe('a file shown by a git diff counts as read', () => {
       expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(1);
     }
     for (const cmd of ['git diff --name-status HEAD~1', 'git diff --numstat HEAD~1', 'git show --stat HEAD']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(0);
+    }
+  });
+
+  // Review of #93: the check on config commands must not take longer as a command gets longer.
+  it('stays fast on a command built to keep the diff-program scan busy', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shown = diff('git diff HEAD~1', ['src/chunk.js']);
+    const worst = [
+      `git${' -C a'.repeat(58)} x`, // 295 characters, no `config` at the end
+      `git${' -c a=b'.repeat(40)} x`,
+      `git${' --no-pager'.repeat(25)} x`,
+      `git${' -C'.repeat(99)} x`,
+      'diff.'.repeat(60),
+      `git ${'git '.repeat(74)}`,
+      `${'git -C a '.repeat(33)}x`,
+      `git${' -C a'.repeat(20000)} x`, // far longer than the worker lets through
+      'diff.'.repeat(20000),
+      `${'git '.repeat(20000)}x`,
+    ];
+    for (const cmd of worst) {
+      const t = performance.now();
+      checkClaims(c, [run(cmd), shown]);
+      expect(performance.now() - t, cmd.slice(0, 40)).toBeLessThan(200);
+    }
+  });
+
+  // Review of #93: with -z git prints a path as it is, newline and all, so a committed path with a newline in it makes a real header line.
+  it('-z prints a path unquoted, so a path with a newline in it can make a header line: it counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    // what real git printed for a commit that added a file called "zz\ndiff --git a/src/chunk.js b/src/chunk.js"
+    const printed = 'diff --git a/src/chunk.js b/src/chunk.js';
+    expect(diffPathsOf(`1\t0\tzz\n${printed}\0`)).toContain('src/chunk.js'); // the worker reads it as a real header
+    for (const cmd of [
+      'git diff --numstat -z HEAD~1',
+      'git diff --raw -z HEAD~1',
+      'git diff --name-status -z HEAD~1',
+      'git show --numstat -z --format= HEAD',
+      'git diff -z HEAD~1',
+      'git diff -pz HEAD~1',
+      'git diff -zp HEAD~1',
+      'git diff --stat -z HEAD~1',
+      'git diff HEAD~1 -z',
+      'git diff HEAD~1 -- a | head -n 5 -z',
+    ]) expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(1);
+    // Other short options, and a path that merely has a z in it, still count.
+    for (const cmd of ['git diff -U3 HEAD~1', 'git diff -p HEAD~1', 'git diff HEAD~1 -- src/zebra.js', 'git diff --numstat HEAD~1']) {
       expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(0);
     }
   });

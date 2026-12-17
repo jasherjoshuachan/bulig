@@ -3,16 +3,20 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Job } from '@bulig/plugin-sdk';
 import { diffAgainst } from '../src/workspace.ts';
-import { ADAPTERS, addWorktree, bootGateway, git, makeDriver, makeWorld, post, TOKENS } from './support.ts';
+import { ADAPTERS, addWorktree, bootGateway, git, makeDriver, makeWorld, post, TOKENS, type BootOptions } from './support.ts';
 
 // ADR 0012: the kernel lists the files the job changed, and puts the list on stage.completed. A worker cannot write that field.
 
 const sqlite = ADAPTERS.find((a) => a.name === 'SqliteStore')!;
 
 async function rig() {
+  return rigWith({});
+}
+
+async function rigWith(opts: Pick<BootOptions, 'hooks'>) {
   const world = makeWorld();
   const driver = makeDriver();
-  const boot = await bootGateway(await sqlite.open(), { plugins: [driver.plugin] });
+  const boot = await bootGateway(await sqlite.open(), { plugins: [driver.plugin], ...opts });
   const newJob = async (): Promise<{ job: Job; cwd: string }> => {
     const job = await boot.k.jobs.create({ repo: world.repo, title: 'A job' });
     return { job, cwd: addWorktree(world.repo, job.id) };
@@ -104,5 +108,49 @@ describe('stage.completed carries the kernel\'s list of changed files', () => {
     expect(payload).toMatchObject({ stage: 'review', ok: true, workerId: 'mac' });
     expect('changedPaths' in payload).toBe(false);
     expect('changedPathsCut' in payload).toBe(false);
+  });
+
+  it('a patch whose own .gitignore hides one of its new files: the list matches what the commit step would commit', async () => {
+    const r = await rig();
+    const { job, cwd } = await r.newJob();
+    const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
+    const got = await r.take();
+    // A patch made by hand with git (diffAgainst would leave the ignored file out): all three files are forced in.
+    const clone = r.world.clone;
+    writeFileSync(join(clone, '.gitignore'), 'hidden.txt\n');
+    writeFileSync(join(clone, 'hidden.txt'), 'x\n');
+    writeFileSync(join(clone, 'shown.txt'), 'y\n');
+    git(clone, 'add', '-f', '-A');
+    const patch = git(clone, 'diff', '--cached', '--binary', '--full-index', 'HEAD');
+    git(clone, 'reset', '-q', '--hard');
+    git(clone, 'clean', '-fdxq');
+    const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: Buffer.from(patch + '\n').toString('base64') });
+    expect(res.status).toBe(200);
+    // What the github plugin's commit step sees: git status with every untracked file, which honours the .gitignore the patch brought.
+    const seen = git(cwd, 'status', '--porcelain=v1', '--untracked-files=all')
+      .split('\n')
+      .map((l) => l.slice(3))
+      .sort();
+    const listed = (r.completed()[0]!.payload as { changedPaths: string[] }).changedPaths;
+    expect([...listed].sort()).toEqual(seen);
+    expect(listed).toContain('shown.txt');
+    expect(listed).not.toContain('hidden.txt');
+  });
+
+  it('a result sent again after the first was taken back gets a list made from the folder as it is then', async () => {
+    let fail = true;
+    const r = await rigWith({ hooks: { afterApply: () => { if (fail) { fail = false; throw new Error('the store went away'); } } } });
+    const { job, cwd } = await r.newJob();
+    const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
+    const got = await r.take();
+    const patch = await patchOf(r.world.clone, { 'src/new.txt': 'new\n' });
+    const body = { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch };
+    expect((await post(r.url, '/result', TOKENS.mac, body)).status).toBe(500);
+    expect(r.completed()).toHaveLength(0);
+    // The folder changes between the two tries. The retry's list must show it, so nothing is carried over from the first try.
+    writeFileSync(join(cwd, 'between.txt'), 'later\n');
+    expect((await post(r.url, '/result', TOKENS.mac, body)).status).toBe(200);
+    const listed = (r.completed()[0]!.payload as { changedPaths: string[] }).changedPaths;
+    expect([...listed].sort()).toEqual(['between.txt', 'src/new.txt']);
   });
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -103,5 +103,41 @@ describe('changedPathsSince', () => {
   it('throws when git cannot make the list (a base that is not a commit)', async () => {
     const { dir } = repo();
     await expect(changedPathsSince(dir, '0'.repeat(40))).rejects.toThrow();
+  });
+
+  it('is not changed by GIT_INDEX_FILE or GIT_DIR in the process environment', async () => {
+    const { root, dir, base } = repo();
+    const other = repo();
+    writeFileSync(join(dir, 'src/a.ts'), 'export const a = 6;\n');
+    const saved = { index: process.env.GIT_INDEX_FILE, gitDir: process.env.GIT_DIR };
+    process.env.GIT_INDEX_FILE = join(root, 'not-the-index');
+    process.env.GIT_DIR = join(other.dir, '.git');
+    try {
+      expect(await changedPathsSince(dir, base)).toEqual({ paths: ['src/a.ts'], cut: false });
+    } finally {
+      for (const [k, v] of [['GIT_INDEX_FILE', saved.index], ['GIT_DIR', saved.gitDir]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    expect(existsSync(join(root, 'not-the-index'))).toBe(false);
+  });
+
+  it('leaves no scratch folder behind, after a call that works or one that fails', async () => {
+    const { dir, base } = repo();
+    const scratchRoot = mkdtempSync(join(tmpdir(), 'bulig-cp-tmp-'));
+    dirs.push(scratchRoot);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = scratchRoot; // os.tmpdir() reads it on every call
+    try {
+      writeFileSync(join(dir, 'src/a.ts'), 'export const a = 7;\n');
+      await changedPathsSince(dir, base);
+      expect(readdirSync(scratchRoot)).toEqual([]);
+      await expect(changedPathsSince(dir, '0'.repeat(40))).rejects.toThrow();
+      expect(readdirSync(scratchRoot)).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
 });

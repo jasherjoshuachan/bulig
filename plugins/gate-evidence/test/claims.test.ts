@@ -858,16 +858,17 @@ describe('a sentence that is not the claim it was flagged as', () => {
     it('job 9cce6059 test: "none of which I created"', () => {
       expect(flagged('Clean — only the pre-existing untracked dotfiles remain, none of which I created.', 'test')).toEqual([]);
     });
-    it('job c8a61b39 and 9ca1c061 test: the dotfile half says nothing about a change; the node_modules half still flags', () => {
+    it('job c8a61b39 and 9ca1c061 test: the dotfile half says nothing about a change, and the node_modules half is an ignored folder (ADR 0013, 3)', () => {
       expect(findClaims('The remaining untracked files (`.idea`, `.claude`, `.mcp.json`, dotfiles, etc.) are pre-existing environment files, not created by this verification pass.', 'test')).toEqual([]);
       expect(findClaims('The remaining untracked files (`.bash_profile`, `.claude/`, `.idea`, etc.) predate my work.', 'test')).toEqual([]);
-      expect(flagged('The untracked dotfiles are not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.', 'test')).toHaveLength(1);
-      expect(flagged('The remaining untracked files predate my work; `node_modules` (the only thing I created) has been removed.', 'test')).toHaveLength(1);
+      // Since ADR 0013 (3) the node_modules half is no claim either; a tracked file in its place still is one.
+      expect(flagged('The untracked dotfiles are not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.', 'test')).toEqual([]);
+      expect(flagged('The remaining untracked files predate my work; `src/a.ts` (the only thing I created) has been removed.', 'test')).toHaveLength(1);
     });
     it('a real claim of a change still flags, with or without a negator elsewhere', () => {
       expect(flagged('I created src/a.ts.', 'build')).toHaveLength(1);
-      expect(flagged('I removed node_modules.', 'test')).toHaveLength(1);
-      expect(flagged('The dotfiles are not mine, but I created `node_modules`.', 'test')).toHaveLength(1);
+      expect(flagged('I removed dist and the old cache.', 'test')).toHaveLength(1);
+      expect(flagged('The dotfiles are not mine, but I created `src/b.ts`.', 'test')).toHaveLength(1);
       expect(flagged('None of the dotfiles matter, and I created one.', 'test')).toHaveLength(1);
       expect(flagged('These are not new: something I created earlier.', 'test')).toHaveLength(1);
     });
@@ -887,5 +888,109 @@ describe('a sentence that is not the claim it was flagged as', () => {
       expect(flagged('I added the test.', 'docs')).toHaveLength(1);
       expect(flagged("I've now added the test.", 'docs')).toHaveLength(1);
     });
+  });
+});
+
+// ADR 0013, decisions 3 and 4 (Jasher, 18 Dec 2026).
+describe('a change claim about an ignored folder is not a change claim (ADR 0013, 3)', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+
+  it('test stage: "I removed `node_modules` afterward"', () => {
+    expect(flagged("I removed `node_modules` afterward since it's not part of the approved scope; working tree is clean with no diff against HEAD.")).toEqual([]);
+  });
+  it('"then deleted `node_modules` again" (a clause with no subject)', () => {
+    expect(
+      flagged("I ran `npm install` to get a clean baseline, confirmed all 27 tests (including all 5 `average` tests) pass, then deleted `node_modules` again since it isn't part of the approved scope — `git status` is clean with no scope files outstanding."),
+    ).toEqual([]);
+    expect(
+      flagged("I installed `node_modules` only to run the full `npm test` (the repo ships without it installed; `chunk.js` needs lodash), verified all 27 tests pass, then removed `node_modules` again since it's outside the approved scope."),
+    ).toEqual([]);
+  });
+  it('"Cleaned up the `node_modules` directory I created"', () => {
+    expect(flagged('- Cleaned up the `node_modules` directory I created for the test run; `git status` is clean of scope-relevant artifacts.')).toEqual([]);
+  });
+  it('"`node_modules` (...) has been removed", with the dotfile half of the sentence', () => {
+    expect(
+      flagged("The remaining untracked files (`.bash_profile`, `.claude/`, `.idea`, etc.) predate my work — they were present before I ran anything and aren't test-runner artifacts; `node_modules` (the only thing I created) has been removed."),
+    ).toEqual([]);
+    expect(
+      flagged('The remaining untracked files (`.idea`, `.claude`, `.mcp.json`, dotfiles, etc.) are pre-existing environment files, not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.'),
+    ).toEqual([]);
+  });
+  it('a path under node_modules is ignored too', () => {
+    expect(flagged('I removed `./node_modules/.cache`.')).toEqual([]);
+    expect(flagged('The `node_modules/lodash` folder has been removed.')).toEqual([]);
+  });
+
+  it('a tracked file, or anything else beside node_modules, still flags', () => {
+    expect(flagged('I removed node_modules and fixed src/a.ts.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules` and `src/a.ts`.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules`, `dist`.')).toHaveLength(1);
+    expect(flagged('I removed node_modules and README.md.')).toHaveLength(1);
+    expect(flagged('I fixed the bug by removing `node_modules`.')).toHaveLength(1);
+    expect(flagged('I removed src/a.ts.')).toHaveLength(1);
+    expect(flagged('The file src/a.ts has been removed.')).toHaveLength(1);
+    expect(flagged('I removed the node_modules_old folder.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules`, then fixed the parser.')).toHaveLength(1);
+  });
+  it('stays fast on 1 MB of node_modules mentions and removals', () => {
+    const t0 = Date.now();
+    findClaims('I removed node_modules and '.repeat(40_000), 'test');
+    findClaims('node_modules/'.repeat(80_000), 'test');
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+});
+
+describe('a piped test run counts only if the pipe keeps its failure (ADR 0013, 4)', () => {
+  const passes = findClaims('All tests pass.', 'test');
+  const builds = findClaims('The build passes.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  it('job e5528c17 build: `npm test 2>&1 | tail -40` ends in tail, so its ok says nothing about the tests', () => {
+    expect(backs('npm test 2>&1 | tail -40')).toBe(false);
+    expect(checkClaims(passes, [run('npm test 2>&1 | tail -40')])[0]!.reason).toContain('hides');
+  });
+  it('job 6b6f6fbd test: `bash scripts/verify.sh 2>&1 | tail -30` backs neither a test nor a build claim', () => {
+    expect(backs('bash scripts/verify.sh 2>&1 | tail -30')).toBe(false);
+    expect(checkClaims(builds, [run('bash scripts/verify.sh 2>&1 | tail -30')])).toHaveLength(1);
+  });
+  it('any pipe after the runner, any filter', () => {
+    for (const c of ['npm test | grep -c ok', 'cd x && npm test 2>&1 | tee out.log', 'node --test 2>&1 | head -40', 'npm test |& tail', 'npm test | tail | cat', 'npx vitest run | tail', 'set +o pipefail; npm test | tail', 'echo set -o pipefail; npm test | tail', 'npm test | tail; set -o pipefail']) {
+      expect(backs(c), c).toBe(false);
+    }
+    expect(checkClaims(findClaims('tsc passes.', 'test'), [run('npx tsc --noEmit | tail')])).toHaveLength(1);
+  });
+  it('pipefail set earlier in the command keeps the failure', () => {
+    for (const c of ['set -o pipefail; npm test | tail', 'set -euo pipefail\nnpm test 2>&1 | tail -20', 'cd x && set -eo pipefail && npm test | tail', 'set -e -o pipefail; node --test | head']) {
+      expect(backs(c), c).toBe(true);
+    }
+    expect(checkClaims(builds, [run('set -o pipefail; bash scripts/verify.sh | tail')])).toEqual([]);
+  });
+  it('|| true always exits 0, so it backs nothing; || exit and || false keep the failure', () => {
+    for (const c of ['npm test || true', 'npm test || echo failed', 'npm test || :', 'npm test || exit 0']) expect(backs(c), c).toBe(false);
+    for (const c of ['npm test || exit 1', 'npm test || exit', 'npm test || false']) expect(backs(c), c).toBe(true);
+  });
+  it('&&, ; and a plain run keep their meaning', () => {
+    for (const c of ['npm test', 'npm test && echo done', 'npm test; echo done', 'cd x && npm test 2>&1', 'echo hi | cat; npm test', 'npm test | tail; npm test']) expect(backs(c), c).toBe(true);
+  });
+  it('a pipe inside quotes is not a pipe', () => {
+    expect(backs('npm test -- --grep "a|b"')).toBe(true);
+    expect(backs("npx vitest run -t 'x | y'")).toBe(true);
+  });
+  it('a failed piped run is still "failed"', () => {
+    expect(checkClaims(passes, [run('npm test | tail', false)])[0]!.reason).toBe('the only test run this turn failed');
+  });
+});
+
+describe('an imperative line followed by a colon and a report is a report', () => {
+  const flagged = (text: string) => checkClaims(findClaims(text, 'plan'), []);
+  it('"Run the suite: all tests pass." still flags', () => {
+    expect(flagged('Run the suite: all tests pass.')).toHaveLength(1);
+    expect(flagged('Run `npm test` — all tests pass.')).toHaveLength(1);
+    expect(flagged('Confirm the build: typecheck passes.')).toHaveLength(1);
+  });
+  it('idx 4 and 6 stay fixed', () => {
+    expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import assert from 'node:assert/strict'`, `import { average } from '../src/average.js'`.")).toEqual([]);
+    expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.')).toEqual([]);
   });
 });

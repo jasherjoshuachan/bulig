@@ -68,12 +68,23 @@ export const SKIP_WORDS =
 /**
  * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
  * `import ...`") tells someone what to do and reports nothing. It is skipped, unless it is also in the first person or
- * gives a count of tests that passed. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
+ * gives a count of tests that passed, or says after a colon or dash that something passes. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
  * so "Run results: 42 tests passed" is still read. A label ("Verification:") and a list marker may come first.
  */
 const IMPERATIVE_LINE =
   /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b)/i;
 const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
+/** A colon, dash or em dash after the instruction starts something else: "Run the suite: all tests pass." is a report. */
+const AFTER_INSTRUCTION = /[:\u2014\u2013]|\s-\s/;
+function isInstruction(s: string): boolean {
+  const lead = IMPERATIVE_LINE.exec(s);
+  if (!lead || FIRST_PERSON.test(s) || COUNTED_PASS.test(s)) return false;
+  const rest = s.slice(lead[0].length);
+  const at = rest.search(AFTER_INSTRUCTION);
+  if (at < 0) return true;
+  const tail = rest.slice(at + 1);
+  return !CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(tail));
+}
 /**
  * A check named in double quotes and then called a check ("The "npm test still passes" checks are low-value"): the quote is the
  * name of a plan item, not a result. At most four names in a row, so a run of quotes cannot make the scan grow faster than the text.
@@ -166,11 +177,13 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
   const globals = res.map((re) => new RegExp(re.source, 'gi'));
   // A clause with no subject only counts when an earlier clause of the sentence is the author's own ("I added no tests but edited ...").
   let firstPerson = false;
+  // A change to an ignored folder is no claim, unless the sentence lists it with something that may be tracked.
+  const ignoring = sentence.includes('node_modules') && !ignoredInAList(sentence);
   for (const raw of sentence.split(CLAUSE_BREAK)) {
     const clause = raw.trim();
     if (!clause) continue;
     const bare = firstPerson && BARE_CHANGE.exec(clause);
-    if (bare && !NEGATOR_AFTER.test(clause.slice(bare[0].length))) return true;
+    if (bare && !NEGATOR_AFTER.test(clause.slice(bare[0].length)) && !(ignoring && aboutIgnoredOnly('', clause.slice(bare[0].length)))) return true;
     for (const re of globals) {
       for (const m of clause.matchAll(re)) {
         const at = m.index ?? 0;
@@ -179,12 +192,44 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
         // "has been changed" takes its subject from the words just before it ("nothing has been changed"), so look at the last few only.
         if (/^(?:I|we)\b/i.test(m[0]) && NEGATED_RELATIVE.test(clause.slice(Math.max(0, at - 60), at))) continue;
         if (!/^(?:I|we)\b/i.test(m[0]) && NEGATOR_BEFORE.test(clause.slice(Math.max(0, at - 60), at).split(/\s+/).filter(Boolean).slice(-NEGATOR_REACH).join(' '))) continue;
+        if (ignoring && aboutIgnoredOnly(clause.slice(0, at), clause.slice(at + m[0].length))) continue;
         return true;
       }
     }
     if (!firstPerson) firstPerson = FIRST_PERSON.test(clause);
   }
   return false;
+}
+
+/**
+ * Folders git ignores, by name. The worker does not send the repo's ignore rules (RepoFacts has none), so this is a short list
+ * written out: `node_modules` and anything under it. "I removed `node_modules`" changes nothing the job owns, so it is not a claim
+ * of a change. A tracked file named beside it still is.
+ */
+const IGNORED = String.raw`(?:[\w@.-]+/)*node_modules(?![\w@-])(?:/[\w@./-]*)?`;
+/** The verb is followed straight away by an ignored name: "I removed `node_modules`", "deleted the ./node_modules again". */
+const IGNORED_OBJECT = new RegExp(String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"]?(?:\.{0,2}/)?${IGNORED}`, 'i');
+/** An ignored name is what the words before the verb are about: "`node_modules` (made by me) has been removed", "the `node_modules` directory I created". */
+const IGNORED_SUBJECT = new RegExp(String.raw`(?:^|[\s(\`'"])(?:\.{0,2}/)?${IGNORED}[\`'"]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`, 'i');
+/** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
+const LIST_TAIL = /^[`'"]?\s*(?:,|\band\b|&|\bor\b|\bplus\b)\s+(?:(?:the|all|any|my)\s+)?(?:[`"']|\.{0,2}\/|[\w@.-]+\/|[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)\b)/i;
+
+/** Does the sentence name an ignored folder as the first of a list ("`node_modules`, `dist`", "node_modules and src/a.ts")? Then the rule does not apply to it. */
+function ignoredInAList(sentence: string): boolean {
+  for (let i = sentence.indexOf('node_modules'); i >= 0; i = sentence.indexOf('node_modules', i + 12)) {
+    const after = sentence.slice(i + 12, i + 12 + 200).replace(/^\/[\w@./-]*/, '');
+    if (LIST_TAIL.test(after)) return true;
+  }
+  return false;
+}
+
+/** Is this match a change to an ignored folder only? `before` and `after` are the clause text either side of the match. */
+function aboutIgnoredOnly(before: string, after: string): boolean {
+  if (IGNORED_OBJECT.test(after.slice(0, 160))) return true;
+  // A match inside a parenthesis ("(the only thing I created)") speaks for the words in front of the parenthesis.
+  const open = before.lastIndexOf('(');
+  const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).slice(-160).replace(/\s*\([^()]*\)\s*$/, '');
+  return IGNORED_SUBJECT.test(subject);
 }
 
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
@@ -232,7 +277,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       else if (stage === 'review') found.push({ kind: 'looked', text: show, paths: [] });
       continue;
     }
-    if (IMPERATIVE_LINE.test(s) && !FIRST_PERSON.test(s) && !COUNTED_PASS.test(s)) continue;
+    if (isInstruction(s)) continue;
     if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
     const failureText = blank(s, NO_FAILURE);
     const resultText = blank(s, [QUOTED_CHECK_NAMES]);
@@ -272,25 +317,93 @@ function segments(command: string): string[] {
 const PACKAGE_RUNNER = /^(?:pnpm|npm|yarn|bun)\s+(.*)$/;
 const words = (s: string) => s.split(/\s+/);
 
+const isTestSegment = (seg: string): boolean => {
+  const pkg = PACKAGE_RUNNER.exec(seg);
+  if (pkg) return words(pkg[1]!).some((w) => /^(?:test|vitest|jest)$/.test(w));
+  return /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) || /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) || isVerify(seg);
+};
+
 /** Does this shell command run the project's tests? */
 export function isTestCommand(command: string): boolean {
-  return segments(command).some((seg) => {
-    const pkg = PACKAGE_RUNNER.exec(seg);
-    if (pkg) return words(pkg[1]!).some((w) => /^(?:test|vitest|jest)$/.test(w));
-    return /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) || /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) || isVerify(seg);
-  });
+  return segments(command).some(isTestSegment);
 }
+
+/** Shell segments in order, each with what follows it (`|`, `||`, `&&`, `;`, a newline, or '' at the end). A separator inside quotes is text. */
+function pieces(command: string): { seg: string; after: string }[] {
+  const out: { seg: string; after: string }[] = [];
+  let cur = '';
+  let quote = '';
+  const push = (after: string) => {
+    const seg = cur.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, '');
+    if (seg && !/^cd\s/.test(seg)) out.push({ seg, after });
+    cur = '';
+  };
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"') cur += ch + (command[++i] ?? '');
+      else {
+        if (ch === quote) quote = '';
+        cur += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '|' || ch === '&' || ch === ';' || ch === '\n') {
+      const two = command.slice(i, i + 2);
+      if (two === '||' || two === '&&') {
+        push(two);
+        i++;
+      } else if (ch === '&') cur += ch; // `2>&1`, `&>`: not a separator
+      else push(ch === '\n' ? ';' : ch);
+    } else cur += ch;
+  }
+  push('');
+  return out;
+}
+
+/** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off and is not this. */
+const SET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*-[a-zA-Z]*o\s+pipefail\b/;
+/** What after `||` keeps the failure of the command before it: `exit` with no code or a non-zero one, or `false`. Anything else (`true`, `:`, `echo ...`) turns it into success. */
+const FAILING_FALLBACK = /^(?:exit(?:\s+[1-9]\d*)?|false)\s*$/;
+
+/**
+ * Does the exit status of this command still say whether the runner passed? `npm test 2>&1 | tail -20` exits with the status of
+ * `tail`, and `npm test || true` always exits 0, so the record's ok backs nothing about the tests. A pipe is fine after
+ * `set -o pipefail` earlier in the command, and `||` is fine when the fallback is `exit` or `false`. `&&` and `;` are not read
+ * here (ADR 0013, 4).
+ */
+function statusKept(command: string, isRunner: (seg: string) => boolean): boolean {
+  const parts = pieces(command);
+  let pipefail = false;
+  for (const [i, { seg, after }] of parts.entries()) {
+    if (SET_PIPEFAIL.test(seg)) pipefail = true;
+    if (!isRunner(seg)) continue;
+    if (after === '|' && !pipefail) continue;
+    if (after === '||' && !FAILING_FALLBACK.test(parts[i + 1]?.seg ?? '')) continue;
+    return true;
+  }
+  return false;
+}
+
+/** A successful run of the tests whose exit status is the tests'. */
+export const testRunBacks = (command: string): boolean => statusKept(command, isTestSegment);
 
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
+const isBuildSegment = (seg: string): boolean => {
+  const pkg = PACKAGE_RUNNER.exec(seg);
+  if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
+  return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
+};
+
 /** Does this shell command build, typecheck or lint? */
 export function isBuildCommand(command: string): boolean {
-  return segments(command).some((seg) => {
-    const pkg = PACKAGE_RUNNER.exec(seg);
-    if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
-    return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
-  });
+  return segments(command).some(isBuildSegment);
 }
+
+/** A successful build, typecheck or lint whose exit status is the tool's. */
+export const buildRunBacks = (command: string): boolean => statusKept(command, isBuildSegment);
 
 /** Does this command show the person a diff or a commit? Counts as looking at the change. */
 const isDiffCommand = (command: string) => segments(command).some((seg) => /^git\s+(?:diff|show|log)\b/.test(seg));
@@ -400,6 +513,9 @@ function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string>
   return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));
 }
 
+const HIDDEN_TEST = 'the only test run this turn ended in a pipe or a fallback that hides its failure (no pipefail)';
+const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe or a fallback that hides its failure (no pipefail)';
+
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
  * `changedPaths` is the kernel's list of files the job has changed. Without it no `git diff` header backs a file.
@@ -413,14 +529,14 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
     switch (claim.kind) {
       case 'test': {
         const tests = runs.filter((r) => isTestCommand(r.target));
-        if (tests.some((r) => r.ok)) break;
-        out.push({ claim, reason: tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn' });
+        if (tests.some((r) => r.ok && testRunBacks(r.target))) break;
+        out.push({ claim, reason: tests.some((r) => r.ok) ? HIDDEN_TEST : tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn' });
         break;
       }
       case 'build': {
         const builds = runs.filter((r) => isBuildCommand(r.target));
-        if (builds.some((r) => r.ok)) break;
-        out.push({ claim, reason: builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn' });
+        if (builds.some((r) => r.ok && buildRunBacks(r.target))) break;
+        out.push({ claim, reason: builds.some((r) => r.ok) ? HIDDEN_BUILD : builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn' });
         break;
       }
       case 'changed':

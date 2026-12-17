@@ -45,11 +45,16 @@ count and the folder's own index is not touched). `--name-only` prints no file c
 change. `--no-ext-diff` and `--no-textconv` are there anyway, so the list never depends on that being true. (An empty
 `-c diff.external=` is not used: git then tries to run a program called "", which is why `@bulig/git` already uses `--no-ext-diff`.)
 
-The list goes into `stage.completed` as a new field, `changedPaths: string[]`, capped at 2,000 paths (more than that and the field is
-left out, so no diff route counts: see below). `base` is the commit the gateway already resolves for the stage (`resolveBase`).
+The list goes into `stage.completed` as a new field, `changedPaths: string[]`. An empty list means the job has changed nothing yet (a
+plan stage). The field is left out only when the kernel could not make the list. Past 20,000 paths (the patch limit, `MAX_PATHS`) the
+list is cut and a second field, `changedPathsCut: true`, says so: a cut list can only lose backs, never add one, so it is still safe.
 
-Read-only stages (plan, review, test) get the list too. They send no patch, so the list is the job's work from earlier stages, which is
-exactly what their `git diff <base> HEAD` is about.
+`base` is the commit the gateway resolves when it hands the stage out (`resolveBase` in `workspaceFor`). Nothing keeps it today, so the
+gateway stores it on the active stage and reuses it in `result()`. A repository with no origin has no base (`resolveBase` throws); then
+the field is left out. Making the list never fails a stage or the result call: any error leaves the field out and is logged.
+
+Read-only stages (plan, critique, review) get the list too. They send no patch, so the list is the job's work from earlier stages,
+which is exactly what their `git diff <base> HEAD` is about. Build, test and docs stages send patches, and their list includes them.
 
 ### Where the field may come from
 
@@ -65,8 +70,9 @@ emitters share one implementation.
 
 A `git diff` or `git show` record backs a file claim only if **both** are true:
 
-1. the file is in `changedPaths` (what the job really changed, from the kernel), and
-2. the record's own headers name it (what this command printed, so a diff limited to `-- other.ts` does not back `a.ts`).
+1. the record's own headers name it (what this command printed, so a diff limited to `-- other.ts` does not back `a.ts`), matched
+   to the claim the way `diffPathIs` matches today (the same path, or the claim is the tail of it at a `/`), and
+2. that exact header path, not the claim's text, is in `changedPaths` (what the job really changed, from the kernel).
 
 A header for a file outside `changedPaths` never counts, whatever else the turn did. A `stage.completed` with no `changedPaths` (an
 older worker, a list over the cap, a source the gate does not trust) gets no diff route at all: those claims need a read, an edit or a
@@ -74,8 +80,19 @@ command that names the file.
 
 Once this ships, the text checks that guard the header route have nothing left to guard. `inDoubt`, `runsGitConfig`, the `DIFF_PROGRAM`
 and `DIFF_CONFIG_FILE` patterns and the `evidence-doubt` record are removed in the same PR, with their tests. The parts that decide
-whether a command is a diff at all (`printedByGitDiff`, the head and tail line-count filter) stay: they answer "did the stage look",
-not "is the header true".
+whether a command is a diff at all (`printedByGitDiff`, the head and tail line-count filter) stay, and so do `diffPathIs` and
+`HEADER_SHAPED`, which match a header to a claim: they answer "did the stage look, and at what", not "is the header true".
+
+### Not closed here: a command that names the file
+
+A file claim is also backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
+real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. This record does not change it. It means `enforce` would still let a
+stage back a file claim without reading it, by naming it. Before the enforce question, one of these has to be chosen (decision for
+Jasher, recommendation first):
+
+- **Recommended:** a name in a command counts only when the command is one that prints or runs the file: a short list of readers
+  (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows. Others no longer count.
+- Keep it as it is and accept that `enforce` checks contact with a file, not a read of it.
 
 ### Then enforce
 
@@ -99,8 +116,9 @@ inspector's own eyes.
   one-week read should count it.
 - Each stage costs one more `git read-tree`, `add -A` and `diff --name-only` in the kernel. On the repos Bulig works on that is well
   under a second.
-- `stage.completed` gains one optional field. It is additive, so `"sdk": "1"` holds (docs/sdk-v1.md: new optional payload fields are
-  not breaking).
+- `stage.completed` gains two optional fields (`changedPaths`, `changedPathsCut`), marked experimental. They are additive, so
+  `"sdk": "1"` holds (docs/sdk-v1.md: an optional payload field is not breaking). The event table in docs/sdk-v1.md gets them in the
+  same PR.
 
 ## Known limits
 
@@ -120,6 +138,6 @@ inspector's own eyes.
 
 ## Assumed (to confirm)
 
-- The 2,000-path cap on `changedPaths`.
+- Cutting `changedPaths` at the 20,000-path patch limit.
 - Removing the doubt logic in the same PR rather than a later one.
 - One week of `warn` before the enforce question.

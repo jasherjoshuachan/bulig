@@ -93,7 +93,7 @@ without reading it, by naming it.
 **Decided (Jasher, 17 Dec 2026):** a name in a command counts only when the command prints or runs the file: a short list of readers
 (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows (`isTestCommand`,
 `isBuildCommand`). The name must sit in a segment (a part between `;`, `&&`, `||` or `|`) whose command is one of those, so `echo x; cat src/a.ts`
-counts and `cat x; echo src/a.ts` does not. A segment led by `VAR=...` or past the 300-character cut never counts. The rejected option was to keep the rule and accept that `enforce` checks
+counts and `cat x; echo src/a.ts` does not. A segment led by `VAR=...` or past the 300-character cut never counts. Nor does a command with shell text the segment split cannot see through (a lone `&`, `$(...)`), the same `plainShell` rule the diff route uses. The rejected option was to keep the rule and accept that `enforce` checks
 contact with a file, not a read of it.
 
 ### Then enforce
@@ -146,7 +146,9 @@ inspector's own eyes.
 - **Diffing the pushed commit.** #95 first proposed diffing what the stage pushed. The kernel commits and pushes after the gates run,
   and a commit spans earlier stages too, so the job folder after `applyPatch` is both earlier and more exact.
 
-## Assumed (to confirm)
+## Defaults set at acceptance
+
+These were open when the record was proposed and stand as written. Changing one needs a new record.
 
 - Cutting `changedPaths` at the 20,000-path patch limit.
 - Removing the doubt logic in the same PR rather than a later one.

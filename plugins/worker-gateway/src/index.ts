@@ -40,6 +40,8 @@ export interface GatewayOptions {
   afterFenceRead?: (stageId: string) => Promise<void> | void;
   /** For tests: called after a worker's changes were applied and before the result is written. Throwing makes the write fail. */
   afterApply?: (stageId: string) => Promise<void> | void;
+  /** For tests: the most changed files listed on stage.completed. Default MAX_CHANGED_PATHS. */
+  changedPathsCap?: number;
 }
 
 interface Waiter {
@@ -461,7 +463,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
       async function changedPathsOf(a: Active): Promise<{ paths: string[]; cut: boolean } | undefined> {
         try {
           if (!a.base) throw new Error('no base commit was kept for this stage');
-          return await changedPathsSince(String(a.pending.payload.cwd), a.base);
+          return await changedPathsSince(String(a.pending.payload.cwd), a.base, options.changedPathsCap === undefined ? {} : { cap: options.changedPathsCap });
         } catch (err) {
           ctx.log.warn(`worker-gateway: could not list the changed files of ${a.pending.stage} (${a.pending.key}), so stage.completed carries none: ${msg(err)}`);
           return undefined;

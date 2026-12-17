@@ -134,8 +134,8 @@ inspector's own eyes.
   what the stage saw, which is out of scope.
 - **The in-process worker is only as strong as the fence around the job folder.** It is for local use and is off in production. It runs
   Claude in the job folder itself, so the stage's Edit and Write tools can reach the folder's own `.git` file. A stage there could hide
-  files from the list by rewriting that file or setting `core.worktree`. The list is as strong as the fence, so `enforce` should run
-  with the gateway and a remote or fenced worker.
+  or add files in the list by rewriting that file (it can point the list at another tree) or setting `core.worktree`. The list is as
+  strong as the fence, so `enforce` should run with the gateway and a remote or fenced worker.
 - **Claims about content are still not checked.** The gate checks that a record exists, not that what the stage says about the file is
   true. That is `gate-promise` and the review stage's job.
 

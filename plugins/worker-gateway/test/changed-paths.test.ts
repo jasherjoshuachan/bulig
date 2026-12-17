@@ -153,4 +153,32 @@ describe('stage.completed carries the kernel\'s list of changed files', () => {
     const listed = (r.completed()[0]!.payload as { changedPaths: string[] }).changedPaths;
     expect([...listed].sort()).toEqual(['between.txt', 'src/new.txt']);
   });
+
+  it('the list is made against the base kept when the stage was handed out, not one found again when the result comes in', async () => {
+    const r = await rig();
+    const { job, cwd } = await r.newJob();
+    writeFileSync(join(cwd, 'earlier.txt'), 'built before\n');
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'earlier stage');
+    const stageId = await r.driver.ask(job, cwd, 'review', 'readonly');
+    const got = await r.take();
+    // origin/main moves up to the job's own commit. A base found again now would be that commit, and the list would be empty.
+    git(cwd, 'push', '-q', 'origin', 'HEAD:main');
+    expect(git(cwd, 'merge-base', 'HEAD', 'origin/main')).not.toBe(got.workspace.base);
+    const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'VERDICT: PASS' } });
+    expect(res.status).toBe(200);
+    expect((r.completed()[0]!.payload as { changedPaths: string[] }).changedPaths).toEqual(['earlier.txt']);
+  });
+
+  it('past the cap the event carries the cut list and changedPathsCut: true', async () => {
+    const r = await rigWith({ hooks: { changedPathsCap: 2 } });
+    const { job, cwd } = await r.newJob();
+    for (const n of ['a', 'b', 'c']) writeFileSync(join(cwd, `${n}.txt`), `${n}\n`);
+    const stageId = await r.driver.ask(job, cwd, 'review', 'readonly');
+    const got = await r.take();
+    await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'VERDICT: PASS' } });
+    const payload = r.completed()[0]!.payload as { changedPaths: string[]; changedPathsCut?: boolean };
+    expect(payload.changedPaths).toHaveLength(2);
+    expect(payload.changedPathsCut).toBe(true);
+  });
 });

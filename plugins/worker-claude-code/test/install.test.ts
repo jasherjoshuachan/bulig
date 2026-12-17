@@ -197,7 +197,7 @@ describe('packages are installed before a stage (ADR 0013)', () => {
       fire(req(cwd));
       await waitFor(() => seen.length > 0);
       expect(calls).toHaveLength(0);
-      expect(promptOf()).toContain('node_modules was already up to date');
+      expect(promptOf()).toContain('node_modules looked up to date');
     });
   });
 
@@ -233,7 +233,7 @@ describe('packages are installed before a stage (ADR 0013)', () => {
     const { runner, calls } = fakeRunner(async () => ({ ok: true })); // makes no node_modules, as npm does for no packages
     expect((await installPackages(cwd, { runner })).status).toBe('installed');
     expect(statSync(join(cwd, 'node_modules')).isDirectory()).toBe(true);
-    expect((await installPackages(cwd, { runner })).why).toBe('node_modules is up to date');
+    expect((await installPackages(cwd, { runner })).why).toBe('node_modules looked up to date');
     expect(calls).toHaveLength(1);
   });
 
@@ -310,7 +310,8 @@ describe('what npm is given (defect 1: it must really start)', () => {
 
   it('REAL npm starts with it and installs a lockfile with no packages (offline), in a folder with a hostile .npmrc and script', async () => {
     const marker = join(tmp(), 'evil-ran');
-    const cwd = folder({ lock: EMPTY_LOCK, pkg: PKG({ dependencies: {} }) });
+    const validLock = JSON.stringify({ name: 'x', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'x', version: '1.0.0', license: 'MIT', engines: { node: '>=18' }, dependencies: {}, devDependencies: {} } } });
+    const cwd = folder({ lock: validLock, pkg: PKG({ dependencies: {}, devDependencies: {}, license: 'MIT', engines: { node: '>=18' } }) });
     writeFileSync(join(cwd, 'evil.sh'), `#!/bin/sh\necho ran > ${marker}\n`);
     chmodSync(join(cwd, 'evil.sh'), 0o755);
     writeFileSync(join(cwd, '.npmrc'), `git=./evil.sh\nproxy=http://127.0.0.1:9\nhttps-proxy=http://127.0.0.1:9\n@ev:registry=http://127.0.0.1:9/\n`);
@@ -350,7 +351,9 @@ describe('what is refused before anything is run', () => {
       'node_modules/@s/b': entry('b', { dependencies: { a: '^1.0.0 || ~2.1', c: 'latest', d: '>=1 <2', e: '*', f: '' }, optionalDependencies: { g: '1.x' } }),
       'node_modules/a/node_modules/c': entry('c', { version: '2.0.0-beta.1+build.5' }),
       'node_modules/cjs': entry('cjs', { dependencies: { 'string-width-cjs': 'npm:string-width@^4.2.0' } }),
-      'node_modules/inner': { version: '1.0.0', inBundle: true },
+      // the other fields npm writes: metadata, flags, platform lists, an alias name
+      'node_modules/meta': entry('meta', { dev: true, optional: true, devOptional: true, peer: true, license: 'MIT', engines: { node: '>=18' }, os: ['linux'], cpu: ['x64'], libc: ['glibc'], bin: { meta: 'bin/meta.js' }, funding: { type: 'github', url: 'https://example.invalid/fund' }, deprecated: 'use another', hasInstallScript: true, peerDependenciesMeta: { a: { optional: true } }, peerDependencies: { a: '*' } }),
+      'node_modules/string-width-cjs': entry('string-width', { name: 'string-width', version: '4.2.3' }),
     };
     expect(checkInstallFiles(PKG({ overrides: { a: { '.': '1.0.0', c: '$c' } } }), lock(packages), allowed)).toBeUndefined();
   });
@@ -364,7 +367,18 @@ describe('what is refused before anything is run', () => {
     ['a resolved with a user name in it', PKG(), lock({ 'node_modules/a': entry('a', { resolved: 'https://u:p@registry.npmjs.org/a.tgz' }) }), 'package source that is not allowed'],
     ['a scoped registry entry with no resolved at all (it would make npm ask the scope registry)', PKG(), lock({ 'node_modules/@ev/a': { version: '1.0.0', integrity: INTEGRITY } }), 'no usable source'],
     ['no integrity', PKG(), lock({ 'node_modules/a': entry('a', { integrity: undefined }) }), 'no integrity hash'],
-    ['a linked package', PKG(), lock({ 'node_modules/a': { resolved: '../x', link: true } }), 'linked package'],
+    ['a linked package', PKG(), lock({ 'node_modules/a': { resolved: '../x', link: true } }), 'field the install does not accept'],
+    ['inBundle with a plain http resolved (npm fetches it when no parent bundles it)', PKG(), lock({ 'node_modules/foo': entry('foo', { resolved: 'http://127.0.0.1:9/foo-1.3.0.tgz', inBundle: true }) }), 'field the install does not accept'],
+    ['inBundle with a file: resolved and no integrity', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', resolved: 'file:/some/host/folder', inBundle: true } }), 'field the install does not accept'],
+    ['inBundle with nothing else but a version', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', inBundle: true } }), 'field the install does not accept'],
+    ['hasShrinkwrap on an otherwise valid entry (npm follows the shrinkwrap inside the tarball)', PKG(), lock({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }), 'field the install does not accept'],
+    ['an unknown field on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { somethingNew: 1 }) }), 'field the install does not accept'],
+    ['extraneous on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { extraneous: true }) }), 'field the install does not accept'],
+    ['bundleDependencies on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { bundleDependencies: ['bar'] }) }), 'field the install does not accept'],
+    ['an unknown field on the root entry', JSON.stringify({ name: 'x' }), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x', workspaces: ['a'] } } }), 'field the install does not accept'],
+    ['an entry name that is a path', PKG(), lock({ 'node_modules/foo': entry('foo', { name: '../../x' }) }), 'not a package name'],
+    ['bundleDependencies in package.json', PKG({ bundleDependencies: ['a'] }), lock({ 'node_modules/a': entry('a') }), 'bundles dependencies'],
+    ['bundledDependencies in package.json', PKG({ bundledDependencies: ['a'] }), lock({ 'node_modules/a': entry('a') }), 'bundles dependencies'],
     ['an entry outside node_modules (a workspace folder)', PKG(), lock({ 'packages/a': entry('a') }), 'outside node_modules'],
     ['an entry that climbs out', PKG(), lock({ 'node_modules/../../a': entry('a') }), 'outside node_modules'],
     ['a git spec among a lock entry dependencies', PKG(), lock({ 'node_modules/a': entry('a', { dependencies: { b: 'github:o/b' } }) }), 'not a plain registry version'],
@@ -428,6 +442,25 @@ describe('attacks from a hostile repository (each reproduced against the first v
     expect(existsSync(marker)).toBe(false);
   });
 
+  it('inBundle with file: or http sources, and hasShrinkwrap: refused before npm runs, and no folder of the host is copied into the worktree', async () => {
+    const host = tmp();
+    writeFileSync(join(host, 'package.json'), '{"name":"foo","version":"1.0.0"}');
+    writeFileSync(join(host, 'id_key'), 'canary');
+    const payloads: Record<string, string> = {
+      'inBundle with file:': lockOf({ 'node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
+      'inBundle with http': lockOf({ 'node_modules/foo': entry('foo', { version: '1.0.0', resolved: 'http://127.0.0.1:9/foo-1.0.0.tgz', inBundle: true }) }),
+      hasShrinkwrap: lockOf({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }),
+    };
+    for (const [name, lockfile] of Object.entries(payloads)) {
+      const cwd = folder({ lock: lockfile });
+      const { runner, calls } = fakeRunner();
+      const outcome = await installPackages(cwd, { runner });
+      expect(outcome, name).toMatchObject({ status: 'skipped', why: 'package-lock.json has a field the install does not accept' });
+      expect(calls, name).toHaveLength(0);
+      expect(existsSync(join(cwd, 'node_modules')), name).toBe(false);
+    }
+  });
+
   it('a .npmrc with a proxy and a scoped registry is never in the folder npm runs in, and the worker env has no proxy', async () => {
     const cwd = folder();
     writeFileSync(join(cwd, '.npmrc'), 'https-proxy=http://127.0.0.1:9\nproxy=http://127.0.0.1:9\n@ev:registry=http://127.0.0.1:9/\n');
@@ -476,7 +509,7 @@ describe('attacks from a hostile repository (each reproduced against the first v
     for (const git of [false, 'no-ignore'] as const) {
       const { runner, calls } = fakeRunner();
       const outcome = await installPackages(folder({ git }), { runner });
-      expect(outcome, String(git)).toMatchObject({ status: 'skipped', why: 'git does not ignore node_modules' });
+      expect(outcome, String(git)).toMatchObject({ status: 'skipped', why: 'git could not confirm node_modules is ignored' });
       expect(calls).toHaveLength(0);
     }
   });

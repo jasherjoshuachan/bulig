@@ -1022,6 +1022,20 @@ const ALIAS_SPEC = /^npm:(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+@[A-Za-z0-9.\-+
 const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const INTEGRITY = /^sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}(?:\s+sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2})*$/;
 const NAME_PART = /^[A-Za-z0-9._~-]+$/;
+/**
+ * The ONLY keys a lock entry may carry. npm acts on keys it finds there (`inBundle` and `hasShrinkwrap` make it take a source from somewhere
+ * the checks below do not look, `link` and `bundleDependencies` make it read local folders), and a list of the bad ones would miss the next
+ * one, so anything not named here refuses the whole install. All of these are either checked below (version, resolved, integrity, the specs)
+ * or only describe the package. `hasInstallScript` is allowed because no script runs (--ignore-scripts); `name` is allowed on a
+ * non-root entry because npm writes it for an `npm:` alias, and it must be a package name; `libc` is what npm writes next to os and cpu.
+ */
+const LOCK_ENTRY_FIELDS = new Set([
+  'name', 'version', 'resolved', 'integrity', 'dev', 'optional', 'devOptional', 'peer', 'license', 'engines', 'os', 'cpu', 'libc', 'bin',
+  'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'funding', 'deprecated', 'hasInstallScript',
+]);
+/** The root entry (key "") also carries the project's own devDependencies. */
+const LOCK_ROOT_FIELDS = new Set([...LOCK_ENTRY_FIELDS, 'devDependencies']);
+const PACKAGE_NAME = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/;
 /** The fields of a manifest or a lock entry whose values are specs npm would resolve. */
 const SPEC_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'];
 
@@ -1065,9 +1079,11 @@ export interface InstallRefusal {
 
 /**
  * Check the two files before anything is run from them. Refuses (returns why) anything npm could fetch or run that is not a plain package
- * from an allowed https host with an integrity hash: a git, URL, file or link spec anywhere, a workspace, a `resolved` that is not https on
- * an allowed host, a `version` that is not a plain version, a lock entry outside node_modules, a lockfile older than version 2 (version 1
- * keeps its tree in a `dependencies` section that is not checked here). Undefined when both are fine.
+ * from an allowed https host with an integrity hash: a git, URL, file or link spec anywhere, a workspace or bundled dependencies in
+ * package.json, any lock entry key that is not on LOCK_ENTRY_FIELDS (so no inBundle, hasShrinkwrap, link, extraneous), a package without a
+ * `resolved` that is https on an allowed host plus an integrity hash, a `version` that is not a plain version, a lock entry outside
+ * node_modules, a lockfile older than version 2 (version 1 keeps its tree in a `dependencies` section that is not checked here).
+ * Undefined when both are fine.
  */
 export function checkInstallFiles(packageJson: string, lockfile: string, allowed: readonly string[]): InstallRefusal | undefined {
   let pkg: unknown;
@@ -1081,6 +1097,7 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
   const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
   const manifest = (v: Record<string, unknown>, where: string): InstallRefusal | undefined => {
     if (v.workspaces !== undefined) return { why: 'package.json uses workspaces', detail: where };
+    if (v.bundleDependencies !== undefined || v.bundledDependencies !== undefined) return { why: 'package.json bundles dependencies', detail: where };
     for (const f of SPEC_FIELDS) if (v[f] !== undefined && !specsOk(v[f])) return { why: 'a dependency is not a plain registry version', detail: `${where} ${f}` };
     return undefined;
   };
@@ -1094,13 +1111,16 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
   for (const [key, raw] of Object.entries(packages)) {
     const e = obj(raw);
     if (!e) return { why: 'package-lock.json has an entry that is not an object', detail: key };
+    const extra = Object.keys(e).find((k) => !(key === '' ? LOCK_ROOT_FIELDS : LOCK_ENTRY_FIELDS).has(k));
+    if (extra !== undefined) return { why: 'package-lock.json has a field the install does not accept', detail: `${key || '(root)'}: ${extra}` };
     const spec = manifest(e, key || '(root)');
     if (spec) return spec;
     if (key === '') continue;
     if (!lockKeyOk(key)) return { why: 'package-lock.json has an entry outside node_modules', detail: key };
-    if (e.link !== undefined) return { why: 'package-lock.json has a linked package', detail: key };
+    if (e.name !== undefined && !(typeof e.name === 'string' && PACKAGE_NAME.test(e.name))) return { why: 'package-lock.json has a package with a name that is not a package name', detail: key };
     if (typeof e.version !== 'string' || !PLAIN_VERSION.test(e.version)) return { why: 'package-lock.json has a version that is not a plain version', detail: key };
-    if (e.inBundle === true) continue; // it comes inside its parent's tarball, and npm fetches nothing for it
+    // Every package, with no exception (a bundled one included: npm fetches `resolved` itself when no parent bundles it): an https URL on an
+    // allowed host, and an integrity hash.
     let url: URL;
     try {
       url = new URL(String(e.resolved));
@@ -1248,12 +1268,12 @@ export async function installPackages(cwd: string, opts: InstallOptions = {}): P
     const lockTime = (await lstat(join(cwd, 'package-lock.json'))).mtimeMs;
     const modules = await lstat(join(cwd, 'node_modules')).catch(() => undefined);
     if (modules && (modules.isSymbolicLink() || !modules.isDirectory())) return refuse('node_modules is a symlink or not a folder');
-    if (modules && modules.mtimeMs >= lockTime) return skipped('node_modules is up to date', 'node_modules was already up to date, so Bulig installed no packages.');
+    if (modules && modules.mtimeMs >= lockTime) return skipped('node_modules looked up to date', 'node_modules looked up to date (it is newer than package-lock.json), so Bulig installed no packages.');
     const refusal = checkInstallFiles(pkg.text, lock.text, allowedInstallHosts(opts.allowDomains));
     if (refusal) return refuse(refusal.why, 'warn', refusal.detail);
     // Exit 0 and nothing else: 1 is "not ignored", 128 is "not a git folder" or "beyond a symbolic link".
     const ignored = await git(cwd, ['check-ignore', '-q', '--', 'node_modules/.package-lock.json']).catch(() => undefined);
-    if (!ignored || ignored.code !== 0) return refuse('git does not ignore node_modules');
+    if (!ignored || ignored.code !== 0) return refuse('git could not confirm node_modules is ignored');
 
     dir = realpathSync(mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX)));
     const project = join(dir, 'project');

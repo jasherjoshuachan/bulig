@@ -791,3 +791,729 @@ describe('a shell command that names the file backs nothing', () => {
     expect(checkClaims(c, [read('src/b.ts'), run('cat src/a.ts')])).toHaveLength(1);
   });
 });
+
+// Real sentences from ten sandbox jobs that were flagged for a claim they did not make. Each fix has a test with the exact
+// sentence (job and stage in the name) and a counter-test showing a real claim of the same shape still flags.
+describe('a sentence that is not the claim it was flagged as', () => {
+  /** What the gate would warn about when the stage's turn has no tool-use records at all. */
+  const flagged = (text: string, stage: string) => checkClaims(findClaims(text, stage), []);
+
+  describe('checks named in quotes are not a test claim', () => {
+    it('job 6b6f6fbd critique: "npm test still passes" is the name of a plan check, not a report', () => {
+      expect(flagged('- The "confirm it renders as valid Markdown" and "npm test still passes" checks are low-value for a one-line prose edit, but harmless.', 'critique')).toEqual([]);
+    });
+    it('a pass claim outside the quotes, or quotes not naming a check, still flags', () => {
+      expect(flagged('The "npm test still passes" check is low-value, and all tests pass.', 'critique')).toHaveLength(1);
+      expect(flagged('The "lint" checks are low-value, but the build passes.', 'critique')).toHaveLength(1);
+      expect(flagged('As the log says, "all tests pass".', 'critique')).toHaveLength(1);
+      expect(flagged('"npm test still passes" is true.', 'critique')).toHaveLength(1);
+    });
+    it('stays fast on 1 MB of quoted names that are never followed by "checks"', () => {
+      const t0 = Date.now();
+      findClaims('"a" '.repeat(250_000), 'critique');
+      expect(Date.now() - t0).toBeLessThan(3000);
+    });
+  });
+
+  describe('an imperative plan line is an instruction, not a report', () => {
+    it('job f1b098b7 plan: a quoted import after "Mirror" is not a read claim', () => {
+      expect(
+        flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import assert from 'node:assert/strict'`, `import { average } from '../src/average.js'`.", 'plan'),
+      ).toEqual([]);
+    });
+    it('job 78beed73 plan: "Verification: run `npm test` and confirm ..." is not a test claim', () => {
+      expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', 'plan')).toEqual([]);
+    });
+    it('the same shapes in the first person, or as a report, still flag', () => {
+      expect(flagged('I ran `npm test` and confirmed the existing sum/multiply tests still pass.', 'plan')).toHaveLength(1);
+      expect(flagged('I confirm all tests pass.', 'plan')).toHaveLength(1);
+      expect(flagged('I can confirm the tests still pass.', 'plan')).toHaveLength(1);
+      expect(flagged('We mirrored it: `test/divide.test.js` imports `../src/average.js`.', 'plan')).toHaveLength(2);
+      expect(flagged('`test/divide.test.js` imports `../src/average.js`.', 'plan')).toHaveLength(2);
+      expect(flagged('Run the suite: 42 tests passed.', 'plan')).toHaveLength(1);
+      expect(flagged('Run results: all tests pass.', 'plan')).toHaveLength(1);
+    });
+  });
+
+  describe('a placeholder path is not a file', () => {
+    it('job 510917f1 critique: `../src/x.js` stands for any module', () => {
+      expect(
+        flagged("The plan's claims check out: every helper is a hand-written ES module (`export function`), each has a `../src/x.js` import in a matching test using `node:test` + `node:assert/strict`, and `Math.min(Math.max(value, min), max)` correctly clamps.", 'critique'),
+      ).toEqual([]);
+    });
+    it('a real file in the same sentence shape still flags, and so does a read of a file called x.js', () => {
+      expect(flagged('Each helper has a `../src/a.js` import in a matching test.', 'critique')).toHaveLength(1);
+      expect(flagged('I read ../src/x.js and it exports bar.', 'critique')).toHaveLength(1);
+    });
+    it('only the placeholder is dropped from a sentence that names a real file too', () => {
+      const [claim] = findClaims('`src/a.ts` exports foo and `../src/x.js` exports bar.', 'critique');
+      expect(claim!.paths).toEqual(['src/a.ts']);
+    });
+  });
+
+  describe('"not created by me" is not a change claim', () => {
+    it('job e5528c17 test: "aren\'t something I created"', () => {
+      expect(flagged("The untracked dotfiles predate this session and aren't something I created.", 'test')).toEqual([]);
+    });
+    it('job 9cce6059 test: "none of which I created"', () => {
+      expect(flagged('Clean — only the pre-existing untracked dotfiles remain, none of which I created.', 'test')).toEqual([]);
+    });
+    it('job c8a61b39 and 9ca1c061 test: the dotfile half says nothing about a change, and the node_modules half is an ignored folder (ADR 0013, 3)', () => {
+      expect(findClaims('The remaining untracked files (`.idea`, `.claude`, `.mcp.json`, dotfiles, etc.) are pre-existing environment files, not created by this verification pass.', 'test')).toEqual([]);
+      expect(findClaims('The remaining untracked files (`.bash_profile`, `.claude/`, `.idea`, etc.) predate my work.', 'test')).toEqual([]);
+      // Since ADR 0013 (3) the node_modules half is no claim either; a tracked file in its place still is one.
+      expect(flagged('The untracked dotfiles are not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.', 'test')).toEqual([]);
+      expect(flagged('The remaining untracked files predate my work; `src/a.ts` (the only thing I created) has been removed.', 'test')).toHaveLength(1);
+    });
+    it('a real claim of a change still flags, with or without a negator elsewhere', () => {
+      expect(flagged('I created src/a.ts.', 'build')).toHaveLength(1);
+      expect(flagged('I removed dist and the old cache.', 'test')).toHaveLength(1);
+      expect(flagged('The dotfiles are not mine, but I created `src/b.ts`.', 'test')).toHaveLength(1);
+      expect(flagged('None of the dotfiles matter, and I created one.', 'test')).toHaveLength(1);
+      expect(flagged('These are not new: something I created earlier.', 'test')).toHaveLength(1);
+    });
+    it('"which I created" in an affirmative sentence still flags', () => {
+      expect(flagged('There is one new file, which I created.', 'test')).toHaveLength(1);
+      expect(flagged('That is something I created.', 'test')).toHaveLength(1);
+    });
+  });
+
+  describe('"has already been added" describes what was there before', () => {
+    it('job e5528c17 docs: "The test (lines 21-23) has already been added"', () => {
+      expect(flagged("The test (lines 21-23) has already been added — this is purely a test addition with no change to `chunk`'s behavior or usage.", 'docs')).toEqual([]);
+    });
+    it('"has been added", "has now been added" and a first-person "added" still flag', () => {
+      expect(flagged('The test has been added.', 'docs')).toHaveLength(1);
+      expect(flagged('The test has now been added.', 'docs')).toHaveLength(1);
+      expect(flagged('I added the test.', 'docs')).toHaveLength(1);
+      expect(flagged("I've now added the test.", 'docs')).toHaveLength(1);
+    });
+  });
+});
+
+// ADR 0013, decisions 3 and 4 (Jasher, 18 Dec 2026).
+describe('a change claim about an ignored folder is not a change claim (ADR 0013, 3)', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+
+  it('test stage: "I removed `node_modules` afterward"', () => {
+    expect(flagged("I removed `node_modules` afterward since it's not part of the approved scope; working tree is clean with no diff against HEAD.")).toEqual([]);
+  });
+  it('"then deleted `node_modules` again" (a clause with no subject)', () => {
+    expect(
+      flagged("I ran `npm install` to get a clean baseline, confirmed all 27 tests (including all 5 `average` tests) pass, then deleted `node_modules` again since it isn't part of the approved scope — `git status` is clean with no scope files outstanding."),
+    ).toEqual([]);
+    expect(
+      flagged("I installed `node_modules` only to run the full `npm test` (the repo ships without it installed; `chunk.js` needs lodash), verified all 27 tests pass, then removed `node_modules` again since it's outside the approved scope."),
+    ).toEqual([]);
+  });
+  it('"Cleaned up the `node_modules` directory I created"', () => {
+    expect(flagged('- Cleaned up the `node_modules` directory I created for the test run; `git status` is clean of scope-relevant artifacts.')).toEqual([]);
+  });
+  it('"`node_modules` (...) has been removed", with the dotfile half of the sentence', () => {
+    expect(
+      flagged("The remaining untracked files (`.bash_profile`, `.claude/`, `.idea`, etc.) predate my work — they were present before I ran anything and aren't test-runner artifacts; `node_modules` (the only thing I created) has been removed."),
+    ).toEqual([]);
+    expect(
+      flagged('The remaining untracked files (`.idea`, `.claude`, `.mcp.json`, dotfiles, etc.) are pre-existing environment files, not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.'),
+    ).toEqual([]);
+  });
+  it('a path under node_modules is ignored too', () => {
+    expect(flagged('I removed `./node_modules/.cache`.')).toEqual([]);
+    expect(flagged('The `node_modules/lodash` folder has been removed.')).toEqual([]);
+  });
+
+  it('a tracked file, or anything else beside node_modules, still flags', () => {
+    expect(flagged('I removed node_modules and fixed src/a.ts.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules` and `src/a.ts`.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules`, `dist`.')).toHaveLength(1);
+    expect(flagged('I removed node_modules and README.md.')).toHaveLength(1);
+    expect(flagged('I fixed the bug by removing `node_modules`.')).toHaveLength(1);
+    expect(flagged('I removed src/a.ts.')).toHaveLength(1);
+    expect(flagged('The file src/a.ts has been removed.')).toHaveLength(1);
+    expect(flagged('I removed the node_modules_old folder.')).toHaveLength(1);
+    expect(flagged('I removed `node_modules`, then fixed the parser.')).toHaveLength(1);
+  });
+  it('stays fast on 1 MB of node_modules mentions and removals', () => {
+    const t0 = Date.now();
+    findClaims('I removed node_modules and '.repeat(40_000), 'test');
+    findClaims('node_modules/'.repeat(80_000), 'test');
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+});
+
+describe('a piped test run counts only if the pipe keeps its failure (ADR 0013, 4)', () => {
+  const passes = findClaims('All tests pass.', 'test');
+  const builds = findClaims('The build passes.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  it('job e5528c17 build: `npm test 2>&1 | tail -40` ends in tail, so its ok says nothing about the tests', () => {
+    expect(backs('npm test 2>&1 | tail -40')).toBe(false);
+    expect(checkClaims(passes, [run('npm test 2>&1 | tail -40')])[0]!.reason).toContain('hides');
+  });
+  it('job 6b6f6fbd test: `bash scripts/verify.sh 2>&1 | tail -30` backs neither a test nor a build claim', () => {
+    expect(backs('bash scripts/verify.sh 2>&1 | tail -30')).toBe(false);
+    expect(checkClaims(builds, [run('bash scripts/verify.sh 2>&1 | tail -30')])).toHaveLength(1);
+  });
+  it('any pipe after the runner, any filter', () => {
+    for (const c of ['npm test | grep -c ok', 'cd x && npm test 2>&1 | tee out.log', 'node --test 2>&1 | head -40', 'npm test |& tail', 'npm test | tail | cat', 'npx vitest run | tail', 'set +o pipefail; npm test | tail', 'echo set -o pipefail; npm test | tail', 'npm test | tail; set -o pipefail']) {
+      expect(backs(c), c).toBe(false);
+    }
+    expect(checkClaims(findClaims('tsc passes.', 'test'), [run('npx tsc --noEmit | tail')])).toHaveLength(1);
+  });
+  it('pipefail set earlier in the command keeps the failure', () => {
+    for (const c of ['set -o pipefail; npm test | tail', 'set -euo pipefail\nnpm test 2>&1 | tail -20', 'cd x && set -eo pipefail && npm test | tail', 'set -e -o pipefail; node --test | head']) {
+      expect(backs(c), c).toBe(true);
+    }
+    expect(checkClaims(builds, [run('set -o pipefail; bash scripts/verify.sh | tail')])).toEqual([]);
+  });
+  it('|| true always exits 0, so it backs nothing; || exit and || false keep the failure', () => {
+    for (const c of ['npm test || true', 'npm test || echo failed', 'npm test || :', 'npm test || exit 0']) expect(backs(c), c).toBe(false);
+    for (const c of ['npm test || exit 1', 'npm test || exit', 'npm test || false']) expect(backs(c), c).toBe(true);
+  });
+  it('&& and a plain run keep their meaning (`;` is read too since the review of #105: see "review round")', () => {
+    for (const c of ['npm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'echo hi | cat; npm test', 'npm test | tail; npm test']) expect(backs(c), c).toBe(true);
+  });
+  it('a pipe inside quotes is not a pipe', () => {
+    expect(backs('npm test -- --grep "a|b"')).toBe(true);
+    expect(backs("npx vitest run -t 'x | y'")).toBe(true);
+  });
+  it('a failed piped run is still "failed"', () => {
+    expect(checkClaims(passes, [run('npm test | tail', false)])[0]!.reason).toBe('the only test run this turn failed');
+  });
+});
+
+describe('an imperative line followed by a colon and a report is a report', () => {
+  const flagged = (text: string) => checkClaims(findClaims(text, 'plan'), []);
+  it('"Run the suite: all tests pass." still flags', () => {
+    expect(flagged('Run the suite: all tests pass.')).toHaveLength(1);
+    expect(flagged('Run `npm test` — all tests pass.')).toHaveLength(1);
+    expect(flagged('Confirm the build: typecheck passes.')).toHaveLength(1);
+  });
+  it('idx 4 and 6 stay fixed', () => {
+    expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import assert from 'node:assert/strict'`, `import { average } from '../src/average.js'`.")).toEqual([]);
+    expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.')).toEqual([]);
+  });
+});
+
+// Opus gate on cd36ada: four ways a real claim was hidden, and the same principle for `;` and `&` (Jasher, 18 Dec 2026).
+describe('review round: false passes closed', () => {
+  const flagged = (text: string, stage = 'build') => checkClaims(findClaims(text, stage), []);
+  const passes = findClaims('All tests pass.', 'test');
+  const builds = findClaims('The build passes.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  describe('node_modules as a describing word is not the ignored folder', () => {
+    it('a change to code about node_modules still flags', () => {
+      for (const t of ['I fixed the node_modules resolution bug in src/resolve.ts.', 'I updated the node_modules path handling in src/loader.ts.', 'I rewrote node_modules lookup in src/a.ts.', 'I removed node_modules lookup.', 'I removed `node_modules` handling from the config.']) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('the folder itself, with a folder word, an adverb or punctuation after it, still does not', () => {
+      for (const t of ['I removed `node_modules` afterward.', 'I removed the node_modules folder.', 'I deleted node_modules again.', 'I removed node_modules.', 'I removed `node_modules`!', 'I removed (node_modules).', 'I removed "node_modules" too.', 'I removed node_modules as well.']) {
+        expect(flagged(t), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('a negator must sit next to the relative word', () => {
+    it('a negator earlier in the sentence does not hide "which I rewrote"', () => {
+      expect(flagged('There were no failures in the parser which I rewrote.')).toHaveLength(1);
+      expect(flagged('Nothing else changed apart from the parser which I rewrote.')).toHaveLength(1);
+    });
+    it('"none of which", "not one which" and "aren\'t something" still read as negated', () => {
+      expect(flagged('Clean — only the pre-existing untracked dotfiles remain, none of which I created.', 'test')).toEqual([]);
+      expect(flagged("They aren't something I created.", 'test')).toEqual([]);
+      expect(flagged('Nothing which I created remains.', 'test')).toEqual([]);
+    });
+  });
+
+  describe('an instruction followed by any separator and a report is a report', () => {
+    it('arrow, bracket, comma, semicolon and check mark', () => {
+      for (const t of [
+        'Run `npm test` → all tests pass.',
+        'Run `npm test` (all tests pass).',
+        'Run the full suite, all tests pass.',
+        'Rerun the suite; tests pass.',
+        '- Run `npm test` ✅ tests pass',
+        'Verification: run `npm test` → 150 tests pass',
+        'Run `npm test` -> tests pass.',
+        'Run `npm test` [tests pass].',
+      ]) {
+        expect(flagged(t, 'plan'), t).toHaveLength(1);
+      }
+    });
+    it('a change or file claim after the instruction is not skipped with it', () => {
+      expect(flagged('Run `npm test`, I fixed src/a.ts.', 'plan')).toHaveLength(1);
+      expect(flagged('Run `npm test` → src/a.ts exports foo.', 'plan')).toHaveLength(1);
+      expect(flagged('Run `npm test`; the bug has been fixed.', 'plan')).toHaveLength(1);
+    });
+    it('an instruction that only asks to confirm is still an instruction', () => {
+      expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', 'plan')).toEqual([]);
+      expect(flagged('Run `npm test`, then confirm all tests pass.', 'plan')).toEqual([]);
+      expect(flagged('Run `npm test`: confirm that the tests still pass.', 'plan')).toEqual([]);
+      expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.", 'plan')).toEqual([]);
+    });
+  });
+
+  describe('the whole operator chain after the runner is read', () => {
+    it('a backslash-newline is a continuation, not a `;`', () => {
+      expect(backs('npm test \\\n  2>&1 | tail -20')).toBe(false);
+      expect(backs('npm test 2>&1 \\\n | tail -20')).toBe(false);
+      expect(backs('set -o pipefail; npm test \\\n 2>&1 | tail -20')).toBe(true);
+      expect(backs('npm test \\\n  2>&1')).toBe(true);
+    });
+    it('a fallback after a pipeline under pipefail', () => {
+      for (const c of ['set -o pipefail; npm test 2>&1 | tail -30 || true', 'set -o pipefail; npm test | tail || echo failed', 'set -o pipefail; npm test | tail || exit 0']) expect(backs(c), c).toBe(false);
+      expect(backs('set -o pipefail; npm test | tail || exit 1')).toBe(true);
+    });
+    it('a chained fallback', () => {
+      for (const c of ['npm test || false || true', 'npm test || exit 1 || true', 'npm test || exit 256', 'npm test || exit 512', 'npm test && echo ok || echo failed']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test || exit 1', 'npm test || exit 255', 'npm test || exit 257', 'npm test || false', 'npm test && echo ok']) expect(backs(c), c).toBe(true);
+    });
+    it('a `;` or newline after the runner hides its status unless it is the last command or set -e came first', () => {
+      for (const c of ['npm test; echo done', 'npm test 2>&1; echo "EXIT=$?"', 'npm test; true', 'npm test\ntrue', 'npm test ; cd ..']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test;', 'npm test\n', 'set -e; npm test; echo done', 'set -euo pipefail; npm test 2>&1; echo done', 'set -o errexit; npm test; echo done', 'echo start; npm test', 'cd x; npm test 2>&1']) expect(backs(c), c).toBe(true);
+    });
+    it('a background run backs nothing', () => {
+      for (const c of ['npm test &', 'npm test & wait', 'npm test 2>&1 & wait']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test 2>&1', 'npm test &> out.log', 'npm test >& out.log']) expect(backs(c), c).toBe(true); // redirects, not a background run
+      expect(backs('npm test 2>&1 |& tail')).toBe(false); // `|&` is a pipe
+    });
+    it('set +o pipefail turns it off again', () => {
+      expect(backs('set -o pipefail; set +o pipefail; npm test | tail')).toBe(false);
+    });
+    it('a build run is read the same way', () => {
+      expect(checkClaims(builds, [run('npx tsc --noEmit; echo done')])).toHaveLength(1);
+      expect(checkClaims(builds, [run('npx tsc --noEmit || true')])).toHaveLength(1);
+      expect(checkClaims(builds, [run('npx tsc --noEmit && echo ok')])).toEqual([]);
+    });
+    it('one passing plain run among hidden ones still backs, and a failed run says "failed"', () => {
+      expect(checkClaims(passes, [run('npm test | tail'), run('npm test')])).toEqual([]);
+      expect(checkClaims(passes, [run('npm test | tail'), run('npm test', false)])[0]!.reason).toBe('the only test run this turn failed');
+    });
+  });
+});
+
+// Opus gate on b3d619f, round 2: the structure of the instruction skip, the ignored subject and errexit.
+describe('review round 2: structure, not examples', () => {
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
+  const passes = findClaims('All tests pass.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  describe('an instruction line is skipped only when nothing after the verb is a claim', () => {
+    it('a claim joined by "and", "then" or a tick is read', () => {
+      for (const t of [
+        'Run `npm test` and all tests pass.',
+        'Run `npm test` and the suite is green.',
+        'Re-run the suite and all tests pass.',
+        'Run `npm test` then all tests pass.',
+        '- Run `npm test` and all 165 tests pass',
+        'Run `npm run build` and the build is clean.',
+        'Run the migration and src/db/schema.sql has been updated.',
+        '- Confirm all tests pass ✅',
+        '- Confirm the build passes ✅',
+        '- Run `npm test` and confirm all tests pass ✅',
+        '- Run the suite and tests are green ✅',
+        '- Confirm all tests pass ✓',
+        '- [x] Confirm all tests pass',
+        'Run `npm test` and confirm 165 tests pass.',
+        'Run `npm test` and confirm all tests passed.',
+      ]) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('every earlier separator form still flags', () => {
+      for (const t of ['Run `npm test` → all tests pass.', 'Run `npm test` (all tests pass).', 'Run the full suite, all tests pass.', 'Rerun the suite; tests pass.', 'Run the suite: all tests pass.', 'Run `npm test` — all tests pass.']) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('instructions with no claim, or whose claim is only what to confirm, are still skipped', () => {
+      for (const t of [
+        'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.',
+        'Run `npm test`, then confirm all tests pass.',
+        'Run `npm test`: confirm that the tests still pass.',
+        'Run `npm test` and check all tests pass.',
+        'Run `npm test` and then confirm the build is clean.',
+        'Run `npm test`.',
+        'Re-run the suite.',
+        "Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.",
+      ]) {
+        expect(flagged(t), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('node_modules is the subject only when it is the whole subject', () => {
+    it('a longer subject that ends in node_modules is a claim', () => {
+      for (const t of ['The resolution of node_modules has been fixed.', 'Module resolution inside node_modules has been fixed in src/resolve.ts.', 'Package lookup under node_modules is now fixed.', 'The bug in the node_modules has been fixed.', 'Handling node_modules has been fixed.']) {
+        expect(flagged(t, 'test'), t).toHaveLength(1);
+      }
+    });
+    it('the folder as the whole subject still is not', () => {
+      for (const t of ['`node_modules` has been removed.', 'The `node_modules` directory has been removed.', '- Cleaned up the `node_modules` directory I created for the test run.', '`node_modules` (created by my `npm install`) has been removed.', 'The `node_modules/lodash` folder has been removed.', 'All node_modules have been removed.']) {
+        expect(flagged(t, 'test'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('errexit does not reach a runner inside an && or || list, and set +e turns it off', () => {
+    it('set -e does not save a runner that is followed by &&', () => {
+      expect(backs('set -e; npm test && echo ok; echo done')).toBe(false);
+      expect(backs('set -e; npm test || echo failed; echo done')).toBe(false);
+      expect(backs('set -e; set +e; npm test; echo done')).toBe(false);
+      expect(backs('set -e; set +o errexit; npm test; echo done')).toBe(false);
+    });
+    it('set -e still saves a plain runner, and the last command of a list', () => {
+      expect(backs('set -e; npm test; echo done')).toBe(true);
+      expect(backs('set -e; echo a && npm test; echo done')).toBe(true);
+      expect(backs('set -e; npm test && echo ok')).toBe(true);
+    });
+  });
+
+  it('a negator with a verb between it and "anything I fixed" does not hide the claim', () => {
+    expect(flagged("It doesn't break anything I fixed in src/a.ts.", 'test')).toHaveLength(1);
+    expect(flagged('There was not one which I created.', 'test')).toEqual([]);
+  });
+});
+
+// Opus gate on b8e1cb7: the "confirm" exemption ends at the first clause break after the verb.
+describe('review round 3: what a confirm line asks to confirm, and what it says after', () => {
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
+
+  it('a result echoed after the confirm clause is a report', () => {
+    for (const t of [
+      '- Run `npm test` and confirm all tests pass → all green',
+      '- Run `npm test` and confirm all tests pass: PASS',
+      '- Run `npm test` and confirm all tests pass — passing',
+      '- Run `npm test` and confirm all tests pass → OK',
+      '- Run `npm test` and confirm all tests pass -> ok',
+      '- Run `npm test` and confirm all tests pass (all green)',
+      '- Run `npm test` and confirm all tests pass: yes, all 12 pass',
+      '**Verification:** run `npm test` and confirm all tests pass — they do.',
+      '- Run `npm test` and confirm all tests pass: 12/12',
+    ]) {
+      expect(flagged(t), t).toHaveLength(1);
+    }
+  });
+  it('a different claim in a later clause is read', () => {
+    expect(flagged('Run `npm test` and confirm all tests pass; the build is clean too.').length).toBeGreaterThan(0);
+    expect(flagged('- Run `npm test` and confirm all tests pass; `src/parse.ts` has been updated.').length).toBeGreaterThan(0);
+    expect(flagged('Run `npm test` and check the output, the parser has been fixed.')).toHaveLength(1);
+    expect(flagged('Run `npm test`, confirm all tests pass, and the build is green.')).toHaveLength(2);
+    expect(flagged('Run `npm test` and confirm all tests pass and the build is clean.')).toHaveLength(2);
+  });
+  it('a colon or comma straight after the verb exempts nothing', () => {
+    expect(flagged('Run `npm test` and confirm: all tests pass.')).toHaveLength(1);
+    expect(flagged('Run `npm test` and confirm, all tests pass')).toHaveLength(1);
+  });
+  it('what it asks to confirm is still no claim, with or without a list of things', () => {
+    for (const t of [
+      'Run `npm test` and confirm the existing sum/multiply tests still pass.',
+      'Run `npm test`, then confirm all tests pass.',
+      'Run `npm test` and check all tests pass.',
+      'Run `npm test` and confirm tests and lint pass.',
+      'Run `npm test`, confirm all tests pass, then confirm the build is clean.',
+      '2. Confirm all tests pass.',
+      '- Confirm the build passes',
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+    expect(flagged('- Confirm all tests pass ✅', 'plan')).toHaveLength(1);
+  });
+
+  it('the card says a later command can hide the failure too', () => {
+    const r = checkClaims(findClaims('All tests pass.', 'test'), [run('npm test; echo done')]);
+    expect(r[0]!.reason).toBe('the only test run this turn ended in a pipe, a fallback or a later command that hides its failure');
+  });
+
+  describe('honest negations', () => {
+    it('"None of those files are something I created" and "the node_modules folder I created"', () => {
+      expect(flagged('None of those files are something I created.')).toEqual([]);
+      expect(flagged('I deleted the node_modules folder I created.')).toEqual([]);
+    });
+    it('and the look-alikes that are claims still flag', () => {
+      expect(flagged('None of those files matter, and something I fixed is in src/a.ts.')).toHaveLength(1);
+      expect(flagged('I deleted the src folder I created.')).toHaveLength(1);
+      expect(flagged('I deleted the node_modules folder I created in src/a.ts.')).toHaveLength(1);
+      expect(flagged('Some of those files are something I created.')).toHaveLength(1);
+      expect(flagged('Nothing broke, so I fixed src/a.ts.')).toHaveLength(1);
+    });
+  });
+});
+
+// Round 4 (Jasher, 18 Dec 2026): "flip the default for confirm lines and drop the 'nothing I' exemption".
+describe('review round 4: an instruction line is skipped only when nothing but end or another step follows', () => {
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
+  const step = '- Run `npm test` and confirm all tests pass';
+
+  it('anything report-like after the confirm object makes the line a report', () => {
+    for (const t of [
+      `${step}: it does.`,
+      `${step} — it does.`,
+      `${step}; it does.`,
+      `${step}, it does.`,
+      `${step} → it did`,
+      `${step}: they did.`,
+      `${step}: confirmed.`,
+      `${step}: success`,
+      `${step} → succeeded`,
+      `${step} → all good`,
+      `${step}: no failures`,
+      `${step}: 0 failures`,
+      `${step} (exit 0)`,
+      `${step} → 12 of 12`,
+      `${step}: verified`,
+      `${step} — they all do.`,
+      `${step}; all do.`,
+      `${step}. They do.`,
+      `${step}. Result: it does.`,
+      `${step}. Everything is fine.`,
+      '2. Confirm the build passes; it does.',
+      'Confirm all tests pass: it does.',
+      '- Run `npx tsc --noEmit` and confirm there are no type errors: none.',
+      '- Run `npm run lint` and confirm lint is clean: it is.',
+      `${step} so everything is fine.`,
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+
+  it('every earlier round example still flags', () => {
+    for (const t of [
+      `${step} → all green`,
+      `${step}: PASS`,
+      `${step} — passing`,
+      `${step} (all green)`,
+      `${step}: yes, all 12 pass`,
+      '**Verification:** run `npm test` and confirm all tests pass — they do.',
+      'Run `npm test` and confirm all tests pass; the build is clean too.',
+      'Run `npm test` and check the output, the parser has been fixed.',
+      'Run `npm test` and confirm: all tests pass.',
+      'Run `npm test` and confirm, all tests pass',
+      'Run `npm test` and all tests pass.',
+      '- Confirm all tests pass ✅',
+      'Run `npm test` → all tests pass.',
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+
+  it('plan lines that end after the thing to confirm, or go on to another step, stay skipped', () => {
+    for (const t of [
+      '2. Confirm all tests pass.',
+      '- Confirm the build passes',
+      'Run `npm test`, then confirm all tests pass.',
+      'Run `npm test` and check all tests pass.',
+      'Run `npm test` and confirm the existing sum/multiply tests still pass.',
+      'Run `npm test` and confirm tests and lint pass.',
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.',
+      '3. Run `npm test` and confirm the parser tests pass, then report back.',
+      'Run `npm test`, confirm all tests pass, then confirm the build is clean.',
+      'Run `npm test` and confirm all tests pass, and then report back.',
+      'Run `npm test` and confirm all tests pass. Then report back.',
+      'Run `npm test`. Confirm all tests pass.',
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.',
+      '1. Run `npm test`. 2. Confirm all tests pass.',
+      "Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.",
+      '- Check all tests pass',
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+  });
+});
+
+describe('review round 4: "nothing I <verb>" is a change claim again', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  it('flags with no edit record', () => {
+    for (const t of ['Nothing I changed affects the public API.', 'There is nothing I fixed outside the scope.', 'Nothing I fixed touches the CLI.', 'I made sure nothing I changed breaks the API.']) {
+      expect(flagged(t), t).toHaveLength(1);
+    }
+  });
+  it('is backed by an edit record', () => {
+    expect(checkClaims(findClaims('Nothing I changed affects the public API.', 'test'), [edit('src/a.ts')])).toEqual([]);
+  });
+  it('the other negations still hold', () => {
+    expect(flagged('None of those files are something I created.')).toEqual([]);
+    expect(flagged('Clean, none of which I created.')).toEqual([]);
+  });
+});
+
+// Opus gate on e156378: what follows an instruction line, on the next line, and a shell comment or heredoc.
+describe('review round 5: what follows an instruction line', () => {
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
+  const step = '- Run `npm test` and confirm all tests pass.';
+
+  it('a following sentence is a plan only when it is itself a step, with nothing report-like after a break', () => {
+    for (const t of [
+      `${step} All 12 pass, so we can ship.`,
+      '- Run `npm test` and confirm all tests pass. All 14 pass, so this can merge.',
+      'Verification: run `npm test` and confirm all tests pass. They do, so we can ship.',
+      'Run `npm test` and confirm all tests pass. They do, which means we can merge.',
+      'Run `npm test` and confirm all tests pass. All green, can merge.',
+      'Run `npm run build` and confirm the build passes. It does, which means the PR can merge.',
+      'Run `npx tsc --noEmit` and confirm there are no type errors. None, so the build can go out.',
+      `${step} Then report: they do.`,
+      `${step} Then report back: all green.`,
+      `${step} It should take about 30 s.`,
+      `${step} More tests might be needed.`,
+      `${step} Read \`src/a.ts\`: it exports parse.`,
+      `${step} Also all tests pass.`,
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+  it('a following sentence that is another step keeps the line skipped', () => {
+    for (const t of [
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.',
+      `${step} Optionally run lint.`,
+      `${step} Then commit.`,
+      `${step} Then open the PR.`,
+      `${step} Next, report back.`,
+      `${step} Also check the build.`,
+      `${step} Then report back, and open the PR.`,
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+  });
+
+  it('an indented line or an arrow line under the item is part of the item', () => {
+    for (const t of [
+      '1. Run `npm test` and confirm all tests pass.\n   It does.',
+      '1. Run `npm test` and confirm all tests pass.\n   Status: green.',
+      '- [ ] Run `npm test` and confirm all tests pass\n  - it does',
+      '- [ ] Run `npm test` and confirm all tests pass\n  → yes',
+      '- [ ] Run `npm test` and confirm all tests pass\n  - Result: all 12 pass',
+      '- Run `npm test` and confirm all tests pass\n\t-> ok',
+      '- Run `npm test` and confirm all tests pass\n  - Run lint\n  - it does',
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+  it('a next list item, a deeper step, or a line after a blank line leaves the plan skipped', () => {
+    expect(flagged('- Run `npm test` and confirm all tests pass\n- Run lint', 'plan')).toEqual([]);
+    expect(flagged('1. Run `npm test` and confirm all tests pass.\n2. Confirm the build passes.', 'plan')).toEqual([]);
+    expect(flagged('- Run `npm test` and confirm all tests pass\n  - Run lint too\n  - Then report back', 'plan')).toEqual([]);
+    expect(flagged('- Run `npm test` and confirm all tests pass\n\n  It does.', 'plan')).toEqual([]);
+  });
+});
+
+describe('review round 5: a shell comment or heredoc is not shell quoting', () => {
+  const passes = findClaims('All tests pass.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+  it('an apostrophe in a comment does not open a quote', () => {
+    expect(backs("# don't skip the slow ones\nnpm test")).toBe(true);
+    expect(backs("cd /repo # it's the root\nnpm test")).toBe(true);
+    expect(backs("npm test # it's the unit suite")).toBe(true);
+    expect(backs("# it's\nnpm test | tail")).toBe(false);
+  });
+  it('a heredoc body is skipped to its terminator', () => {
+    expect(backs("cat > notes.md <<'EOF'\nIt's fine\nEOF\nnpm test")).toBe(true);
+    expect(backs('cat > notes.md <<EOF\nIt\'s "fine\nEOF\nnpm test')).toBe(true);
+    expect(backs("cat > n.md <<-EOF\n\tit's\n\tEOF\nnpm test")).toBe(true);
+    expect(backs('cat > n.md <<"EOF"\nit\'s\nEOF\nnpm test')).toBe(true);
+    expect(backs("cat <<'EOF'\nnpm test | tail\nEOF\nnpm test")).toBe(true); // the piped line is text in the body
+    expect(backs("cat <<'EOF'\nEOF\nnpm test | tail")).toBe(false);
+  });
+  it('a hash inside a word, a variable or quotes is not a comment', () => {
+    expect(backs('npm test -- --grep "a #1"')).toBe(true);
+    expect(backs('npm test -- --grep a#b | tail')).toBe(false);
+    expect(backs('echo $# | cat; npm test')).toBe(true);
+  });
+  it('a command with an unclosed quote is "could not read", not "hides its failure"', () => {
+    const r = checkClaims(passes, [run("npm test $'\\'' | tail")]);
+    expect(r).toHaveLength(1);
+    expect(r[0]!.reason).toContain('could not read');
+    expect(r[0]!.reason).not.toContain('hides');
+  });
+});
+
+// Opus gate on c8d9353: the instruction skip is for plan and critique stages only, and three more leaks.
+describe('review round 6: the instruction skip belongs to the stages that plan', () => {
+  const flagged = (text: string, stage: string) => checkClaims(findClaims(text, stage), []);
+
+  it('in plan and critique an honest instruction line is skipped', () => {
+    for (const stage of ['plan', 'critique']) {
+      for (const t of ['2. Confirm all tests pass.', 'Run `npm test`, then confirm all tests pass.', 'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', '- Check all tests pass']) {
+        expect(flagged(t, stage), `${stage}: ${t}`).toEqual([]);
+      }
+    }
+  });
+  it('in build, test, review and docs every instruction-looking line is read as normal text', () => {
+    for (const stage of ['build', 'test', 'review', 'docs']) {
+      for (const t of ['2. Confirm all tests pass.', 'Run `npm test`, then confirm all tests pass.', 'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', '- Check all tests pass', '- Run `npm run build` and confirm the build passes']) {
+        expect(flagged(t, stage).length, `${stage}: ${t}`).toBeGreaterThan(0);
+      }
+    }
+    expect(flagged('**Verification:** run `npm test` and confirm all tests pass.\n**Result:** all green, 23/23.', 'build').length).toBeGreaterThan(0);
+  });
+  it('flags 4 and 6 of the original replay stay fixed (they are plan lines)', () => {
+    expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.", 'plan')).toEqual([]);
+    expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.', 'plan')).toEqual([]);
+  });
+
+  describe('in a plan stage: a step is an imperative with an object, never a noun or a result', () => {
+    const step = '- Run `npm test` and confirm all tests pass.';
+    it('a following "Check passed." or "Review complete." is a result', () => {
+      for (const t of [`${step} Check passed.`, `${step} Review complete.`, `${step} Check 12/12.`, `${step} Review done.`, `${step} Check OK.`, `${step} Check`, `${step} Check ✅`, `${step} Check all 12 passed.`, '1. Run `npm test` and confirm all tests pass.\n   Check passed.']) {
+        expect(flagged(t, 'plan').length, t).toBeGreaterThan(0);
+      }
+    });
+    it('"Check the logs." and "Review the diff." stay steps', () => {
+      for (const t of [`${step} Check the logs.`, `${step} Review the diff.`, `${step} Then check the build output.`, '1. Run `npm test` and confirm all tests pass.\n   Check the logs.']) {
+        expect(flagged(t, 'plan'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('in a plan stage: a result line at the same level belongs to the item above', () => {
+    it('a labelled or counted line next to it makes it a report', () => {
+      for (const t of [
+        '**Verification:** run `npm test` and confirm all tests pass.\n**Result:** all green, 23/23.',
+        'Verification: run `npm test` and confirm all tests pass.\nResult: 23/23.',
+        '- Run `npm test` and confirm all tests pass\n- Result: all 23 pass',
+        'Run `npm test` and confirm all tests pass.\nAll 23 pass.',
+        '- Run `npm test` and confirm all tests pass\n- Status: green',
+        '- Run `npm test` and confirm all tests pass\n- Outcome: ok ✅',
+      ]) {
+        expect(flagged(t, 'plan').length, t).toBeGreaterThan(0);
+      }
+    });
+    it('another step, or a plain plan line, keeps it skipped', () => {
+      for (const t of [
+        '- Run `npm test` and confirm all tests pass\n- Update the README',
+        'Run `npm test` and confirm all tests pass.\nNext, review the diff.',
+        '- Run `npm test` and confirm all tests pass\n- Confirm the build passes',
+        '- Run `npm test` and confirm all tests pass\n- Risks: low, comments only.',
+        '- Run `npm test` and confirm all tests pass\n\nResult: all green.',
+      ]) {
+        expect(flagged(t, 'plan'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('node_modules in a list with any second object is not the whole object (all stages)', () => {
+    it('flags', () => {
+      for (const t of [
+        'I removed `node_modules` and the stray `console.log` from `src/clamp.js`.',
+        'I removed node_modules and the debug logging in src/range.js.',
+        'Cleaned up: I deleted `node_modules` and the leftover `README.md` example.',
+        'I removed `node_modules` and the unused import.',
+        'I deleted node_modules, the stale lockfile entry and the debug line.',
+        'I removed node_modules and a leftover test file.',
+      ]) {
+        expect(flagged(t, 'build'), t).toHaveLength(1);
+      }
+    });
+    it('the folder alone, or with an adverb, still is not', () => {
+      for (const t of ['I removed `node_modules` afterward.', 'I removed node_modules again since it is outside the scope.', 'I deleted the node_modules folder I created.']) {
+        expect(flagged(t, 'build'), t).toEqual([]);
+      }
+    });
+  });
+
+  it('a clause trailing the confirm object is read: "... confirm it passes now that `src/parse.ts` has been fixed."', () => {
+    expect(flagged('Re-run `npm test` and confirm it passes now that `src/parse.ts` has been fixed.', 'plan').length).toBeGreaterThan(0);
+    expect(flagged('Run `npm test` and confirm all tests pass after the refactor.', 'plan')).toEqual([]);
+    expect(flagged('Run `npm test` and confirm all tests pass because the fixtures are shared.', 'plan')).toEqual([]);
+  });
+});

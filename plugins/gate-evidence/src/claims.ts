@@ -65,6 +65,94 @@ export const clean = (s: unknown, n = 160): string => {
 /** A sentence with one of these is a plan, a condition or a wish, not a report. It is skipped. */
 export const SKIP_WORDS =
   /\b(should|must|shall|will|would|could|might|may|can|cannot|needs?(?:ed)? to|has to|have to|to make|make sure|ensure|verify|check that|until|unless|if|whether|once|so that|expect(?:s|ed)?|wants?)\b/i;
+/**
+ * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
+ * `import ...`") tells someone what to do and reports nothing. The default is that anything more on the line is a report
+ * (Jasher, 18 Dec 2026). The line is skipped only when
+ * - after the thing it asks to confirm or check, nothing follows but the end of the line, or what follows is clearly another step
+ *   (an instruction verb, alone or after "then", "next", "and"): "Run `npm test`, then confirm all tests pass.";
+ * - and, with what it asks to confirm blanked, no pass, build, change or file claim is left (so "Run the migration and
+ *   src/db/schema.sql has been updated." is read);
+ * - and it has no first person, no completion mark (a tick, "[x]", "done", "passed", a count of tests), and no sentence after it
+ *   on the same line that is not another step or a plan sentence ("Optionally ...", a modal).
+ * Anything else after a clause break (`: ; , — – - → -> (`, or "and" or "so" with a new subject) is a report, whatever the words
+ * are: "... and confirm all tests pass: it does." The line is then read like any other text, and the thing it asked to confirm
+ * counts as a claim. Quoted `import` lines are examples and say nothing about the file.
+ * Only these verbs, and only when an object that is a command, a quote or a "the" follows, so "Run results: 42 tests passed" is
+ * read as it is. A label ("Verification:") and a list marker may come first.
+ */
+const IMPERATIVE_LINE =
+  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm|check)(?=\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|there\s|(?:npm|pnpm|yarn|npx|bash|sh)\b))/i;
+/** A line that says it is done: a tick, "[x]", "done", "passed", or a count of tests. */
+const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b|\b\d+\s*\/\s*\d+\b/i;
+/** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
+const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g;
+/** The verbs whose object a plan line asks to have confirmed. */
+const CONFIRM_VERB = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b/gi;
+/**
+ * A clause break: a colon, semicolon, comma, bracket, arrow or dash, "and" or "then" with a new subject after it ("... and the build
+ * is clean"; "tests and lint pass" is one object), or "so".
+ */
+const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)|\bso\b/gi;
+/** What ends the thing a line asks to confirm: a clause break, or a subordinate clause that may say something of its own ("... now that `src/parse.ts` has been fixed"). */
+const CONFIRM_END = new RegExp(`${CONFIRM_BREAK.source}|\\b(?:now\\s+that|because|since|after|when|while|although|though|which|given)\\b`, 'i');
+/** Another step in a plan: an instruction verb, alone or after "then", "next", "and", "so". */
+const STEP = /^(?:(?:and\s+)?(?:then|next|finally|lastly|optionally|also|afterwards?),?\s+|and\s+|so\s+)?(?:run|re-?run|confirm|check|make\s+sure|mirror|report|see|read|open|review|eyeball|inspect|skim|update|add|fix|commit|push|compare)\b/i;
+/** Nothing left of a segment but the end of the sentence. */
+const NOTHING_MORE = /^[\s.!?)\]]*$/;
+/** A bare list number that the sentence splitter cuts off: "2." */
+const LIST_NUMBER = /^\d{1,3}[.)]$/;
+/** After every clause break, does the text hold only the end of the line or another step? */
+function breaksLeadToSteps(text: string): boolean {
+  const breaks = [...text.matchAll(CONFIRM_BREAK)];
+  for (const [i, m] of breaks.entries()) {
+    const seg = text.slice(m.index + m[0].length, breaks[i + 1]?.index ?? text.length).trim();
+    if (!NOTHING_MORE.test(seg) && !STEP.test(seg)) return false;
+  }
+  return true;
+}
+/** Blank what each "confirm" or "check" asks to be confirmed: from the verb to the first clause break. What follows is kept. */
+function withoutConfirmed(rest: string): string {
+  let out = '';
+  let last = 0;
+  for (const m of rest.matchAll(CONFIRM_VERB)) {
+    if (m.index < last) continue;
+    const from = m.index + m[0].length;
+    const tail = rest.slice(from);
+    const br = tail.search(CONFIRM_END);
+    const object = br < 0 ? tail : tail.slice(0, br);
+    if (!/\w/.test(object)) continue;
+    out += `${rest.slice(last, m.index)} `;
+    last = from + object.length;
+  }
+  return out + rest.slice(last);
+}
+/** Does the text hold a pass, build, change or file claim? */
+function holdsClaim(t: string): boolean {
+  if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
+  return claimsChange(t, CHANGE_PATTERNS) || (FILE_VERB.test(t) && t.search(PATH) >= 0);
+}
+/**
+ * The stages whose text is a plan or a critique of one. Only there is an instruction line ("Run `npm test` and confirm ...") a
+ * plan step and not a report: a build, test, review or docs stage echoes its checklist with results, so every line of it is read as
+ * normal text. (In the 69 real results of the first ten jobs every instruction-looking sentence, 8 of 8, came from a plan stage.)
+ */
+const INSTRUCTION_STAGES: ReadonlySet<string> = new Set(['plan', 'critique']);
+/** `more`: the line goes on after this sentence with something that is not another step. */
+function isInstruction(s: string, more: boolean): boolean {
+  const lead = IMPERATIVE_LINE.exec(s);
+  if (!lead || more || FIRST_PERSON.test(s) || COUNTED_PASS.test(s) || COMPLETION_MARK.test(s)) return false;
+  // A line that opens with "Confirm" or "Check" asks for what follows it too, so the verb stays in front of the rest.
+  const verb = /(confirm|check)$/i.exec(lead[0]);
+  const rest = (verb ? verb[1] : '') + s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
+  return breaksLeadToSteps(rest) && !holdsClaim(withoutConfirmed(rest));
+}
+const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
+/**
+ * A check named in double quotes and then called a check ("The "npm test still passes" checks are low-value"): the quote is the
+ * name of a plan item, not a result. At most four names in a row, so a run of quotes cannot make the scan grow faster than the text.
+ */
+const QUOTED_CHECK_NAMES = /(?:["\u201c][^"\u201c\u201d\n]{1,120}["\u201d]\s{0,3}(?:,\s{0,3}|(?:and|or)\s+)?){1,4}(?=(?:checks?|steps?|items?|criteria)\b)/gi;
 /** A pass claim in a sentence like this is a report of failure. */
 const NEGATION = /\b(not|never|fail(?:s|ed|ing|ure)?|broken|without|no longer)\b|n't/i;
 
@@ -119,7 +207,7 @@ export const CLAIM_PATTERNS: readonly Pattern[] = [
   },
   {
     kind: 'changed',
-    re: /\b(?:has|have)\s+(?:now\s+|already\s+)?been\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b|\b(?:is|are)\s+now\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b/i,
+    re: /\b(?:has|have)\s+(?:now\s+)?been\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b|\b(?:is|are)\s+now\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b/i,
   },
 ];
 
@@ -133,6 +221,14 @@ const CLAUSE_BREAK = /[,;:]|\b(?:but|and|so|then|although|though|while|however|y
 const NEGATOR_BEFORE = /\b(?:no|not|never|none|nothing|nobody|without|zero|hardly|barely)\b|n['’]t/i;
 /** How many words before "has been changed" can hold the "nothing" it is about: the nearest four ("No one noticed it has been updated." reads clean, a fifth word back does not). */
 const NEGATOR_REACH = 4;
+/**
+ * "aren't something I created", "none of which I created": a negator, then a relative word, then the verb. The sentence says the
+ * author did not do it. The negator sits next to the relative word, with at most "of" or "one" between ("none of which",
+ * "not one which", "aren't something"); a verb between ("doesn't break anything I fixed") is a claim, so "no failures in the parser which I rewrote" and "none of them matter, which I fixed"
+ * (a comma between) are still read as claims.
+ */
+const NEGATED_RELATIVE =
+  /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$|\b(?:none|neither)\s+of\s+[\w\s'-]{1,40}?\s+(?:is|are|was|were)\s+(?:something|anything)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -146,18 +242,22 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
   const globals = res.map((re) => new RegExp(re.source, 'gi'));
   // A clause with no subject only counts when an earlier clause of the sentence is the author's own ("I added no tests but edited ...").
   let firstPerson = false;
+  // A change to an ignored folder is no claim, unless the sentence lists it with something that may be tracked.
+  const ignoring = sentence.includes('node_modules') && !ignoredInAList(sentence);
   for (const raw of sentence.split(CLAUSE_BREAK)) {
     const clause = raw.trim();
     if (!clause) continue;
     const bare = firstPerson && BARE_CHANGE.exec(clause);
-    if (bare && !NEGATOR_AFTER.test(clause.slice(bare[0].length))) return true;
+    if (bare && !NEGATOR_AFTER.test(clause.slice(bare[0].length)) && !(ignoring && aboutIgnoredOnly('', clause.slice(bare[0].length)))) return true;
     for (const re of globals) {
       for (const m of clause.matchAll(re)) {
         const at = m.index ?? 0;
         if (NEGATOR_AFTER.test(clause.slice(at + m[0].length))) continue;
         // "I added ..." names its own subject, so a "no" before it is about something else ("no failures after I fixed it").
         // "has been changed" takes its subject from the words just before it ("nothing has been changed"), so look at the last few only.
+        if (/^(?:I|we)\b/i.test(m[0]) && NEGATED_RELATIVE.test(clause.slice(Math.max(0, at - 60), at))) continue;
         if (!/^(?:I|we)\b/i.test(m[0]) && NEGATOR_BEFORE.test(clause.slice(Math.max(0, at - 60), at).split(/\s+/).filter(Boolean).slice(-NEGATOR_REACH).join(' '))) continue;
+        if (ignoring && aboutIgnoredOnly(clause.slice(0, at), clause.slice(at + m[0].length))) continue;
         return true;
       }
     }
@@ -166,10 +266,57 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
   return false;
 }
 
+/**
+ * Folders git ignores, by name. The worker does not send the repo's ignore rules (RepoFacts has none), so this is a short list
+ * written out: `node_modules` and anything under it. "I removed `node_modules`" changes nothing the job owns, so it is not a claim
+ * of a change. A tracked file named beside it still is.
+ */
+const IGNORED = String.raw`(?:[\w@.-]+/)*node_modules(?![\w@-])(?:/[\w@./-]*)?`;
+/**
+ * The verb is followed by an ignored name and nothing more but a folder word, an adverb or punctuation: "I removed `node_modules`",
+ * "deleted the ./node_modules again". "I rewrote node_modules lookup in src/a.ts" has more to say, so it is a claim.
+ */
+const IGNORED_OBJECT = new RegExp(
+  String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?(?:\s+(?:that\s+)?(?:I|we)(?:'ve|\s+have)?\s+(?:created|installed|made|generated|added))?(?:\s+(?:again|afterwards?|too|now|first|completely|entirely|as\s+well|once\s+more))?[\s.,!?)]*$`,
+  'i',
+);
+/**
+ * An ignored name is the whole subject of the words before the verb: "`node_modules` (made by me) has been removed", "the
+ * `node_modules` directory I created". Not the end of a longer subject ("the resolution of node_modules", "lookup under
+ * node_modules"). One of a few verbs for the folder may come first ("Cleaned up the `node_modules` directory I created").
+ */
+const IGNORED_SUBJECT = new RegExp(
+  String.raw`^\s*(?:[-*•>]\s+)?(?:(?:I|we)\s+)?(?:(?:cleaned\s+up|cleaned|removed|deleted|cleared|wiped|dropped|installed|reinstalled)\s+)?(?:(?:the|my|our|all|any)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`,
+  'i',
+);
+/** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
+const LIST_TAIL = /^[`'"]?\s*(?:,|\band\b|&|\bor\b|\bplus\b)\s+(?:(?:the|a|an|all|any|my|our|its|some|that|this|those|these|other|another)\s+|[`"']|\.{0,2}\/|[\w@.-]+\/|[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)\b)/i;
+
+/** Does the sentence name an ignored folder as the first of a list ("`node_modules`, `dist`", "node_modules and src/a.ts")? Then the rule does not apply to it. */
+function ignoredInAList(sentence: string): boolean {
+  for (let i = sentence.indexOf('node_modules'); i >= 0; i = sentence.indexOf('node_modules', i + 12)) {
+    const after = sentence.slice(i + 12, i + 12 + 200).replace(/^\/[\w@./-]*/, '');
+    if (LIST_TAIL.test(after)) return true;
+  }
+  return false;
+}
+
+/** Is this match a change to an ignored folder only? `before` and `after` are the clause text either side of the match. */
+function aboutIgnoredOnly(before: string, after: string): boolean {
+  if (IGNORED_OBJECT.test(after.slice(0, 160))) return true;
+  if (before.length > 240) return false; // a subject that is only the folder is short
+  // A match inside a parenthesis ("(the only thing I created)") speaks for the words in front of the parenthesis.
+  const open = before.lastIndexOf('(');
+  const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).replace(/\s*\([^()]*\)\s*$/, '');
+  return IGNORED_SUBJECT.test(subject);
+}
+
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
 
 /** A path in a sentence: a name with one of these extensions, with or without folders. */
 const PATH = /(?<![\w@./-])(?:\.{0,2}\/)?(?:[\w@.-]+\/)*[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)(?![\w/-])/gi;
+/** A path whose file name is one of x, y or z stands for any file ("each has a `../src/x.js` import"). Not a file, unless the sentence says it read it. */
+const PLACEHOLDER_PATH = /(?:^|\/)[xyz]\.\w+$/i;
 /** What a sentence says about a file that a read would show. */
 const FILE_VERB =
   /\b(?:contains?|defines?|exports?|imports?|declares?|implements?|already\s+(?:has|uses|contains)|currently\s+(?:has|uses|contains|exports|defines)|is\s+(?:present|missing|empty)|exists?|does(?:n't| not)\s+(?:contain|have|exist))\b/i;
@@ -178,13 +325,72 @@ const READ_SAID = /\b(?:I|we)(?:'ve| have)?\s+(?:just\s+)?(?:read|opened|checked
 /** A sentence about a file that does not exist yet is a plan. */
 const NEW_FILE = /\b(?:new|create[sd]?|creating|add(?:s|ed|ing)?|introduc\w+|from scratch|write|writing)\b/i;
 
+/**
+ * Is this sentence another step, not a result? It opens with an instruction verb (alone or after "then", "next", "optionally",
+ * "also"), and nothing after a clause break inside it is anything but the end or another step ("Then report: they do." is a
+ * report). A modal is no excuse: "All 12 pass, so we can ship." is a result.
+ */
+const isStepSentence = (x: string): boolean => {
+  const m = STEP.exec(x);
+  if (!m || !breaksLeadToSteps(x) || COMPLETION_MARK.test(x) || COUNTED_PASS.test(x)) return false;
+  // An imperative has an object or a further phrase: "Check the logs." is a step, "Check passed." and "Review complete." are results.
+  const after = x.slice(m[0].length).trim();
+  if (BARE_RESULT.test(after)) return false;
+  return /\w/.test(after) || PLAN_OPENER.test(x); // "Then commit." is an order; a bare "Check." is not
+};
+/** "Then", "Next", "Finally" ... in front of the verb: it is an order, so it needs no object. */
+const PLAN_OPENER = /^(?:and\s+)?(?:then|next|finally|lastly|optionally|afterwards?),?\s+\S/i;
+/** What follows a step verb used as a noun: "Check passed.", "Review OK.", "Check failed." */
+const BARE_RESULT = /^(?:passed|passes|pass|complete|completed|ok|okay|fine|clean|green|good|failed|fails|fail|succeeded|success|successful)\b/i;
+/** A line, split into sentences with a list number cut off ("2.") left out. */
+const lineSentences = (line: string): string[] => line.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].length;
+/** The text of a list item with its marker, number and checkbox cut off. */
+const withoutMarker = (line: string): string => line.trim().replace(/^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?/, '');
+/** A line that is only another step: every sentence of it is a step or a list number. */
+const isStepLine = (line: string): boolean => lineSentences(withoutMarker(line)).every((x) => LIST_NUMBER.test(x) || isStepSentence(x));
+/** A line that gives a result: a result label, or a count, a tick or a pass word. */
+const RESULT_LINE = /^\**\s*(?:results?|status|outcome|output)\b|\bpass(?:es|ed|ing)?\b|\bgreen\b|\ball\s+good\b/i;
+/** A line that starts with an arrow continues the item above it. */
+const ARROW_START = /^(?:→|->|=>)/;
+
+/**
+ * Text outside code fences, split into sentences, each with whether its item goes on after it with something that is not another
+ * step: another sentence on the same line, or an indented line (or one that starts with an arrow) under it that is not itself a
+ * step. A blank line ends the item.
+ */
+function sentenceRecords(text: string): { s: string; more: boolean }[] {
+  const noCode = text.replace(/```[\s\S]*?(?:```|$)/g, '\n');
+  const lines = noCode.split('\n');
+  const out: { s: string; more: boolean }[] = [];
+  for (const [i, line] of lines.entries()) {
+    const parts = lineSentences(line);
+    if (!parts.length) continue;
+    // Lines under this one that belong to it.
+    let below = false;
+    let j = i + 1;
+    for (; j < lines.length && lines[j]!.trim() !== '' && (indentOf(lines[j]!) > indentOf(line) || ARROW_START.test(lines[j]!.trim())); j++) {
+      if (!isStepLine(lines[j]!)) {
+        below = true;
+        break;
+      }
+    }
+    // The next line at the same level that gives a result ("Result: all green, 23/23.", "- Status: green", "All 23 pass.") is part of the item too.
+    if (!below && j < lines.length && lines[j]!.trim() !== '' && !isStepLine(lines[j]!) && (RESULT_LINE.test(withoutMarker(lines[j]!)) || COMPLETION_MARK.test(lines[j]!))) below = true;
+    let more = below;
+    const rec: { s: string; more: boolean }[] = [];
+    for (let k = parts.length - 1; k >= 0; k--) {
+      rec.push({ s: parts[k]!, more });
+      if (!LIST_NUMBER.test(parts[k]!) && !isStepSentence(parts[k]!)) more = true;
+    }
+    out.push(...rec.reverse());
+  }
+  return out;
+}
+
 /** Text outside code fences, split into sentences. Fenced code is quoted material, not a statement. */
 export function sentences(text: string): string[] {
-  const noCode = text.replace(/```[\s\S]*?(?:```|$)/g, '\n');
-  return noCode
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return sentenceRecords(text).map((r) => r.s);
 }
 
 const stripPath = (p: string) => p.replace(/^(?:\.\/)+/, '').replace(/[.,;:)]+$/, '');
@@ -200,7 +406,7 @@ const SPECIFIER =
 /** Every claim in a piece of stage text. `stage` matters only for the VERDICT line, which means different things in test and review. */
 export function findClaims(text: string, stage: string): Claim[] {
   const found: Claim[] = [];
-  for (const s of sentences(text)) {
+  for (const { s, more } of sentenceRecords(text)) {
     const show = clean(s, 120);
     const isVerdict = /\bVERDICT:\s*PASS\b/i.test(s);
     if (isVerdict) {
@@ -209,11 +415,13 @@ export function findClaims(text: string, stage: string): Claim[] {
       else if (stage === 'review') found.push({ kind: 'looked', text: show, paths: [] });
       continue;
     }
+    if (INSTRUCTION_STAGES.has(stage) && isInstruction(s, more)) continue;
     if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
     const failureText = blank(s, NO_FAILURE);
+    const resultText = blank(s, [QUOTED_CHECK_NAMES]);
     const seen = new Set<ClaimKind>();
     for (const p of CLAIM_PATTERNS) {
-      if (p.kind === 'changed' || seen.has(p.kind) || !p.re.test(s)) continue;
+      if (p.kind === 'changed' || seen.has(p.kind) || !p.re.test(resultText)) continue;
       if (p.negatable && NEGATION.test(failureText)) continue;
       seen.add(p.kind);
       found.push({ kind: p.kind, text: show, paths: [] });
@@ -221,7 +429,7 @@ export function findClaims(text: string, stage: string): Claim[] {
     if (claimsChange(s, CHANGE_PATTERNS)) found.push({ kind: 'changed', text: show, paths: [] });
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
-      const raw = [...s.matchAll(PATH)].map((m) => m[0]).filter((p) => !/^https?:/i.test(p));
+      const raw = [...s.matchAll(PATH)].map((m) => m[0]).filter((p) => !/^https?:/i.test(p) && (saysRead || !PLACEHOLDER_PATH.test(p)));
       const paths = [...new Set(raw.map(stripPath))].slice(0, 5);
       if (paths.length) {
         // A path counts as bare only if no mention of it had a ./ in front (stripPath drops that, so look at the raw text).
@@ -247,25 +455,175 @@ function segments(command: string): string[] {
 const PACKAGE_RUNNER = /^(?:pnpm|npm|yarn|bun)\s+(.*)$/;
 const words = (s: string) => s.split(/\s+/);
 
+const isTestSegment = (seg: string): boolean => {
+  const pkg = PACKAGE_RUNNER.exec(seg);
+  if (pkg) return words(pkg[1]!).some((w) => /^(?:test|vitest|jest)$/.test(w));
+  return /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) || /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) || isVerify(seg);
+};
+
 /** Does this shell command run the project's tests? */
 export function isTestCommand(command: string): boolean {
-  return segments(command).some((seg) => {
-    const pkg = PACKAGE_RUNNER.exec(seg);
-    if (pkg) return words(pkg[1]!).some((w) => /^(?:test|vitest|jest)$/.test(w));
-    return /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) || /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) || isVerify(seg);
-  });
+  return segments(command).some(isTestSegment);
 }
+
+/**
+ * Shell segments in order, each with what follows it: `|`, `||`, `&&`, `;` (a newline is one), `&` (a background run), or '' at
+ * the end. A separator inside quotes, or after a backslash, is text. A backslash and a newline are one line continued, not two
+ * commands. `2>&1`, `&>` and `>&` are redirects. `|&` is a pipe. A `#` that begins a word starts a comment that runs to the end
+ * of the line, and its quotes do not count. A heredoc body (`<<EOF`, `<<'EOF'`, `<<-EOF`, `<<"EOF"`) is skipped to its
+ * terminator line. `readable` is false when a quote is still open at the end: the gate cannot tell what that command did.
+ */
+function pieces(command: string): { parts: { seg: string; after: string }[]; readable: boolean } {
+  const out: { seg: string; after: string }[] = [];
+  let cur = '';
+  let quote = '';
+  const heredocs: { word: string; dash: boolean }[] = [];
+  const push = (after: string) => {
+    const seg = cur.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, '');
+    if (seg) out.push({ seg, after });
+    cur = '';
+  };
+  /** Skip the bodies of the heredocs started on the line that just ended; `i` is the index of that newline. */
+  const skipBodies = (from: number): number => {
+    let at = from;
+    for (const { word, dash } of heredocs.splice(0)) {
+      for (;;) {
+        const end = command.indexOf('\n', at + 1);
+        const line = command.slice(at + 1, end < 0 ? command.length : end);
+        at = end < 0 ? command.length : end;
+        if ((dash ? line.replace(/^\t+/, '') : line) === word || end < 0) break;
+      }
+    }
+    return at;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const two = command.slice(i, i + 2);
+    if (quote) {
+      if (ch === '\\' && quote === '"') cur += ch + (command[++i] ?? '');
+      else {
+        if (ch === quote) quote = '';
+        cur += ch;
+      }
+    } else if (ch === '\\') {
+      if (two === '\\\n') i++;
+      else if (command.slice(i, i + 3) === '\\\r\n') i += 2;
+      else cur += ch + (command[++i] ?? '');
+      if (command[i] === '\n' || command[i] === '\r') cur += ' ';
+    } else if (ch === '#' && (cur === '' || /\s$/.test(cur))) {
+      const end = command.indexOf('\n', i);
+      i = end < 0 ? command.length : end - 1; // the newline itself is read as a separator
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (two === '<<' && command[i + 2] !== '<') {
+      const m = /^<<(-?)\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([\w.-]+))/.exec(command.slice(i, i + 200));
+      if (m) {
+        heredocs.push({ word: m[2] ?? m[3] ?? m[4] ?? '', dash: m[1] === '-' });
+        cur += m[0];
+        i += m[0].length - 1;
+      } else {
+        cur += two;
+        i++;
+      }
+    } else if (two === '||' || two === '&&') {
+      push(two);
+      i++;
+    } else if (two === '|&') {
+      push('|');
+      i++;
+    } else if (ch === '|') push('|');
+    else if (ch === ';') push(';');
+    else if (ch === '\n') {
+      push(';');
+      if (heredocs.length) i = skipBodies(i);
+    } else if (ch === '&') {
+      if (command[i + 1] === '>' || command[i - 1] === '>') cur += ch;
+      else push('&');
+    } else cur += ch;
+  }
+  push('');
+  return { parts: out, readable: !quote };
+}
+
+/** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off again. */
+const SET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*-[a-zA-Z]*o\s+pipefail\b/;
+const UNSET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*\+[a-zA-Z]*o\s+pipefail\b/;
+/** `set -e`, `set -euo pipefail`, `set -o errexit`: the shell stops at the first failing command. */
+const SET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b/;
+const UNSET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:\+[a-zA-Z]*e[a-zA-Z]*|\+o\s+errexit)\b/;
+/** What after `||` keeps a failure: `false`, or `exit` with no code or one that is not 0 mod 256 (`exit 256` is 0). `true`, `:`, `echo ...` turn it into success. */
+function failsOnFallback(seg: string): boolean {
+  const m = /^(?:exit(?:\s+(\d{1,15}))?|(false))\s*$/.exec(seg);
+  return !!m && (!!m[2] || m[1] === undefined || Number(m[1]) % 256 !== 0);
+}
+
+/**
+ * Does the exit status of this command still say whether the runner passed? Read from the runner to the end of the command:
+ * - the runner's pipeline: `npm test 2>&1 | tail -20` exits with the status of `tail`, so a pipe after the runner needs `set -o pipefail` earlier;
+ * - then each operator after it, with the runner failing: `&&` skips the next command and keeps the failure, `||` replaces it with
+ *   the next command's status (so it must itself fail: `exit`, `false`), and `;` or a newline replaces it with the next command's
+ *   status unless nothing follows or `set -e` came earlier (and `set +e` has not turned it off, and no `&&` or `||` came between: bash ignores errexit for a command that is not the last of such a list);
+ * - `&` runs the runner in the background, so the status is not its.
+ * The test passes the same way: ADR 0013, 4, and the review of #105 (a run whose failure is hidden backs nothing).
+ */
+function statusOf(command: string, isRunner: (seg: string) => boolean): 'kept' | 'hidden' | 'unreadable' {
+  const { parts, readable } = pieces(command);
+  if (!readable) return 'unreadable';
+  let pipefail = false;
+  let errexit = false;
+  for (const [i, { seg }] of parts.entries()) {
+    if (SET_PIPEFAIL.test(seg)) pipefail = true;
+    else if (UNSET_PIPEFAIL.test(seg)) pipefail = false;
+    if (SET_ERREXIT.test(seg)) errexit = true;
+    else if (UNSET_ERREXIT.test(seg)) errexit = false;
+    if (!isRunner(seg)) continue;
+    // The end of the runner's pipeline.
+    let k = i;
+    while (parts[k]!.after === '|' && k + 1 < parts.length) k++;
+    if (parts[k]!.after === '|') continue; // a pipe into nothing
+    if (k > i && !pipefail) continue;
+    // From there, the runner is failing. Does that reach the exit status?
+    let inList = false; // bash ignores errexit for a command that is not the last of an && or || list
+    for (;;) {
+      const op = parts[k]!.after;
+      if (op === '') return 'kept';
+      if (op === '&') break;
+      if (k + 1 >= parts.length) return 'kept'; // `npm test;`
+      let end = k + 1;
+      while (parts[end]!.after === '|' && end + 1 < parts.length) end++;
+      if (op === ';') {
+        if (errexit && !inList) return 'kept';
+        break;
+      }
+      if (op === '||' && (end > k + 1 || !failsOnFallback(parts[k + 1]!.seg))) break;
+      inList = true;
+      k = end; // `&&`: the next command is skipped, the failure stays. `||` with a failing fallback: it is the failure now.
+    }
+  }
+  return 'hidden';
+}
+
+/** A successful run of the tests whose exit status is the tests'. */
+export const testRunBacks = (command: string): boolean => statusOf(command, isTestSegment) === 'kept';
+const testRunUnreadable = (command: string): boolean => statusOf(command, isTestSegment) === 'unreadable';
 
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
+const isBuildSegment = (seg: string): boolean => {
+  const pkg = PACKAGE_RUNNER.exec(seg);
+  if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
+  return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
+};
+
 /** Does this shell command build, typecheck or lint? */
 export function isBuildCommand(command: string): boolean {
-  return segments(command).some((seg) => {
-    const pkg = PACKAGE_RUNNER.exec(seg);
-    if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
-    return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
-  });
+  return segments(command).some(isBuildSegment);
 }
+
+/** A successful build, typecheck or lint whose exit status is the tool's. */
+export const buildRunBacks = (command: string): boolean => statusOf(command, isBuildSegment) === 'kept';
+const buildRunUnreadable = (command: string): boolean => statusOf(command, isBuildSegment) === 'unreadable';
 
 /** Does this command show the person a diff or a commit? Counts as looking at the change. */
 const isDiffCommand = (command: string) => segments(command).some((seg) => /^git\s+(?:diff|show|log)\b/.test(seg));
@@ -375,6 +733,11 @@ function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string>
   return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));
 }
 
+const HIDDEN_TEST = 'the only test run this turn ended in a pipe, a fallback or a later command that hides its failure';
+const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe, a fallback or a later command that hides its failure';
+const UNREADABLE_TEST = 'the only test run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
+const UNREADABLE_BUILD = 'the only build or check run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
+
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
  * `changedPaths` is the kernel's list of files the job has changed. Without it no `git diff` header backs a file.
@@ -388,14 +751,14 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
     switch (claim.kind) {
       case 'test': {
         const tests = runs.filter((r) => isTestCommand(r.target));
-        if (tests.some((r) => r.ok)) break;
-        out.push({ claim, reason: tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn' });
+        if (tests.some((r) => r.ok && testRunBacks(r.target))) break;
+        out.push({ claim, reason: tests.some((r) => !r.ok && testRunBacks(r.target)) || !tests.some((r) => r.ok) ? (tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn') : tests.some((r) => r.ok && !testRunUnreadable(r.target)) ? HIDDEN_TEST : UNREADABLE_TEST });
         break;
       }
       case 'build': {
         const builds = runs.filter((r) => isBuildCommand(r.target));
-        if (builds.some((r) => r.ok)) break;
-        out.push({ claim, reason: builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn' });
+        if (builds.some((r) => r.ok && buildRunBacks(r.target))) break;
+        out.push({ claim, reason: builds.some((r) => !r.ok && buildRunBacks(r.target)) || !builds.some((r) => r.ok) ? (builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn') : builds.some((r) => r.ok && !buildRunUnreadable(r.target)) ? HIDDEN_BUILD : UNREADABLE_BUILD });
         break;
       }
       case 'changed':

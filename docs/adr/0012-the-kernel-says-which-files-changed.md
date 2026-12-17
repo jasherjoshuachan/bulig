@@ -1,6 +1,6 @@
 # 0012. The kernel says which files changed
 
-Status: proposed, 17 Dec 2026. For Jasher's review. No code until he approves. Tracks #95.
+Status: accepted, 17 Dec 2026 (Jasher). Tracks #95.
 
 ## Context
 
@@ -83,21 +83,26 @@ and `DIFF_CONFIG_FILE` patterns and the `evidence-doubt` record are removed in t
 whether a command is a diff at all (`printedByGitDiff`, the head and tail line-count filter) stay, and so do `diffPathIs` and
 `HEADER_SHAPED`, which match a header to a claim: they answer "did the stage look, and at what", not "is the header true".
 
-### Not closed here: a command that names the file
+### A command that names the file
 
 A file claim is also backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
-real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. This record does not change it. It means `enforce` would still let a
-stage back a file claim without reading it, by naming it. Before the enforce question, one of these has to be chosen (decision for
-Jasher, recommendation first):
+real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it is, `enforce` would let a stage back a file claim
+without reading it, by naming it.
 
-- **Recommended:** a name in a command counts only when the command is one that prints or runs the file: a short list of readers
-  (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows. Others no longer count.
-- Keep it as it is and accept that `enforce` checks contact with a file, not a read of it.
+**Decided (Jasher, 17 Dec 2026):** a name in a command counts only when the command prints or runs the file: a short list of readers
+(`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows (`isTestCommand`,
+`isBuildCommand`). Every segment of the command must be one of those or an allowed filter, the same shape `printedByGitDiff` uses, so
+`echo x; cat src/a.ts` counts and `echo src/a.ts` does not. The rejected option was to keep the rule and accept that `enforce` checks
+contact with a file, not a read of it.
 
 ### Then enforce
 
 `gate-evidence` stays in `warn` until this is live and one week of real jobs has been read: every unverified line on every card,
 sorted into true catches and false alarms. Moving to `enforce` is a separate change with its own yes from Jasher.
+
+## Jasher's words (17 Dec 2026)
+
+"Approve ADR 0012, with the recommended fix for the named-file route."
 
 ## The house analogy
 

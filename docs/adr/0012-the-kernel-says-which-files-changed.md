@@ -91,8 +91,8 @@ without reading it, by naming it.
 
 **Decided (Jasher, 17 Dec 2026):** a name in a command counts only when the command prints or runs the file: a short list of readers
 (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows (`isTestCommand`,
-`isBuildCommand`). Every segment of the command must be one of those or an allowed filter, the same shape `printedByGitDiff` uses, so
-`echo x; cat src/a.ts` counts and `echo src/a.ts` does not. The rejected option was to keep the rule and accept that `enforce` checks
+`isBuildCommand`). The name must sit in a segment (a part between `;`, `&&`, `||` or `|`) whose command is one of those, so `echo x; cat src/a.ts`
+counts and `cat x; echo src/a.ts` does not. A segment led by `VAR=...` or past the 300-character cut never counts. The rejected option was to keep the rule and accept that `enforce` checks
 contact with a file, not a read of it.
 
 ### Then enforce

@@ -18,8 +18,10 @@ the record disagrees with this section, this section wins. The title stays as it
   budget it had: 1.5 GB, 1.25 CPUs and 256 tasks per slot, so `MemoryMax=6G`, `CPUQuota=500%` and `TasksMax=1024` (were 3G, 250% and 512).
   `CPUWeight=50` and `Nice=10` stay, so the VM's other services still come first when CPUs are short. When this was decided the VM had 8 CPUs,
   16 GB of RAM with about 11 GB available, and a load of about 0.3. Not measured: what one Claude run uses on Linux. The worker had been
-  idle since its last restart (peak 79 MB), so the per-slot budget is today's, not a new measurement. The first busy day should be read
-  (`systemctl show -p MemoryPeak bulig-worker`) before the number moves again.
+  idle since its last restart (peak 79 MB), so the per-slot budget is today's, not a new measurement. Bulig runs round the clock, so there
+  is no busy day to wait for (Jasher, 17 Dec 2026): the owner's daily machine check reads `systemctl show -p MemoryPeak` for both units on
+  every run and fails at 70% of `MemoryMax`. Read that before the number moves again. The first job after release 0cf0e04 peaked the
+  worker at 350 MiB of 6 GiB.
 - **What a slot does not change.** One lane per worktree still holds, so the extra slots fill only when three or more jobs run at once.
   Claude usage is still shared with Jasher's other work: more slots allow more runs at the same time, not more runs in a day.
 

@@ -93,7 +93,7 @@ without reading it, by naming it.
 Only a Read, an Edit, or a kernel-checked diff does. In plain words, a file claim is backed by one of:
 
 - a successful Read record of that file;
-- a successful Edit record of that file;
+- a successful Edit record of that file (the worker files Write, MultiEdit and NotebookEdit as edits too);
 - a successful `git diff` or `git show` record whose header path matches the claim and is also in the kernel's `changedPaths`.
 
 `cat`, `grep`, `head`, `pnpm test src/a.ts` and every other command that names the file count for nothing, and so do the test and

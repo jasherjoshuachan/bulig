@@ -12,7 +12,8 @@ groups:
 - **9 looked like the detector's mistakes.** 7 were sentences that are not claims: "none of which I created", "Verification: run `npm test` and
   confirm ...", a placeholder path `../src/x.js`, a quoted import in a plan. These are fixed as bugs, with a test per sentence. The other 2 turned out to be "`node_modules` (the only thing I created) has been
   removed", the same case as the group of 4 below.
-- **10 named a file the stage had seen with `cat` or `git show`.** Under ADR 0012 a shell command never backs a file claim, so these
+- **10 named a file the stage had seen with `cat` or `git show <rev>:<path>`.** Under ADR 0012 a command that only prints or names a
+  file never backs a claim about it (only a `git diff` or `git show` whose diff header matches a path in `changedPaths` does), so these
   warnings are correct. They are the largest group: under `enforce` nearly every job would stop.
 - **6 said tests passed when the only test run had failed.** The sandbox repository imports `lodash`, nothing installs it before a
   stage, so every `npm test` fails until a stage runs `npm install` itself. The warnings are true; the failing environment is the problem.
@@ -29,7 +30,7 @@ Two more things came out of the same jobs:
 
 ## Decision
 
-1. **Keep the rule; tell stages to read files with the Read tool.** ADR 0012 stands: `cat` and `git show` never back a file claim. The
+1. **Keep the rule; tell stages to read files with the Read tool.** ADR 0012 stands: `cat`, `git show <rev>:<path>` and any command that only prints or names a file never back a claim about it. The
    stage prompts say to open files with Read (and to look at changes with `git diff`, which the kernel can check), so the claims they
    make have a record behind them.
 2. **The worker installs packages before a stage runs.** When the stage's folder has `package.json` and a lockfile and no

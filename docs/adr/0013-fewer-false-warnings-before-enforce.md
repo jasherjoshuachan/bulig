@@ -5,16 +5,18 @@ Status: accepted, 18 Dec 2026 (Jasher). Follows ADR 0012.
 ## Context
 
 ADR 0011 set the bar for turning the evidence gate from `warn` to `enforce`: 7 days and 10 real jobs with zero false warnings. The first
-10 jobs on release 0cf0e04 (one proof job on 17 Dec, nine sandbox jobs on 18 Dec) gave 30 warnings. Replayed one by one, they fall into
+10 jobs on release 0cf0e04 (one proof job on 17 Dec, nine sandbox jobs on 18 Dec) gave 30 warnings. They were tuning runs, not
+jobs for the bar: ADR 0011 counts only full runs on a real repository, after `bulig gates soak start`. Replayed one by one, they fall into
 groups:
 
-- **9 were the detector's mistakes.** Sentences that are not claims: "none of which I created", "Verification: run `npm test` and
-  confirm ...", a placeholder path `../src/x.js`, a quoted import in a plan. These are fixed as bugs, with a test per sentence.
+- **9 looked like the detector's mistakes.** 7 were sentences that are not claims: "none of which I created", "Verification: run `npm test` and
+  confirm ...", a placeholder path `../src/x.js`, a quoted import in a plan. These are fixed as bugs, with a test per sentence. The other 2 turned out to be "`node_modules` (the only thing I created) has been
+  removed", the same case as the group of 4 below.
 - **10 named a file the stage had seen with `cat` or `git show`.** Under ADR 0012 a shell command never backs a file claim, so these
   warnings are correct. They are the largest group: under `enforce` nearly every job would stop.
 - **6 said tests passed when the only test run had failed.** The sandbox repository imports `lodash`, nothing installs it before a
   stage, so every `npm test` fails until a stage runs `npm install` itself. The warnings are true; the failing environment is the problem.
-- **4 were "I removed `node_modules`".** True under the rule (no edit record), but the folder is ignored by git: nothing the job
+- **4 more were "I removed `node_modules`"** (6 with the 2 above). True under the rule (no edit record), but the folder is ignored by git: nothing the job
   changed. The test prompt tells stages to delete what they created, so every test stage that installs packages says this.
 - **1 was a `git diff <base> HEAD && git log ...`** that the diff route does not accept because of what follows it. Not decided here.
 
@@ -45,15 +47,16 @@ Two more things came out of the same jobs:
 
 ## Jasher's words (18 Dec 2026)
 
-"1. A file someone read with cat (10 flags): Keep the rule; nudge stages to use Read
-2. Tests failing for lack of packages (6 flags): Have Bulig install packages before the build
-3. "I removed node_modules" (4 flags): Ignore claims about untracked or ignored folders
-4. Piped test runs: A piped test run counts only if the pipe keeps its failure"
+> 1. A file someone read with cat (10 flags): Keep the rule; nudge stages to use Read
+> 2. Tests failing for lack of packages (6 flags): Have Bulig install packages before the build
+> 3. "I removed node_modules" (4 flags): Ignore claims about untracked or ignored folders
+> 4. Piped test runs: A piped test run counts only if the pipe keeps its failure
 
 ## Consequences
 
-- The gate stays in `warn`. The ADR 0011 bar starts again from the release that ships these changes: 7 days and 10 real jobs with zero
-  false warnings.
+- The gate stays in `warn`. The ADR 0011 bar is unchanged and has not started: 7 days and 10 real jobs (full runs on a real
+  repository, not the sandbox) with zero false warnings, counted from `bulig gates soak start` after the release that ships these
+  changes. A real repository has to be configured for jobs first; today only the sandbox is.
 - Installing packages adds time to each stage of a JavaScript project that has none installed, and network traffic to the registry,
   which the worker already allows.
 - A stage that pipes its tests into `tail` and does not set `pipefail` now gets "the only test run this turn failed" or "no record of

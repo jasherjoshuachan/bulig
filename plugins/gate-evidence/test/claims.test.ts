@@ -1313,7 +1313,6 @@ describe('review round 4: an instruction line is skipped only when nothing but e
       'Run `npm test` and confirm all tests pass. Then report back.',
       'Run `npm test`. Confirm all tests pass.',
       'Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.',
-      'Run `npm test` and confirm all tests pass. More tests might be needed.',
       '1. Run `npm test`. 2. Confirm all tests pass.',
       "Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.",
       '- Check all tests pass',
@@ -1336,5 +1335,94 @@ describe('review round 4: "nothing I <verb>" is a change claim again', () => {
   it('the other negations still hold', () => {
     expect(flagged('None of those files are something I created.')).toEqual([]);
     expect(flagged('Clean, none of which I created.')).toEqual([]);
+  });
+});
+
+// Opus gate on e156378: what follows an instruction line, on the next line, and a shell comment or heredoc.
+describe('review round 5: what follows an instruction line', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  const step = '- Run `npm test` and confirm all tests pass.';
+
+  it('a following sentence is a plan only when it is itself a step, with nothing report-like after a break', () => {
+    for (const t of [
+      `${step} All 12 pass, so we can ship.`,
+      '- Run `npm test` and confirm all tests pass. All 14 pass, so this can merge.',
+      'Verification: run `npm test` and confirm all tests pass. They do, so we can ship.',
+      'Run `npm test` and confirm all tests pass. They do, which means we can merge.',
+      'Run `npm test` and confirm all tests pass. All green, can merge.',
+      'Run `npm run build` and confirm the build passes. It does, which means the PR can merge.',
+      'Run `npx tsc --noEmit` and confirm there are no type errors. None, so the build can go out.',
+      `${step} Then report: they do.`,
+      `${step} Then report back: all green.`,
+      `${step} It should take about 30 s.`,
+      `${step} More tests might be needed.`,
+      `${step} Read \`src/a.ts\`: it exports parse.`,
+      `${step} Also all tests pass.`,
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+  it('a following sentence that is another step keeps the line skipped', () => {
+    for (const t of [
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.',
+      `${step} Optionally run lint.`,
+      `${step} Then commit.`,
+      `${step} Then open the PR.`,
+      `${step} Next, report back.`,
+      `${step} Also check the build.`,
+      `${step} Then report back, and open the PR.`,
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+  });
+
+  it('an indented line or an arrow line under the item is part of the item', () => {
+    for (const t of [
+      '1. Run `npm test` and confirm all tests pass.\n   It does.',
+      '1. Run `npm test` and confirm all tests pass.\n   Status: green.',
+      '- [ ] Run `npm test` and confirm all tests pass\n  - it does',
+      '- [ ] Run `npm test` and confirm all tests pass\n  → yes',
+      '- [ ] Run `npm test` and confirm all tests pass\n  - Result: all 12 pass',
+      '- Run `npm test` and confirm all tests pass\n\t-> ok',
+      '- Run `npm test` and confirm all tests pass\n  - Run lint\n  - it does',
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+  it('a next list item, a deeper step, or a line after a blank line leaves the plan skipped', () => {
+    expect(flagged('- Run `npm test` and confirm all tests pass\n- Run lint', 'plan')).toEqual([]);
+    expect(flagged('1. Run `npm test` and confirm all tests pass.\n2. Confirm the build passes.', 'plan')).toEqual([]);
+    expect(flagged('- Run `npm test` and confirm all tests pass\n  - Run lint too\n  - Then report back', 'plan')).toEqual([]);
+    expect(flagged('- Run `npm test` and confirm all tests pass\n\n  It does.', 'plan')).toEqual([]);
+  });
+});
+
+describe('review round 5: a shell comment or heredoc is not shell quoting', () => {
+  const passes = findClaims('All tests pass.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+  it('an apostrophe in a comment does not open a quote', () => {
+    expect(backs("# don't skip the slow ones\nnpm test")).toBe(true);
+    expect(backs("cd /repo # it's the root\nnpm test")).toBe(true);
+    expect(backs("npm test # it's the unit suite")).toBe(true);
+    expect(backs("# it's\nnpm test | tail")).toBe(false);
+  });
+  it('a heredoc body is skipped to its terminator', () => {
+    expect(backs("cat > notes.md <<'EOF'\nIt's fine\nEOF\nnpm test")).toBe(true);
+    expect(backs('cat > notes.md <<EOF\nIt\'s "fine\nEOF\nnpm test')).toBe(true);
+    expect(backs("cat > n.md <<-EOF\n\tit's\n\tEOF\nnpm test")).toBe(true);
+    expect(backs('cat > n.md <<"EOF"\nit\'s\nEOF\nnpm test')).toBe(true);
+    expect(backs("cat <<'EOF'\nnpm test | tail\nEOF\nnpm test")).toBe(true); // the piped line is text in the body
+    expect(backs("cat <<'EOF'\nEOF\nnpm test | tail")).toBe(false);
+  });
+  it('a hash inside a word, a variable or quotes is not a comment', () => {
+    expect(backs('npm test -- --grep "a #1"')).toBe(true);
+    expect(backs('npm test -- --grep a#b | tail')).toBe(false);
+    expect(backs('echo $# | cat; npm test')).toBe(true);
+  });
+  it('a command with an unclosed quote is "could not read", not "hides its failure"', () => {
+    const r = checkClaims(passes, [run("npm test $'\\'' | tail")]);
+    expect(r).toHaveLength(1);
+    expect(r[0]!.reason).toContain('could not read');
+    expect(r[0]!.reason).not.toContain('hides');
   });
 });

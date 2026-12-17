@@ -95,9 +95,7 @@ const CONFIRM_VERB = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b/gi;
  */
 const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)|\bso\b/gi;
 /** Another step in a plan: an instruction verb, alone or after "then", "next", "and", "so". */
-const STEP = /^(?:(?:and\s+)?(?:then|next|finally)\s+|and\s+|so\s+)?(?:run|re-?run|confirm|check|make\s+sure|mirror|report|see|read|open|review|update|add|fix|commit|push|compare)\b/i;
-/** A following sentence that is a plan, not a result: it opens with "Optionally", "Then", "Next", "Finally" or "Afterwards", or holds a modal or condition (SKIP_WORDS). */
-const PLAN_SENTENCE = /^(?:optionally|then|next|finally|lastly|afterwards?)\b/i;
+const STEP = /^(?:(?:and\s+)?(?:then|next|finally|lastly|optionally|also|afterwards?),?\s+|and\s+|so\s+)?(?:run|re-?run|confirm|check|make\s+sure|mirror|report|see|read|open|review|eyeball|inspect|skim|update|add|fix|commit|push|compare)\b/i;
 /** Nothing left of a segment but the end of the sentence. */
 const NOTHING_MORE = /^[\s.!?)\]]*$/;
 /** A bare list number that the sentence splitter cuts off: "2." */
@@ -320,19 +318,46 @@ const READ_SAID = /\b(?:I|we)(?:'ve| have)?\s+(?:just\s+)?(?:read|opened|checked
 const NEW_FILE = /\b(?:new|create[sd]?|creating|add(?:s|ed|ing)?|introduc\w+|from scratch|write|writing)\b/i;
 
 /**
- * Text outside code fences, split into sentences, each with whether the same line goes on after it with something that is not
- * another step or a plan ("Run it. They do." goes on; "Run it. Then report back." and "Optionally eyeball the files." do not).
+ * Is this sentence another step, not a result? It opens with an instruction verb (alone or after "then", "next", "optionally",
+ * "also"), and nothing after a clause break inside it is anything but the end or another step ("Then report: they do." is a
+ * report). A modal is no excuse: "All 12 pass, so we can ship." is a result.
+ */
+const isStepSentence = (x: string): boolean => STEP.test(x) && breaksLeadToSteps(x);
+/** A line, split into sentences with a list number cut off ("2.") left out. */
+const lineSentences = (line: string): string[] => line.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].length;
+/** The text of a list item with its marker, number and checkbox cut off. */
+const withoutMarker = (line: string): string => line.trim().replace(/^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?/, '');
+/** A line that is only another step: every sentence of it is a step or a list number. */
+const isStepLine = (line: string): boolean => lineSentences(withoutMarker(line)).every((x) => LIST_NUMBER.test(x) || isStepSentence(x));
+/** A line that starts with an arrow continues the item above it. */
+const ARROW_START = /^(?:→|->|=>)/;
+
+/**
+ * Text outside code fences, split into sentences, each with whether its item goes on after it with something that is not another
+ * step: another sentence on the same line, or an indented line (or one that starts with an arrow) under it that is not itself a
+ * step. A blank line ends the item.
  */
 function sentenceRecords(text: string): { s: string; more: boolean }[] {
   const noCode = text.replace(/```[\s\S]*?(?:```|$)/g, '\n');
+  const lines = noCode.split('\n');
   const out: { s: string; more: boolean }[] = [];
-  for (const line of noCode.split(/\n+/)) {
-    const parts = line.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
-    let more = false;
+  for (const [i, line] of lines.entries()) {
+    const parts = lineSentences(line);
+    if (!parts.length) continue;
+    // Lines under this one that belong to it.
+    let below = false;
+    for (let j = i + 1; j < lines.length && lines[j]!.trim() !== '' && (indentOf(lines[j]!) > indentOf(line) || ARROW_START.test(lines[j]!.trim())); j++) {
+      if (!isStepLine(lines[j]!)) {
+        below = true;
+        break;
+      }
+    }
+    let more = below;
     const rec: { s: string; more: boolean }[] = [];
-    for (let i = parts.length - 1; i >= 0; i--) {
-      rec.push({ s: parts[i]!, more });
-      if (!LIST_NUMBER.test(parts[i]!) && !STEP.test(parts[i]!) && !PLAN_SENTENCE.test(parts[i]!) && !SKIP_WORDS.test(parts[i]!)) more = true;
+    for (let k = parts.length - 1; k >= 0; k--) {
+      rec.push({ s: parts[k]!, more });
+      if (!LIST_NUMBER.test(parts[k]!) && !isStepSentence(parts[k]!)) more = true;
     }
     out.push(...rec.reverse());
   }
@@ -420,16 +445,32 @@ export function isTestCommand(command: string): boolean {
 /**
  * Shell segments in order, each with what follows it: `|`, `||`, `&&`, `;` (a newline is one), `&` (a background run), or '' at
  * the end. A separator inside quotes, or after a backslash, is text. A backslash and a newline are one line continued, not two
- * commands. `2>&1`, `&>` and `>&` are redirects. `|&` is a pipe.
+ * commands. `2>&1`, `&>` and `>&` are redirects. `|&` is a pipe. A `#` that begins a word starts a comment that runs to the end
+ * of the line, and its quotes do not count. A heredoc body (`<<EOF`, `<<'EOF'`, `<<-EOF`, `<<"EOF"`) is skipped to its
+ * terminator line. `readable` is false when a quote is still open at the end: the gate cannot tell what that command did.
  */
-function pieces(command: string): { seg: string; after: string }[] {
+function pieces(command: string): { parts: { seg: string; after: string }[]; readable: boolean } {
   const out: { seg: string; after: string }[] = [];
   let cur = '';
   let quote = '';
+  const heredocs: { word: string; dash: boolean }[] = [];
   const push = (after: string) => {
     const seg = cur.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, '');
     if (seg) out.push({ seg, after });
     cur = '';
+  };
+  /** Skip the bodies of the heredocs started on the line that just ended; `i` is the index of that newline. */
+  const skipBodies = (from: number): number => {
+    let at = from;
+    for (const { word, dash } of heredocs.splice(0)) {
+      for (;;) {
+        const end = command.indexOf('\n', at + 1);
+        const line = command.slice(at + 1, end < 0 ? command.length : end);
+        at = end < 0 ? command.length : end;
+        if ((dash ? line.replace(/^\t+/, '') : line) === word || end < 0) break;
+      }
+    }
+    return at;
   };
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
@@ -445,9 +486,22 @@ function pieces(command: string): { seg: string; after: string }[] {
       else if (command.slice(i, i + 3) === '\\\r\n') i += 2;
       else cur += ch + (command[++i] ?? '');
       if (command[i] === '\n' || command[i] === '\r') cur += ' ';
+    } else if (ch === '#' && (cur === '' || /\s$/.test(cur))) {
+      const end = command.indexOf('\n', i);
+      i = end < 0 ? command.length : end - 1; // the newline itself is read as a separator
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       cur += ch;
+    } else if (two === '<<' && command[i + 2] !== '<') {
+      const m = /^<<(-?)\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([\w.-]+))/.exec(command.slice(i, i + 200));
+      if (m) {
+        heredocs.push({ word: m[2] ?? m[3] ?? m[4] ?? '', dash: m[1] === '-' });
+        cur += m[0];
+        i += m[0].length - 1;
+      } else {
+        cur += two;
+        i++;
+      }
     } else if (two === '||' || two === '&&') {
       push(two);
       i++;
@@ -456,14 +510,16 @@ function pieces(command: string): { seg: string; after: string }[] {
       i++;
     } else if (ch === '|') push('|');
     else if (ch === ';') push(';');
-    else if (ch === '\n') push(';');
-    else if (ch === '&') {
+    else if (ch === '\n') {
+      push(';');
+      if (heredocs.length) i = skipBodies(i);
+    } else if (ch === '&') {
       if (command[i + 1] === '>' || command[i - 1] === '>') cur += ch;
       else push('&');
     } else cur += ch;
   }
   push('');
-  return out;
+  return { parts: out, readable: !quote };
 }
 
 /** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off again. */
@@ -487,8 +543,9 @@ function failsOnFallback(seg: string): boolean {
  * - `&` runs the runner in the background, so the status is not its.
  * The test passes the same way: ADR 0013, 4, and the review of #105 (a run whose failure is hidden backs nothing).
  */
-function statusKept(command: string, isRunner: (seg: string) => boolean): boolean {
-  const parts = pieces(command);
+function statusOf(command: string, isRunner: (seg: string) => boolean): 'kept' | 'hidden' | 'unreadable' {
+  const { parts, readable } = pieces(command);
+  if (!readable) return 'unreadable';
   let pipefail = false;
   let errexit = false;
   for (const [i, { seg }] of parts.entries()) {
@@ -506,13 +563,13 @@ function statusKept(command: string, isRunner: (seg: string) => boolean): boolea
     let inList = false; // bash ignores errexit for a command that is not the last of an && or || list
     for (;;) {
       const op = parts[k]!.after;
-      if (op === '') return true;
+      if (op === '') return 'kept';
       if (op === '&') break;
-      if (k + 1 >= parts.length) return true; // `npm test;`
+      if (k + 1 >= parts.length) return 'kept'; // `npm test;`
       let end = k + 1;
       while (parts[end]!.after === '|' && end + 1 < parts.length) end++;
       if (op === ';') {
-        if (errexit && !inList) return true;
+        if (errexit && !inList) return 'kept';
         break;
       }
       if (op === '||' && (end > k + 1 || !failsOnFallback(parts[k + 1]!.seg))) break;
@@ -520,11 +577,12 @@ function statusKept(command: string, isRunner: (seg: string) => boolean): boolea
       k = end; // `&&`: the next command is skipped, the failure stays. `||` with a failing fallback: it is the failure now.
     }
   }
-  return false;
+  return 'hidden';
 }
 
 /** A successful run of the tests whose exit status is the tests'. */
-export const testRunBacks = (command: string): boolean => statusKept(command, isTestSegment);
+export const testRunBacks = (command: string): boolean => statusOf(command, isTestSegment) === 'kept';
+const testRunUnreadable = (command: string): boolean => statusOf(command, isTestSegment) === 'unreadable';
 
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
@@ -540,7 +598,8 @@ export function isBuildCommand(command: string): boolean {
 }
 
 /** A successful build, typecheck or lint whose exit status is the tool's. */
-export const buildRunBacks = (command: string): boolean => statusKept(command, isBuildSegment);
+export const buildRunBacks = (command: string): boolean => statusOf(command, isBuildSegment) === 'kept';
+const buildRunUnreadable = (command: string): boolean => statusOf(command, isBuildSegment) === 'unreadable';
 
 /** Does this command show the person a diff or a commit? Counts as looking at the change. */
 const isDiffCommand = (command: string) => segments(command).some((seg) => /^git\s+(?:diff|show|log)\b/.test(seg));
@@ -652,6 +711,8 @@ function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string>
 
 const HIDDEN_TEST = 'the only test run this turn ended in a pipe, a fallback or a later command that hides its failure';
 const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe, a fallback or a later command that hides its failure';
+const UNREADABLE_TEST = 'the only test run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
+const UNREADABLE_BUILD = 'the only build or check run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
 
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
@@ -667,13 +728,13 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
       case 'test': {
         const tests = runs.filter((r) => isTestCommand(r.target));
         if (tests.some((r) => r.ok && testRunBacks(r.target))) break;
-        out.push({ claim, reason: tests.some((r) => !r.ok && testRunBacks(r.target)) || !tests.some((r) => r.ok) ? (tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn') : HIDDEN_TEST });
+        out.push({ claim, reason: tests.some((r) => !r.ok && testRunBacks(r.target)) || !tests.some((r) => r.ok) ? (tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn') : tests.some((r) => r.ok && !testRunUnreadable(r.target)) ? HIDDEN_TEST : UNREADABLE_TEST });
         break;
       }
       case 'build': {
         const builds = runs.filter((r) => isBuildCommand(r.target));
         if (builds.some((r) => r.ok && buildRunBacks(r.target))) break;
-        out.push({ claim, reason: builds.some((r) => !r.ok && buildRunBacks(r.target)) || !builds.some((r) => r.ok) ? (builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn') : HIDDEN_BUILD });
+        out.push({ claim, reason: builds.some((r) => !r.ok && buildRunBacks(r.target)) || !builds.some((r) => r.ok) ? (builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn') : builds.some((r) => r.ok && !buildRunUnreadable(r.target)) ? HIDDEN_BUILD : UNREADABLE_BUILD });
         break;
       }
       case 'changed':

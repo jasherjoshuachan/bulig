@@ -20,6 +20,14 @@ On `kernel.started`, for each job in `awaiting_approval` (within the `resume` se
 - **A note or stage list that cannot be read leaves the job waiting.** It may well have a live card, and failing it would be worse than one more restart.
 - **`resume: false` leaves waiting jobs alone**, as it leaves every other unfinished job. A list of job ids re-asks only those jobs.
 
+## In my words (Jasher)
+
+A job must never sit waiting on a question nobody was asked. Before this, a lost write could leave a job stuck until I found it and ran `/cancel` and `/retry`.
+
+Now a start finds those jobs and asks again. That was held back until 0008, because a second question could be mistaken for the first. With stage ids it can't.
+
+It asks under a new stage, not the old one. The first card might still be on someone's screen, and two live cards on one question is the bug 0008 fixed. The price is an extra card now and then. One gap is written down: a tap queued while Bulig was down can be told "Approved" when the pipeline ignored it. Nothing wrong gets approved, and the fix belongs in the channel.
+
 ## Consequences
 
 - A job no longer waits for ever on a question that was never sent. A restart asks it, once. `plugins/pipeline-dev/test/reask.test.ts` covers a lost question, a lost note, a normal restart, a waiting job with no open stage, `resume: false`, a note that cannot be written, a note or stage list that cannot be read, and replays the lost-note case through the Telegram channel. It was checked by breaking the fix six ways (no re-ask on start, no note, re-ask under the same stage id, a lost note that fails the job, an unreadable note that fails the job, an unreadable stage list that fails the job); each break fails at least one of these tests.

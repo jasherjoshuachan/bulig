@@ -34,6 +34,14 @@ Effects outside the record are guarded where they happen, because the fence only
 - Lease: 30 s, heartbeat every 10 s.
 - Lost lease: stop writing at once. The next holder resumes that stage from the last committed event, so no duplicate PR.
 
+## In my words (Jasher)
+
+I want one worker on a stage and no more. If a kernel dies, or only stalls and wakes up later, I don't want two Claude sessions in one worktree and two PRs. So a claim belongs to one stage of one job. Stages of different jobs still run in parallel.
+
+The lease lasts 30 seconds and renews every 10. A kernel that loses it stops writing at once. The next one resumes from the last event on record, so there's no duplicate PR.
+
+It costs up to 30 seconds of waiting after a crash, and one more check on every write. I accept both. Half a minute of waiting beats work done twice.
+
 ## The house analogy
 
 A claim is the key to one room. Only one key per room can be out at a time, and the key says which attempt took it. The lease is the ring of master keys: whoever holds it can hand out room keys, and has to check in every 10 s or the ring is taken back at 30 s. The generation number is rekeying the locks when the standby takes over: the old kernel still holds a key, but the lock it fits is gone.

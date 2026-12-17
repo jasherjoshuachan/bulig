@@ -791,3 +791,101 @@ describe('a shell command that names the file backs nothing', () => {
     expect(checkClaims(c, [read('src/b.ts'), run('cat src/a.ts')])).toHaveLength(1);
   });
 });
+
+// Real sentences from ten sandbox jobs that were flagged for a claim they did not make. Each fix has a test with the exact
+// sentence (job and stage in the name) and a counter-test showing a real claim of the same shape still flags.
+describe('a sentence that is not the claim it was flagged as', () => {
+  /** What the gate would warn about when the stage's turn has no tool-use records at all. */
+  const flagged = (text: string, stage: string) => checkClaims(findClaims(text, stage), []);
+
+  describe('checks named in quotes are not a test claim', () => {
+    it('job 6b6f6fbd critique: "npm test still passes" is the name of a plan check, not a report', () => {
+      expect(flagged('- The "confirm it renders as valid Markdown" and "npm test still passes" checks are low-value for a one-line prose edit, but harmless.', 'critique')).toEqual([]);
+    });
+    it('a pass claim outside the quotes, or quotes not naming a check, still flags', () => {
+      expect(flagged('The "npm test still passes" check is low-value, and all tests pass.', 'critique')).toHaveLength(1);
+      expect(flagged('The "lint" checks are low-value, but the build passes.', 'critique')).toHaveLength(1);
+      expect(flagged('As the log says, "all tests pass".', 'critique')).toHaveLength(1);
+      expect(flagged('"npm test still passes" is true.', 'critique')).toHaveLength(1);
+    });
+    it('stays fast on 1 MB of quoted names that are never followed by "checks"', () => {
+      const t0 = Date.now();
+      findClaims('"a" '.repeat(250_000), 'critique');
+      expect(Date.now() - t0).toBeLessThan(3000);
+    });
+  });
+
+  describe('an imperative plan line is an instruction, not a report', () => {
+    it('job f1b098b7 plan: a quoted import after "Mirror" is not a read claim', () => {
+      expect(
+        flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import assert from 'node:assert/strict'`, `import { average } from '../src/average.js'`.", 'plan'),
+      ).toEqual([]);
+    });
+    it('job 78beed73 plan: "Verification: run `npm test` and confirm ..." is not a test claim', () => {
+      expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', 'plan')).toEqual([]);
+    });
+    it('the same shapes in the first person, or as a report, still flag', () => {
+      expect(flagged('I ran `npm test` and confirmed the existing sum/multiply tests still pass.', 'plan')).toHaveLength(1);
+      expect(flagged('I confirm all tests pass.', 'plan')).toHaveLength(1);
+      expect(flagged('I can confirm the tests still pass.', 'plan')).toHaveLength(1);
+      expect(flagged('We mirrored it: `test/divide.test.js` imports `../src/average.js`.', 'plan')).toHaveLength(2);
+      expect(flagged('`test/divide.test.js` imports `../src/average.js`.', 'plan')).toHaveLength(2);
+      expect(flagged('Run the suite: 42 tests passed.', 'plan')).toHaveLength(1);
+      expect(flagged('Run results: all tests pass.', 'plan')).toHaveLength(1);
+    });
+  });
+
+  describe('a placeholder path is not a file', () => {
+    it('job 510917f1 critique: `../src/x.js` stands for any module', () => {
+      expect(
+        flagged("The plan's claims check out: every helper is a hand-written ES module (`export function`), each has a `../src/x.js` import in a matching test using `node:test` + `node:assert/strict`, and `Math.min(Math.max(value, min), max)` correctly clamps.", 'critique'),
+      ).toEqual([]);
+    });
+    it('a real file in the same sentence shape still flags, and so does a read of a file called x.js', () => {
+      expect(flagged('Each helper has a `../src/a.js` import in a matching test.', 'critique')).toHaveLength(1);
+      expect(flagged('I read ../src/x.js and it exports bar.', 'critique')).toHaveLength(1);
+    });
+    it('only the placeholder is dropped from a sentence that names a real file too', () => {
+      const [claim] = findClaims('`src/a.ts` exports foo and `../src/x.js` exports bar.', 'critique');
+      expect(claim!.paths).toEqual(['src/a.ts']);
+    });
+  });
+
+  describe('"not created by me" is not a change claim', () => {
+    it('job e5528c17 test: "aren\'t something I created"', () => {
+      expect(flagged("The untracked dotfiles predate this session and aren't something I created.", 'test')).toEqual([]);
+    });
+    it('job 9cce6059 test: "none of which I created"', () => {
+      expect(flagged('Clean — only the pre-existing untracked dotfiles remain, none of which I created.', 'test')).toEqual([]);
+    });
+    it('job c8a61b39 and 9ca1c061 test: the dotfile half says nothing about a change; the node_modules half still flags', () => {
+      expect(findClaims('The remaining untracked files (`.idea`, `.claude`, `.mcp.json`, dotfiles, etc.) are pre-existing environment files, not created by this verification pass.', 'test')).toEqual([]);
+      expect(findClaims('The remaining untracked files (`.bash_profile`, `.claude/`, `.idea`, etc.) predate my work.', 'test')).toEqual([]);
+      expect(flagged('The untracked dotfiles are not created by this verification pass, and `node_modules` (created by my `npm install`) has been removed.', 'test')).toHaveLength(1);
+      expect(flagged('The remaining untracked files predate my work; `node_modules` (the only thing I created) has been removed.', 'test')).toHaveLength(1);
+    });
+    it('a real claim of a change still flags, with or without a negator elsewhere', () => {
+      expect(flagged('I created src/a.ts.', 'build')).toHaveLength(1);
+      expect(flagged('I removed node_modules.', 'test')).toHaveLength(1);
+      expect(flagged('The dotfiles are not mine, but I created `node_modules`.', 'test')).toHaveLength(1);
+      expect(flagged('None of the dotfiles matter, and I created one.', 'test')).toHaveLength(1);
+      expect(flagged('These are not new: something I created earlier.', 'test')).toHaveLength(1);
+    });
+    it('"which I created" in an affirmative sentence still flags', () => {
+      expect(flagged('There is one new file, which I created.', 'test')).toHaveLength(1);
+      expect(flagged('That is something I created.', 'test')).toHaveLength(1);
+    });
+  });
+
+  describe('"has already been added" describes what was there before', () => {
+    it('job e5528c17 docs: "The test (lines 21-23) has already been added"', () => {
+      expect(flagged("The test (lines 21-23) has already been added — this is purely a test addition with no change to `chunk`'s behavior or usage.", 'docs')).toEqual([]);
+    });
+    it('"has been added", "has now been added" and a first-person "added" still flag', () => {
+      expect(flagged('The test has been added.', 'docs')).toHaveLength(1);
+      expect(flagged('The test has now been added.', 'docs')).toHaveLength(1);
+      expect(flagged('I added the test.', 'docs')).toHaveLength(1);
+      expect(flagged("I've now added the test.", 'docs')).toHaveLength(1);
+    });
+  });
+});

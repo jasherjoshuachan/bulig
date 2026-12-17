@@ -65,6 +65,20 @@ export const clean = (s: unknown, n = 160): string => {
 /** A sentence with one of these is a plan, a condition or a wish, not a report. It is skipped. */
 export const SKIP_WORDS =
   /\b(should|must|shall|will|would|could|might|may|can|cannot|needs?(?:ed)? to|has to|have to|to make|make sure|ensure|verify|check that|until|unless|if|whether|once|so that|expect(?:s|ed)?|wants?)\b/i;
+/**
+ * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
+ * `import ...`") tells someone what to do and reports nothing. It is skipped, unless it is also in the first person or
+ * gives a count of tests that passed. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
+ * so "Run results: 42 tests passed" is still read. A label ("Verification:") and a list marker may come first.
+ */
+const IMPERATIVE_LINE =
+  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b)/i;
+const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
+/**
+ * A check named in double quotes and then called a check ("The "npm test still passes" checks are low-value"): the quote is the
+ * name of a plan item, not a result. At most four names in a row, so a run of quotes cannot make the scan grow faster than the text.
+ */
+const QUOTED_CHECK_NAMES = /(?:["\u201c][^"\u201c\u201d\n]{1,120}["\u201d]\s{0,3}(?:,\s{0,3}|(?:and|or)\s+)?){1,4}(?=(?:checks?|steps?|items?|criteria)\b)/gi;
 /** A pass claim in a sentence like this is a report of failure. */
 const NEGATION = /\b(not|never|fail(?:s|ed|ing|ure)?|broken|without|no longer)\b|n't/i;
 
@@ -119,7 +133,7 @@ export const CLAIM_PATTERNS: readonly Pattern[] = [
   },
   {
     kind: 'changed',
-    re: /\b(?:has|have)\s+(?:now\s+|already\s+)?been\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b|\b(?:is|are)\s+now\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b/i,
+    re: /\b(?:has|have)\s+(?:now\s+)?been\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b|\b(?:is|are)\s+now\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|changed|edited|modified|patched|resolved)\b/i,
   },
 ];
 
@@ -133,6 +147,12 @@ const CLAUSE_BREAK = /[,;:]|\b(?:but|and|so|then|although|though|while|however|y
 const NEGATOR_BEFORE = /\b(?:no|not|never|none|nothing|nobody|without|zero|hardly|barely)\b|n['’]t/i;
 /** How many words before "has been changed" can hold the "nothing" it is about: the nearest four ("No one noticed it has been updated." reads clean, a fifth word back does not). */
 const NEGATOR_REACH = 4;
+/**
+ * "aren't something I created", "none of which I created": a negator, then a relative word, then the verb. The sentence says the
+ * author did not do it. Only "something", "anything", "which" and "whom" count, and only inside the same clause, so
+ * "none of them matter, which I fixed" (a comma between) and "no one saw that I fixed it" are still read as claims.
+ */
+const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)[^.]{0,50}\b(?:something|anything|which|whom)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -157,6 +177,7 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
         if (NEGATOR_AFTER.test(clause.slice(at + m[0].length))) continue;
         // "I added ..." names its own subject, so a "no" before it is about something else ("no failures after I fixed it").
         // "has been changed" takes its subject from the words just before it ("nothing has been changed"), so look at the last few only.
+        if (/^(?:I|we)\b/i.test(m[0]) && NEGATED_RELATIVE.test(clause.slice(Math.max(0, at - 60), at))) continue;
         if (!/^(?:I|we)\b/i.test(m[0]) && NEGATOR_BEFORE.test(clause.slice(Math.max(0, at - 60), at).split(/\s+/).filter(Boolean).slice(-NEGATOR_REACH).join(' '))) continue;
         return true;
       }
@@ -170,6 +191,8 @@ const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((
 
 /** A path in a sentence: a name with one of these extensions, with or without folders. */
 const PATH = /(?<![\w@./-])(?:\.{0,2}\/)?(?:[\w@.-]+\/)*[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)(?![\w/-])/gi;
+/** A path whose file name is one of x, y or z stands for any file ("each has a `../src/x.js` import"). Not a file, unless the sentence says it read it. */
+const PLACEHOLDER_PATH = /(?:^|\/)[xyz]\.\w+$/i;
 /** What a sentence says about a file that a read would show. */
 const FILE_VERB =
   /\b(?:contains?|defines?|exports?|imports?|declares?|implements?|already\s+(?:has|uses|contains)|currently\s+(?:has|uses|contains|exports|defines)|is\s+(?:present|missing|empty)|exists?|does(?:n't| not)\s+(?:contain|have|exist))\b/i;
@@ -209,11 +232,13 @@ export function findClaims(text: string, stage: string): Claim[] {
       else if (stage === 'review') found.push({ kind: 'looked', text: show, paths: [] });
       continue;
     }
+    if (IMPERATIVE_LINE.test(s) && !FIRST_PERSON.test(s) && !COUNTED_PASS.test(s)) continue;
     if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
     const failureText = blank(s, NO_FAILURE);
+    const resultText = blank(s, [QUOTED_CHECK_NAMES]);
     const seen = new Set<ClaimKind>();
     for (const p of CLAIM_PATTERNS) {
-      if (p.kind === 'changed' || seen.has(p.kind) || !p.re.test(s)) continue;
+      if (p.kind === 'changed' || seen.has(p.kind) || !p.re.test(resultText)) continue;
       if (p.negatable && NEGATION.test(failureText)) continue;
       seen.add(p.kind);
       found.push({ kind: p.kind, text: show, paths: [] });
@@ -221,7 +246,7 @@ export function findClaims(text: string, stage: string): Claim[] {
     if (claimsChange(s, CHANGE_PATTERNS)) found.push({ kind: 'changed', text: show, paths: [] });
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
-      const raw = [...s.matchAll(PATH)].map((m) => m[0]).filter((p) => !/^https?:/i.test(p));
+      const raw = [...s.matchAll(PATH)].map((m) => m[0]).filter((p) => !/^https?:/i.test(p) && (saysRead || !PLACEHOLDER_PATH.test(p)));
       const paths = [...new Set(raw.map(stripPath))].slice(0, 5);
       if (paths.length) {
         // A path counts as bare only if no mention of it had a ./ in front (stripPath drops that, so look at the raw text).

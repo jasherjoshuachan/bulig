@@ -90,11 +90,23 @@ A file claim is also backed by any successful command with the file's name as a 
 real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it is, `enforce` would let a stage back a file claim
 without reading it, by naming it.
 
-**Decided (Jasher, 17 Dec 2026):** a name in a command counts only when the command prints or runs the file: a short list of readers
-(`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows (`isTestCommand`,
-`isBuildCommand`). The name must sit in a segment (a part between `;`, `&&`, `||` or `|`) whose command is one of those, so `echo x; cat src/a.ts`
-counts and `cat x; echo src/a.ts` does not. A segment led by `VAR=...` or past the 300-character cut never counts. Nor does a command with shell text the segment split cannot see through (a lone `&`, `$(...)`), the same `plainShell` rule the diff route uses. The rejected option was to keep the rule and accept that `enforce` checks
-contact with a file, not a read of it.
+**Decided (Jasher, 17 Dec 2026), made stricter after review round 1:** a name in a command counts only when the command prints or runs the
+file, and the check reads the command's structure and fails closed. In plain words:
+
+- The command must be plain. Any quote or backtick, backslash, `$`, `<` or `>` (so no redirect and no here-doc), `#`, line break, `;`, `||`
+  or lone `&`, or a length of 299 characters or more, and the route is off for that command. Only `&&` and `|` split it. Each of those
+  characters can run, hide or reorder a command, so a quoted `echo 'x; cat src/a.ts'` or a `cat /dev/null > src/a.ts` never counts.
+- Before the reader only `cd <one plain word>` may stand. After it only `head` or `tail` with a line count. So
+  `cd pkg && cat src/a.ts | head -50` counts, and `echo x && cat src/a.ts` and `cat src/a.ts && echo done` do not.
+- The reader is `cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`, or a test or build command (`isTestCommand`, `isBuildCommand`).
+  A segment led by `VAR=...` never counts.
+- The name must be an operand of the reader: not an option, not an option's value (`--exclude=src/a.ts`), and not the pattern of `grep`
+  or the script of `sed -n` (the first word that is not an option, or the word after `-e` or `-f`). `grep src/a.ts README.md` names a
+  pattern, so it backs nothing. A grep or diff option that takes the next word as its value (`-A 3`, `--include x`, `diff -x x`) is not
+  understood, so the command backs nothing.
+
+The cost is false alarms on honest commands such as `cat src/a.ts && echo done` or `cat src/a.ts 2>&1`: one extra line in `warn`. The
+rejected option was to keep the rule and accept that `enforce` checks contact with a file, not a read of it.
 
 ### Then enforce
 

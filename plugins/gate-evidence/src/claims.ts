@@ -360,22 +360,69 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
   return !!claim.imported?.includes(path) || !!repo.deps?.includes(pkg);
 }
 
-/** The first word of a segment that reads a file or prints it: `sed -n` only, since `sed -i` writes. */
-const READER = /^(?:(?:cat|head|tail|grep|wc|diff)|sed\s+-n)(?=\s|$)/;
+/**
+ * Shell text that can hide or reorder a command, so a command with any of it never backs a file by name: a quote, a backtick, a
+ * backslash (a continuation joins two lines), `$`, `<` and `>` (a redirect writes, a here-doc body is text), a line break, `;`, `#`,
+ * `||` and a lone `&`. Only `&&` and `|` are left, and they are the only places the command is split.
+ */
+const SHELL_TEXT = /['"`\\$<>\r\n;#]|\|\|/;
+const plainWord = String.raw`[\w@%+=:,./~-]+`;
+const CD = new RegExp(`^cd\\s+${plainWord}$`);
+
+/** The pattern or script of grep and sed is the first word that is not an option, or the word after `-e` or `-f`; it is never a file. */
+function operands(args: string[], takesNext: RegExp, given: RegExp): string[] {
+  const out: string[] = [];
+  let haveScript = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w.startsWith('-')) {
+      if (takesNext.test(w)) {
+        i++;
+        haveScript = true;
+      } else if (given.test(w)) haveScript = true;
+    } else if (!haveScript) haveScript = true;
+    else out.push(w);
+  }
+  return out;
+}
+
+/** Long options of the readers that take no value. Any other long option written without `=` may take the next word as its value, so the command is not understood. */
+const NO_VALUE_LONG = /^--(?:recursive|line-number|ignore-case|invert-match|count|files-with-matches|no-filename|with-filename|fixed-strings|extended-regexp|word-regexp|quiet|silent|number|show-all|lines|bytes|words|chars|brief|unified|text|no-messages)$/;
+/** Short options of grep and diff that take the next word as a value, other than grep's -e and -f. */
+const SHORT_WITH_VALUE = /^-[A-Za-z]*[ABCDdmxIFLSXUWY]$/;
+
+/** The words of this segment that are files it reads or runs, never an option or an option's value. Empty for a command that is not a reader. */
+function readOperands(seg: string): string[] {
+  if (/^\w+=/.test(seg)) return [];
+  const [cmd = '', ...args] = words(seg);
+  // An option whose value could be the name is not understood: fail closed.
+  const reader = /^(?:cat|head|tail|wc|diff|grep|sed)$/.test(cmd);
+  if (reader && args.some((w) => (/^--[\w-]+$/.test(w) && !NO_VALUE_LONG.test(w) && !(cmd === 'grep' && /^--(?:regexp|file)$/.test(w))) || ((cmd === 'grep' || cmd === 'diff') && SHORT_WITH_VALUE.test(w)))) return [];
+  const plain = args.filter((w) => !w.startsWith('-'));
+  if (cmd === 'cat' || cmd === 'head' || cmd === 'tail' || cmd === 'wc' || cmd === 'diff') return plain;
+  if (cmd === 'grep') return operands(args, /^-(?:[A-Za-z]*[ef]|-regexp|-file)$/, /^--(?:regexp|file)=/);
+  // `sed -n` only: any option that can edit in place (`-i`, `--in-place`) refuses it.
+  if (cmd === 'sed' && args[0] === '-n' && !args.some((w) => /^-[A-Za-z]*i|^--in-place/.test(w))) return operands(args, /^-(?:[A-Za-z]*[ef]|-expression|-file)$/, /^--(?:expression|file)=/);
+  if (isTestCommand(seg) || isBuildCommand(seg)) return plain;
+  return [];
+}
 
 /**
- * Does a command read or run this file by name? The name must be a word of a segment (split on `;`, `&&`, `||`, `|` and a newline) whose
- * command is a reader (cat, head, tail, `sed -n`, grep, wc, diff) or a test or build command. `ls src/a.ts` and `cat x; echo src/a.ts`
- * name the file without reading it. A segment led by `VAR=...`, a command at or past the worker's cut, and shell text that hides a
- * second command (a lone `&`, `$(..)`) never count.
+ * Does a command read or run this file by name? Structure, fail closed:
+ * - no shell text that could hide or reorder a command (see SHELL_TEXT), and under the worker's cut length;
+ * - split on `&&` and `|` only: before the segment that names the file, only `cd <one plain word>`; after it, only `head` or `tail` with a line count;
+ * - that segment is a reader (cat, head, tail, `sed -n`, grep, wc, diff) or a test or build command, and the name is one of its operands:
+ *   not an option, not an option's value (`--exclude=src/a.ts`), and not the pattern of grep or the script of sed.
+ * So `cd pkg && cat src/a.ts | head -50` counts, and `ls src/a.ts`, `echo x; cat src/a.ts` and `grep src/a.ts README.md` do not.
  */
 function namedByReader(command: string, want: string): boolean {
-  if (command.length >= CUT_AT || !plainShell(command)) return false;
-  return command.split(/&&|\|\||;|\||\n/).some((raw) => {
-    const seg = raw.trim().replace(/^(?:time|sudo)\s+/, '');
-    if (/^\w+=/.test(raw.trim()) || !(READER.test(seg) || isTestCommand(seg) || isBuildCommand(seg))) return false;
-    return words(seg).some((w) => {
-      const n = normal(w.replace(/^["'`]|["'`]$/g, ''));
+  if (command.length >= CUT_AT || SHELL_TEXT.test(command) || /&/.test(command.replace(/&&/g, ' '))) return false;
+  const segs = command.split(/&&|\|/).map((seg) => seg.trim());
+  if (segs.some((seg) => !seg)) return false;
+  return segs.some((seg, i) => {
+    if (!segs.slice(0, i).every((x) => CD.test(x)) || !segs.slice(i + 1).every((x) => FILTER.test(x))) return false;
+    return readOperands(seg).some((w) => {
+      const n = normal(w);
       return n === want || n.endsWith(`/${want}`);
     });
   });

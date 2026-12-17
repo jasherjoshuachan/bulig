@@ -745,46 +745,61 @@ describe('the kernel\'s changedPaths decide which diff headers count', () => {
   });
 });
 
-// ADR 0012, "A command that names the file": a name in a command counts only when the command is a reader.
+// ADR 0012, "A command that names the file": a name in a command counts only when a reader reads it as an operand, and only when
+// the command has no shell text that could hide another command (fail closed).
 describe('a command that names the file counts only when it reads or runs it', () => {
   const c = findClaims('`src/a.ts` exports foo.', 'plan');
   const backs = (cmd: string, ok = true) => checkClaims(c, [run(cmd, ok)]).length === 0;
 
-  it('a reader, a test command or a build command with the name backs the claim', () => {
+  it('a reader, a test command or a build command with the name as an operand backs the claim', () => {
     for (const cmd of [
       'cat src/a.ts',
       'cat ./src/a.ts',
+      'cat -n src/a.ts',
+      'cat -- src/a.ts',
       'head -20 src/a.ts',
+      'head -n 20 src/a.ts',
       'tail -n 5 src/a.ts',
       'sed -n 1,20p src/a.ts',
+      'sed -n -e p src/a.ts',
       'grep -n foo src/a.ts',
+      'grep -e foo src/a.ts',
+      'grep -ne foo src/a.ts',
+      'grep -rn foo src/a.ts README.md',
       'wc -l src/a.ts',
       'diff src/a.ts src/b.ts',
       'vitest run src/a.ts',
       'pnpm test src/a.ts',
       'tsc --noEmit src/a.ts',
       'cd /work/wt && cat src/a.ts',
-      'echo x; cat src/a.ts',
-      'echo x && grep foo src/a.ts | head -5',
-      'time cat src/a.ts',
+      'cd pkg && cat src/a.ts | head -50',
+      'cd pkg && vitest run src/a.ts | tail -20',
+      'grep foo src/a.ts | head -5',
+      'cat src/a.ts | tail -n 30',
     ]) expect(backs(cmd), cmd).toBe(true);
   });
 
   it('a name in a command that is not a reader backs nothing', () => {
-    for (const cmd of ['ls src/a.ts', 'echo src/a.ts', 'touch src/a.ts', 'rm src/a.ts', 'git add src/a.ts', 'sed -i s/a/b/ src/a.ts', 'diffstat src/a.ts', 'cat x; echo src/a.ts', 'cat x && ls src/a.ts', 'cat x | echo src/a.ts']) {
+    for (const cmd of ['ls src/a.ts', 'echo src/a.ts', 'touch src/a.ts', 'rm src/a.ts', 'git add src/a.ts', 'sed -i s/a/b/ src/a.ts', 'sed -n -i p src/a.ts', 'diffstat src/a.ts', 'cat x && echo src/a.ts', 'cat x && ls src/a.ts', 'cat x | echo src/a.ts']) {
       expect(backs(cmd), cmd).toBe(false);
     }
   });
 
-  it('the name has to sit in the reader\'s own segment', () => {
-    expect(backs('cat x; echo src/a.ts')).toBe(false);
-    expect(backs('echo src/a.ts; cat x')).toBe(false);
-    expect(backs('echo src/a.ts\ncat x')).toBe(false);
-    expect(backs('echo x\ncat src/a.ts')).toBe(true);
+  it('before the reader only a cd to one plain word may stand, after it only a head or tail with a line count', () => {
+    expect(backs('echo x && cat src/a.ts')).toBe(false);
+    expect(backs('cat x && cat src/a.ts')).toBe(false);
+    expect(backs('cat x | grep foo src/a.ts')).toBe(false);
+    expect(backs('cd a b && cat src/a.ts')).toBe(false);
+    expect(backs('cd && cat src/a.ts')).toBe(false);
+    expect(backs('cat src/a.ts && echo done')).toBe(false);
+    expect(backs('cat src/a.ts | grep foo')).toBe(false);
+    expect(backs('cat src/a.ts | head planted.txt')).toBe(false);
+    expect(backs('cat src/a.ts |')).toBe(false);
+    expect(backs('cd pkg && cd sub && cat src/a.ts')).toBe(true);
   });
 
   it('a segment led by VAR=... never counts', () => {
-    for (const cmd of ['FOO=1 cat src/a.ts', 'echo x; FOO=1 cat src/a.ts', 'cd x && A=b grep foo src/a.ts', 'NODE_ENV=test vitest run src/a.ts']) expect(backs(cmd), cmd).toBe(false);
+    for (const cmd of ['FOO=1 cat src/a.ts', 'cd x && A=b grep foo src/a.ts', 'NODE_ENV=test vitest run src/a.ts']) expect(backs(cmd), cmd).toBe(false);
   });
 
   it('a command at or past the 299-character cut never counts, even with the name before the cut', () => {
@@ -795,10 +810,78 @@ describe('a command that names the file counts only when it reads or runs it', (
     expect(backs(cmd(400))).toBe(false);
   });
 
-  it('shell text that hides a second command does not count', () => {
-    expect(backs('cat x & echo src/a.ts')).toBe(false);
-    expect(backs('cat x $(echo src/a.ts)')).toBe(false);
-    expect(backs('cat src/a.ts 2>&1')).toBe(true);
+  // Review of PR B, round 1: each of these backed a claim without reading the file.
+  describe('bypasses found in review', () => {
+    it('1. a name inside quotes: the split ignored them', () => {
+      expect(backs("echo 'x; cat src/a.ts'")).toBe(false);
+      expect(backs('echo "x; cat src/a.ts"')).toBe(false);
+      expect(backs('echo `cat src/a.ts`')).toBe(false);
+      expect(backs("cat 'src/a.ts'")).toBe(false); // any quote refuses the route: a false alarm costs a line
+    });
+
+    it('2. a cat that never runs: || and ; and exit', () => {
+      expect(backs('true || cat src/a.ts ; exit 0; cat src/a.ts')).toBe(false);
+      expect(backs('true || cat src/a.ts')).toBe(false);
+      expect(backs('exit 0; cat src/a.ts')).toBe(false);
+      expect(backs('cat src/a.ts; true')).toBe(false);
+    });
+
+    it('3. a redirect target is written, not read', () => {
+      expect(backs('cat /dev/null > src/a.ts')).toBe(false);
+      expect(backs('cat /dev/null >> src/a.ts')).toBe(false);
+      expect(backs('cat < src/a.ts')).toBe(false);
+      expect(backs('cat x 2>&1')).toBe(false);
+    });
+
+    it('4. the name is the grep pattern or an option value, not an operand', () => {
+      expect(backs('grep src/a.ts README.md')).toBe(false);
+      expect(backs('grep -n src/a.ts README.md')).toBe(false);
+      expect(backs('grep --exclude=src/a.ts foo README.md')).toBe(false);
+      expect(backs('grep --include=src/a.ts foo README.md')).toBe(false);
+      expect(backs('grep -e src/a.ts README.md')).toBe(false);
+      expect(backs('grep -ne src/a.ts README.md')).toBe(false);
+      expect(backs('grep -f src/a.ts README.md')).toBe(false);
+      expect(backs('grep --regexp src/a.ts README.md')).toBe(false);
+      expect(backs('grep --file src/a.ts README.md')).toBe(false);
+      expect(backs('sed -n src/a.ts README.md')).toBe(false); // the script
+      expect(backs('sed -n -e src/a.ts README.md')).toBe(false);
+      expect(backs('sed -n -f src/a.ts README.md')).toBe(false);
+      expect(backs('cat --foo=src/a.ts README.md')).toBe(false);
+      expect(backs('vitest --config=src/a.ts')).toBe(false);
+      expect(backs('grep -n foo src/a.ts')).toBe(true);
+    });
+
+    it('4b. an option that takes the next word as its value (grep -A 3, --include x, diff -x x) is not understood, so the route refuses', () => {
+      expect(backs('grep -A 3 src/a.ts README.md')).toBe(false); // 3 is the context, so src/a.ts is the pattern
+      expect(backs('grep -rA 3 src/a.ts README.md')).toBe(false);
+      expect(backs('grep -m 1 src/a.ts README.md')).toBe(false);
+      expect(backs('grep --include src/a.ts foo README.md')).toBe(false);
+      expect(backs('grep --exclude-dir src/a.ts foo README.md')).toBe(false);
+      expect(backs('diff -x src/a.ts a b')).toBe(false);
+      expect(backs('diff --exclude src/a.ts a b')).toBe(false);
+      expect(backs('wc --files0-from src/a.ts')).toBe(false);
+      expect(backs('grep -rn foo src/a.ts')).toBe(true);
+      expect(backs('grep --line-number foo src/a.ts')).toBe(true);
+      expect(backs('diff -u src/a.ts src/b.ts')).toBe(true);
+    });
+
+    it('5. a here-doc body is text, not a command', () => {
+      expect(backs('cat <<EOF\ngrep src/a.ts\nEOF')).toBe(false);
+      expect(backs("cat <<'EOF'\ncat src/a.ts\nEOF")).toBe(false);
+      expect(backs('cat <<-EOF\ncat src/a.ts\nEOF')).toBe(false);
+    });
+
+    it('6. a backslash-newline continuation joins two lines', () => {
+      expect(backs('echo a \\\ncat src/a.ts')).toBe(false);
+      expect(backs('echo a \\\n&& cat src/a.ts')).toBe(false);
+      expect(backs('cat src/a.ts \\\n')).toBe(false);
+    });
+
+    it('other shell text that could run or hide a command refuses the route', () => {
+      for (const cmd of ['cat x & echo src/a.ts', 'cat x $(echo src/a.ts)', 'cat src/a.ts $(rm -rf x)', 'cat ${HOME}/src/a.ts', 'cat src/a.ts\r\n', 'cat src/a.ts\ntrue', 'cat x #src/a.ts', 'cat x &&& cat src/a.ts']) {
+        expect(backs(cmd), cmd).toBe(false);
+      }
+    });
   });
 
   it('a failed run backs nothing, and a read or an edit backs as before', () => {

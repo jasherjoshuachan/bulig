@@ -69,9 +69,10 @@ export const SKIP_WORDS =
  * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
  * `import ...`") tells someone what to do and reports nothing. The line is skipped only when nothing after the verb is a claim: no
  * pass or build claim, no change claim, no file claim, however it is joined to the instruction ("and", "then", an arrow, a tick).
- * Three things after the verb are not claims: what the line asks to confirm ("... and confirm all tests pass"), quoted `import`
- * lines (examples), and the first person (that is a report). The exception for "confirm" ends when the line has a completion mark
- * (a tick, "[x]", "done", "passed", a count of tests): then it is a checklist item that says it is done.
+ * Two things after the verb are not claims: what the line asks to confirm ("... and confirm all tests pass", up to the first clause
+ * break), and quoted `import` lines (examples). The first person is a report. The exception for "confirm" ends when the line has a
+ * completion mark (a tick, "[x]", "done", "passed", a count of tests) or says a result after a break ("... → all green", ": PASS",
+ * "— they do"). What follows a break is read like any other text.
  * Only these verbs, and only when an object that is a command, a quote or a "the" follows, so "Run results: 42 tests passed" is
  * read as it is. A label ("Verification:") and a list marker may come first.
  */
@@ -81,8 +82,36 @@ const IMPERATIVE_LINE =
 const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b/i;
 /** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
 const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g;
-/** Everything from "confirm", "check" or "make sure" to the end: what the instruction asks to be confirmed. */
-const TO_CONFIRM = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b.*$/i;
+/** The verbs whose object a plan line asks to have confirmed. */
+const CONFIRM_VERB = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b/gi;
+/**
+ * Where what a line asks to confirm ends: a colon, semicolon, comma, bracket, arrow, dash, or "and" or "then" with a new subject
+ * after it ("... and the build is clean"; "tests and lint pass" is one object).
+ */
+const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)/i;
+/** A result worded after a break: the line reports what the run came to. */
+const RESULT_WORD = /\b(?:pass(?:ed|ing)?|ok|green|yes|they\s+do|all\s+\d+\s+pass)\b|\b\d+\s*\/\s*\d+\b/i;
+/**
+ * Blank what each "confirm" or "check" asks to be confirmed: from the verb to the first clause break, which must come after at
+ * least one word ("confirm: all tests pass" asks for nothing, so nothing is blanked). What follows the break is kept. A result
+ * word after a break means the line is echoing a result, so nothing is blanked at all.
+ */
+function withoutConfirmed(rest: string): string {
+  let out = '';
+  let last = 0;
+  for (const m of rest.matchAll(CONFIRM_VERB)) {
+    if (m.index < last) continue;
+    const from = m.index + m[0].length;
+    const tail = rest.slice(from);
+    const br = tail.search(CONFIRM_BREAK);
+    const object = br < 0 ? tail : tail.slice(0, br);
+    if (!/\w/.test(object)) continue;
+    if (br >= 0 && RESULT_WORD.test(tail.slice(br, br + 200))) return rest;
+    out += `${rest.slice(last, m.index)} `;
+    last = from + object.length;
+  }
+  return out + rest.slice(last);
+}
 /** Does the text hold a pass, build, change or file claim? */
 function holdsClaim(t: string): boolean {
   if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
@@ -91,8 +120,9 @@ function holdsClaim(t: string): boolean {
 function isInstruction(s: string): boolean {
   const lead = IMPERATIVE_LINE.exec(s);
   if (!lead || FIRST_PERSON.test(s) || COUNTED_PASS.test(s)) return false;
-  let rest = s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
-  if (!COMPLETION_MARK.test(s)) rest = rest.replace(TO_CONFIRM, ' ');
+  // A line that opens with "Confirm" asks to confirm what follows it too, so the verb stays in front of the rest.
+  let rest = (/\bconfirm$/i.test(lead[0]) ? 'confirm' : '') + s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
+  if (!COMPLETION_MARK.test(s)) rest = withoutConfirmed(rest);
   return !holdsClaim(rest);
 }
 const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
@@ -175,7 +205,8 @@ const NEGATOR_REACH = 4;
  * "not one which", "aren't something"); a verb between ("doesn't break anything I fixed") is a claim, so "no failures in the parser which I rewrote" and "none of them matter, which I fixed"
  * (a comma between) are still read as claims.
  */
-const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$/i;
+const NEGATED_RELATIVE =
+  /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$|\b(?:none|neither)\s+of\s+[\w\s'-]{1,40}?\s+(?:is|are|was|were)\s+(?:something|anything)\s*$|\b(?:nothing|nobody)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -224,7 +255,7 @@ const IGNORED = String.raw`(?:[\w@.-]+/)*node_modules(?![\w@-])(?:/[\w@./-]*)?`;
  * "deleted the ./node_modules again". "I rewrote node_modules lookup in src/a.ts" has more to say, so it is a claim.
  */
 const IGNORED_OBJECT = new RegExp(
-  String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?(?:\s+(?:again|afterwards?|too|now|first|completely|entirely|as\s+well|once\s+more))?[\s.,!?)]*$`,
+  String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?(?:\s+(?:that\s+)?(?:I|we)(?:'ve|\s+have)?\s+(?:created|installed|made|generated|added))?(?:\s+(?:again|afterwards?|too|now|first|completely|entirely|as\s+well|once\s+more))?[\s.,!?)]*$`,
   'i',
 );
 /**
@@ -233,7 +264,7 @@ const IGNORED_OBJECT = new RegExp(
  * node_modules"). One of a few verbs for the folder may come first ("Cleaned up the `node_modules` directory I created").
  */
 const IGNORED_SUBJECT = new RegExp(
-  String.raw`^\s*(?:[-*•>]\s+)?(?:(?:cleaned\s+up|cleaned|removed|deleted|cleared|wiped|dropped|installed|reinstalled)\s+)?(?:(?:the|my|our|all|any)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`,
+  String.raw`^\s*(?:[-*•>]\s+)?(?:(?:I|we)\s+)?(?:(?:cleaned\s+up|cleaned|removed|deleted|cleared|wiped|dropped|installed|reinstalled)\s+)?(?:(?:the|my|our|all|any)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`,
   'i',
 );
 /** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
@@ -587,8 +618,8 @@ function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string>
   return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));
 }
 
-const HIDDEN_TEST = 'the only test run this turn ended in a pipe or a fallback that hides its failure (no pipefail)';
-const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe or a fallback that hides its failure (no pipefail)';
+const HIDDEN_TEST = 'the only test run this turn ended in a pipe, a fallback or a later command that hides its failure';
+const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe, a fallback or a later command that hides its failure';
 
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.

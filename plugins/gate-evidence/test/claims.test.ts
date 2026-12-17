@@ -1175,3 +1175,69 @@ describe('review round 2: structure, not examples', () => {
     expect(flagged('There was not one which I created.', 'test')).toEqual([]);
   });
 });
+
+// Opus gate on b8e1cb7: the "confirm" exemption ends at the first clause break after the verb.
+describe('review round 3: what a confirm line asks to confirm, and what it says after', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+
+  it('a result echoed after the confirm clause is a report', () => {
+    for (const t of [
+      '- Run `npm test` and confirm all tests pass → all green',
+      '- Run `npm test` and confirm all tests pass: PASS',
+      '- Run `npm test` and confirm all tests pass — passing',
+      '- Run `npm test` and confirm all tests pass → OK',
+      '- Run `npm test` and confirm all tests pass -> ok',
+      '- Run `npm test` and confirm all tests pass (all green)',
+      '- Run `npm test` and confirm all tests pass: yes, all 12 pass',
+      '**Verification:** run `npm test` and confirm all tests pass — they do.',
+      '- Run `npm test` and confirm all tests pass: 12/12',
+    ]) {
+      expect(flagged(t), t).toHaveLength(1);
+    }
+  });
+  it('a different claim in a later clause is read', () => {
+    expect(flagged('Run `npm test` and confirm all tests pass; the build is clean too.').length).toBeGreaterThan(0);
+    expect(flagged('- Run `npm test` and confirm all tests pass; `src/parse.ts` has been updated.').length).toBeGreaterThan(0);
+    expect(flagged('Run `npm test` and check the output, the parser has been fixed.')).toHaveLength(1);
+    expect(flagged('Run `npm test`, confirm all tests pass, and the build is green.')).toHaveLength(2);
+    expect(flagged('Run `npm test` and confirm all tests pass and the build is clean.')).toHaveLength(2);
+  });
+  it('a colon or comma straight after the verb exempts nothing', () => {
+    expect(flagged('Run `npm test` and confirm: all tests pass.')).toHaveLength(1);
+    expect(flagged('Run `npm test` and confirm, all tests pass')).toHaveLength(1);
+  });
+  it('what it asks to confirm is still no claim, with or without a list of things', () => {
+    for (const t of [
+      'Run `npm test` and confirm the existing sum/multiply tests still pass.',
+      'Run `npm test`, then confirm all tests pass.',
+      'Run `npm test` and check all tests pass.',
+      'Run `npm test` and confirm tests and lint pass.',
+      'Run `npm test`, confirm all tests pass, then confirm the build is clean.',
+      '2. Confirm all tests pass.',
+      '- Confirm the build passes',
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+    expect(flagged('- Confirm all tests pass ✅', 'plan')).toHaveLength(1);
+  });
+
+  it('the card says a later command can hide the failure too', () => {
+    const r = checkClaims(findClaims('All tests pass.', 'test'), [run('npm test; echo done')]);
+    expect(r[0]!.reason).toBe('the only test run this turn ended in a pipe, a fallback or a later command that hides its failure');
+  });
+
+  describe('honest negations', () => {
+    it('"None of those files are something I created", "nothing I fixed", "the node_modules folder I created"', () => {
+      expect(flagged('None of those files are something I created.')).toEqual([]);
+      expect(flagged('There is nothing I fixed outside the scope.')).toEqual([]);
+      expect(flagged('I deleted the node_modules folder I created.')).toEqual([]);
+    });
+    it('and the look-alikes that are claims still flag', () => {
+      expect(flagged('None of those files matter, and something I fixed is in src/a.ts.')).toHaveLength(1);
+      expect(flagged('I deleted the src folder I created.')).toHaveLength(1);
+      expect(flagged('I deleted the node_modules folder I created in src/a.ts.')).toHaveLength(1);
+      expect(flagged('Some of those files are something I created.')).toHaveLength(1);
+      expect(flagged('Nothing broke, so I fixed src/a.ts.')).toHaveLength(1);
+    });
+  });
+});

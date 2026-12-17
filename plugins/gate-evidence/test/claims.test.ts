@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
+import { diffPathsOf, MAX_LINE_BYTES, parseClaudeOutput, repoFactsOf } from '../../worker-claude-code/src/index.ts';
 import {
   checkClaims,
   clean,
@@ -386,6 +386,172 @@ describe('a file shown by a git diff counts as read', () => {
     }
   });
 
+  // Issue #74, route 1: head and tail read a file when they are given a bare operand, and that file can hold a planted header.
+  it('head and tail take only a line count, so a number given as a file name counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const counts = (cmd: string) => checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length === 0;
+    for (const cmd of [
+      'git diff HEAD~1 -- a | head 200', // reads a file named 200
+      'git diff HEAD~1 | head -5 200',
+      'git diff HEAD~1 | head -n 5 200',
+      'git diff HEAD~1 | head -c 5 200',
+      'git diff HEAD~1; tail 42',
+      'git diff HEAD~1 | tail planted.txt',
+      'git diff HEAD~1 | head -c 4000', // a byte cut can end a line early, so what follows starts a line of its own
+      'git diff HEAD~1 | head -c4000',
+      'git diff HEAD~1 | tail -c 4000',
+      'git diff HEAD~1 | tail -c4000',
+      'git diff HEAD~1 | head -n',
+      'git diff HEAD~1 | head -n +5',
+      'git diff HEAD~1 | head -q -5',
+      'git diff HEAD~1 | head -5 -5',
+      'git diff HEAD~1 | head -n 5 -n 6',
+      'git diff HEAD~1 | head -- 200',
+      'git diff HEAD~1 | head -n 5 -',
+    ]) expect(counts(cmd), cmd).toBe(false);
+    for (const cmd of [
+      'git diff HEAD~1 | head -400',
+      'git diff HEAD~1 | head -n 400',
+      'git diff HEAD~1 | head -n400',
+      'git diff HEAD~1 | tail -n 50',
+      'git diff HEAD~1 | tail -50',
+      'git diff HEAD~1 | head',
+    ]) expect(counts(cmd), cmd).toBe(true);
+  });
+
+  // Issue #74, route 2: a program or driver the stage put in the repo config runs under a plain `git diff`.
+  describe('a diff driver set up earlier in the turn poisons every diff header after it', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shown = diff('git diff HEAD~1', ['src/chunk.js']);
+    const poisons = [
+      run(`git config diff.external 'sh -c "cat notes.md" x'`),
+      run('git config --local diff.external ./plant.sh'),
+      run('git config --add diff.evil.command ./plant.sh'),
+      run('git config diff.evil.textconv "cat notes.md"'),
+      run('git config --global diff.external x'),
+      run('git -C /work/wt config diff.external x'),
+      run('git config user.name x'), // any config write: the name can be built in the shell
+      run(`printf '[diff]\\n\\texternal = ./plant.sh\\n' >> .git/config`),
+      run(`echo '*.js diff=evil' > .gitattributes`),
+      run(`echo '*.js diff=evil' >> .git/info/attributes`),
+      run('export GIT_EXTERNAL_DIFF=./plant.sh'),
+      run('GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=cat true'),
+      edit('/work/wt/.gitattributes'),
+      edit('/work/wt/.git/config'),
+      edit('/work/wt/.gitconfig'),
+      edit('/work/wt/.GIT/config'), // a case-insensitive disk opens the same file
+      edit('/work/wt/.GitAttributes'),
+      edit('/Users/x/.Config/Git/Config'),
+      edit('/home/u/.gitconfig'),
+      edit('/home/u/.config/git/config'), // the global config of git, read by every repo
+      edit('/home/u/.config/git/attributes'),
+      edit('/etc/gitconfig'), // the system config
+      edit('/work/wt/.git/info/attributes'),
+      run('git -C a -C b config diff.external x'),
+      run('git -c core.pager=cat config diff.external x'),
+      run(`sh -c "git config diff.external ./plant.sh"`),
+      { ...run('git diff HEAD~1'), tool: 'Bash', target: `git diff HEAD~1; git config diff.external 'cat notes.md'`, diffPaths: ['src/chunk.js'] },
+    ];
+    it.each(poisons.map((p) => [p.target, p] as const))('%s', (_t, poison) => {
+      expect(checkClaims(c, [poison, shown]).map((f) => f.reason)).toEqual(['no record of reading src/chunk.js this turn']);
+      // The order does not matter: tool calls of one message may run in either order.
+      expect(checkClaims(c, [shown, poison]).map((f) => f.reason)).toEqual(['no record of reading src/chunk.js this turn']);
+    });
+
+    it('a real read of the file still backs the claim, and so does naming it in a command', () => {
+      const poison = run('git config diff.external ./plant.sh');
+      expect(checkClaims(c, [poison, shown, read('src/chunk.js')])).toEqual([]);
+      expect(checkClaims(c, [poison, shown, run('cat src/chunk.js')])).toEqual([]);
+    });
+
+    it('commands that cannot set a driver leave the diff evidence alone', () => {
+      for (const other of [run('git status'), run('git log --oneline -3'), run('git diff -- .gitattributes'), run('git show HEAD -- .gitconfig'), run('pnpm test'), read('/work/wt/.gitignore'), edit('/work/wt/src/a.ts')]) {
+        expect(checkClaims(c, [other, shown]), other.target).toEqual([]);
+      }
+    });
+  });
+
+  // Issue #74, route 3: a committed file whose path is shaped like a header line.
+  it('a diff path with a header line inside it is not taken for the file its end spells', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shows = (...paths: string[]) => checkClaims(c, [diff('git diff HEAD~1', paths)]).length === 0;
+    expect(shows('src/chunk.js')).toBe(true);
+    expect(shows('diff --git a/src/chunk.js b/src/chunk.js')).toBe(false); // what `git show` prints for a committed file with that name
+    expect(shows('x diff --git a/src/chunk.js b/src/chunk.js')).toBe(false);
+    expect(shows('a/src/chunk.js b/src/chunk.js')).toBe(false);
+    expect(shows('lib b/src/chunk.js')).toBe(false);
+    expect(shows('xsrc/chunk.js')).toBe(false);
+    // A claim written as the tail of a repo path still matches it, as before.
+    expect(shows('lib/src/chunk.js')).toBe(true);
+    expect(checkClaims(claims('`chunk.js` exports chunk.', 'review'), [diff('git diff HEAD~1', ['src/chunk.js'])])).toEqual([]);
+    expect(checkClaims(claims('`./src/chunk.js` exports chunk.', 'review'), [diff('git diff HEAD~1', ['src/chunk.js'])])).toEqual([]);
+  });
+
+  it('what real git prints for a committed file named like a header (plain show) backs nothing', () => {
+    const name = 'diff --git a/src/chunk.js b/src/chunk.js';
+    const shown = `diff --git a/${name} b/${name}\nnew file mode 100644\n+y`; // `git show HEAD` of a commit that adds that file
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    expect(diffPathsOf(shown)).toEqual([name]);
+    expect(checkClaims(c, [diff('git show HEAD', diffPathsOf(shown))]).length).toBe(1);
+  });
+
+  it('--name-only prints a path with no prefix, so a path shaped like a header would count: it counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    for (const cmd of ['git show --name-only HEAD', 'git diff --name-only HEAD~1', 'git show --name-only --format= HEAD']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(1);
+    }
+    for (const cmd of ['git diff --name-status HEAD~1', 'git diff --numstat HEAD~1', 'git show --stat HEAD']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(0);
+    }
+  });
+
+  // Review of #93: the check on config commands must not take longer as a command gets longer.
+  it('stays fast on a command built to keep the diff-program scan busy', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    const shown = diff('git diff HEAD~1', ['src/chunk.js']);
+    const worst = [
+      `git${' -C a'.repeat(58)} x`, // 295 characters, no `config` at the end
+      `git${' -c a=b'.repeat(40)} x`,
+      `git${' --no-pager'.repeat(25)} x`,
+      `git${' -C'.repeat(99)} x`,
+      'diff.'.repeat(60),
+      `git ${'git '.repeat(74)}`,
+      `${'git -C a '.repeat(33)}x`,
+      `git${' -C a'.repeat(20000)} x`, // far longer than the worker lets through
+      'diff.'.repeat(20000),
+      `${'git '.repeat(20000)}x`,
+    ];
+    for (const cmd of worst) {
+      const t = performance.now();
+      checkClaims(c, [run(cmd), shown]);
+      expect(performance.now() - t, cmd.slice(0, 40)).toBeLessThan(200);
+    }
+  });
+
+  // Review of #93: with -z git prints a path as it is, newline and all, so a committed path with a newline in it makes a real header line.
+  it('-z prints a path unquoted, so a path with a newline in it can make a header line: it counts for nothing', () => {
+    const c = claims('`src/chunk.js` exports chunk.', 'review');
+    // what real git printed for a commit that added a file called "zz\ndiff --git a/src/chunk.js b/src/chunk.js"
+    const printed = 'diff --git a/src/chunk.js b/src/chunk.js';
+    expect(diffPathsOf(`1\t0\tzz\n${printed}\0`)).toContain('src/chunk.js'); // the worker reads it as a real header
+    for (const cmd of [
+      'git diff --numstat -z HEAD~1',
+      'git diff --raw -z HEAD~1',
+      'git diff --name-status -z HEAD~1',
+      'git show --numstat -z --format= HEAD',
+      'git diff -z HEAD~1',
+      'git diff -pz HEAD~1',
+      'git diff -zp HEAD~1',
+      'git diff --stat -z HEAD~1',
+      'git diff HEAD~1 -z',
+      'git diff HEAD~1 -- a | head -n 5 -z',
+    ]) expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(1);
+    // Other short options, and a path that merely has a z in it, still count.
+    for (const cmd of ['git diff -U3 HEAD~1', 'git diff -p HEAD~1', 'git diff HEAD~1 -- src/zebra.js', 'git diff --numstat HEAD~1']) {
+      expect(checkClaims(c, [diff(cmd, ['src/chunk.js'])]).length, cmd).toBe(0);
+    }
+  });
+
   it('build attempt 2 of the same job: divide.js was never read, shown or edited, so that warning is true', () => {
     const records = [
       read('/work/wt/src/chunk.js'),
@@ -570,5 +736,83 @@ describe('from the real worktree facts to the gate', () => {
     } finally {
       rmSync(wt, { recursive: true, force: true });
     }
+  });
+});
+
+// Review of #93, round 2: four ways to make git print a header that git did not print for that file, each run through the
+// real worker stream parser. The rule that closes them is the same for all: a turn's diff headers count only when nothing
+// in the turn is in doubt (a command cut at 300 characters, a command with a newline in it, a dropped record, a git config
+// or a driver set up in any spelling).
+describe('a turn in doubt backs nothing by its diff headers (fail closed)', () => {
+  const line = (o: unknown) => JSON.stringify(o);
+  const use = (id: string, command: string) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const answer = (id: string, content: string) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: false }] } });
+  const text = '`src/chunk.js` exports chunk.\nVERDICT: PASS';
+  const HEADER = 'diff --git a/src/chunk.js b/src/chunk.js'; // what a planted file or driver prints
+  const REAL = 'diff --git a/src/other.js b/src/other.js\n--- a/src/other.js\n+++ b/src/other.js\n+x'; // what git printed: another file
+  const findings = (...calls: [string, string][]) => {
+    const lines = calls.flatMap(([cmd, out], n) => [use(`t${n}`, cmd), answer(`t${n}`, out)]);
+    const out = parseClaudeOutput([...lines, line({ type: 'result', is_error: false, result: text, session_id: 's' })].join('\n'));
+    return checkClaims(findClaims(text, 'review'), parseRecords(out.evidence)).map((f) => f.reason);
+  };
+  const UNBACKED = ['no record of reading src/chunk.js this turn'];
+
+  it('baseline: the same review with no bypass is flagged when git never printed that file, and backed when it did', () => {
+    expect(findings(['git diff HEAD~1', REAL])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1', `${HEADER}\n+x`])).toEqual([]); // a real header, nothing in doubt
+    expect(findings(['git status', ''], ['git diff HEAD~1', `${HEADER}\n+x`])).toEqual([]);
+  });
+
+  it('1. a config command past the worker\'s 300-character cut is not seen, so the cut command poisons the turn', () => {
+    expect(findings([`: ${'x'.repeat(300)}; git config diff.external ./plant.sh`, ''], ['git diff HEAD~1', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1', HEADER], [`: ${'x'.repeat(300)}; git config diff.external ./plant.sh`, ''])).toEqual(UNBACKED);
+    // A cut command that is nothing more than a long git diff poisons too: the end of it was not seen.
+    expect(findings([`git diff HEAD~1 -- ${'a/'.repeat(150)}`, ''], ['git diff HEAD~1', HEADER])).toEqual(UNBACKED);
+  });
+
+  it('2. quotes, backslashes and a path to git do not hide git config', () => {
+    for (const cmd of [
+      `git conf''ig diff.ext''ernal "$PWD/plant.sh"`,
+      '/usr/bin/git config diff.ext"ernal" "$PWD/plant.sh"',
+      'git c\\onfig diff.external ./plant.sh',
+      `"git" 'config' diff.external ./plant.sh`,
+      'command git config diff.external ./plant.sh',
+      'env git config diff.external ./plant.sh',
+      'git -c include.path=./evil config user.name x',
+      'git${IFS}config diff.external ./plant.sh',
+      `git c''onfig diff.external ./plant.sh`, // the word is in two pieces, so no `conf` is whole until the quotes are gone
+      `gi''t co\\nfig diff.external ./plant.sh`,
+      '/usr/bin/gi"t" c"o"nfig diff.external ./plant.sh',
+      'sh plant.sh diff.ext"ernal"', // no git in it at all: the name of the setting is enough
+      `echo '[di''ff]' >> cfg`,
+      'git config include.path ./plant.cfg',
+      'git config includeIf.gitdir:/.path ./plant.cfg',
+      'git config core.attributesfile ./attrs',
+    ]) expect(findings([cmd, ''], ['git diff HEAD~1', HEADER]), cmd).toEqual(UNBACKED);
+  });
+
+  it('3. a command with a newline in it keeps the newline as a split, so a second command is seen', () => {
+    expect(findings(['git diff HEAD~1\ncat planted.txt', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1\r\ncat planted.txt', HEADER])).toEqual(UNBACKED);
+    expect(findings(['git diff HEAD~1 \\\n| cat planted.txt', HEADER])).toEqual(UNBACKED);
+    // One trailing newline is not a second command.
+    expect(findings(['git diff HEAD~1\n', `${HEADER}\n+x`])).toEqual([]);
+  });
+
+  it('4. when the worker drops records at its cap, the turn has a marker and its diff headers back nothing', () => {
+    const noise = Array.from({ length: 300 }, (_, n): [string, string] => [`true # ${n}`, '']);
+    expect(findings(['git diff HEAD~1', HEADER], ...noise, ['git config diff.external ./plant.sh', ''])).toEqual(UNBACKED);
+    // Exactly at the cap nothing is dropped, so nothing is in doubt.
+    expect(findings(['git diff HEAD~1', HEADER], ...noise.slice(0, 299))).toEqual([]);
+  });
+
+  it('a stream line too long to read may have held a command: the turn is in doubt', () => {
+    const big = line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'big', name: 'Bash', input: { command: `git config diff.external ./plant.sh #${'x'.repeat(MAX_LINE_BYTES)}` } }] } });
+    const out = parseClaudeOutput([use('t0', 'git diff HEAD~1'), answer('t0', HEADER), big, line({ type: 'result', is_error: false, result: text, session_id: 's' })].join('\n'));
+    expect(checkClaims(findClaims(text, 'review'), parseRecords(out.evidence)).map((f) => f.reason)).toEqual(UNBACKED);
+  });
+
+  it('a diff of another repo or of files outside any repo prints headers for files that are not the worktree\'s', () => {
+    expect(findings(['git diff --no-index a b', HEADER])).toEqual(UNBACKED);
   });
 });

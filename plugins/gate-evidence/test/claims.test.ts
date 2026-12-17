@@ -197,7 +197,9 @@ describe('findClaims', () => {
     ]) {
       const t0 = performance.now();
       findClaims(unit.repeat(Math.ceil(MB / unit.length)), 'test');
-      expect(performance.now() - t0, unit).toBeLessThan(3000);
+      // A wide budget, like the specifier scan's below: each 1 MB scan takes 17-61 ms (measured 18 Dec 2026), and a scan that goes
+      // quadratic would take minutes. 3000 ms could fail on a loaded machine without saying anything about the code.
+      expect(performance.now() - t0, unit).toBeLessThan(20_000);
     }
   });
 

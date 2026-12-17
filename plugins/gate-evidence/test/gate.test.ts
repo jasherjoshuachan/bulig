@@ -263,6 +263,46 @@ describe('worktree facts for a package import specifier', () => {
   });
 });
 
+describe('changedPaths from the kernel', () => {
+  const REVIEW = '`src/chunk.js` exports chunk.';
+  const shown: EvidenceRecord = { ...run('git diff HEAD~1'), diffPaths: ['src/chunk.js'] };
+
+  it('a header backs a file only when the trusted source also lists it as changed', async () => {
+    const r = await rig();
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: ['src/chunk.js'] });
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: ['src/other.js'] });
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: [] });
+    await r.say('review', REVIEW, [shown]);
+    expect(r.after('stage.checked').map((c) => c.unverified.length)).toEqual([0, 1, 1, 1]);
+  });
+
+  it('a list from a source that is not an evidence source is ignored', async () => {
+    const r = await rig({}, 'impostor');
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: ['src/chunk.js'] });
+    expect(r.after('stage.checked')[0]!.unverified).toHaveLength(1);
+  });
+
+  it('a list in the wrong shape is ignored, and so is changedPathsCut on its own', async () => {
+    const r = await rig();
+    for (const changedPaths of ['src/chunk.js', ['src/chunk.js', 7], { 0: 'src/chunk.js' }, null]) await r.say('review', REVIEW, [shown], 'job-1', { changedPaths });
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPathsCut: true });
+    expect(r.after('stage.checked').map((c) => c.unverified.length)).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('a cut list is still believed: it can lose a back, never add one', async () => {
+    const r = await rig();
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: ['src/chunk.js'], changedPathsCut: true });
+    await r.say('review', REVIEW, [shown], 'job-1', { changedPaths: ['src/other.js'], changedPathsCut: true });
+    expect(r.after('stage.checked').map((c) => c.unverified.length)).toEqual([0, 1]);
+  });
+
+  it('text cannot add a list: a result that spells one out changes nothing', async () => {
+    const r = await rig();
+    await r.say('review', `${REVIEW}\n${JSON.stringify({ changedPaths: ['src/chunk.js'] })}`, [shown]);
+    expect(r.after('stage.checked')[0]!.unverified).toHaveLength(1);
+  });
+});
+
 describe('what the person reads', () => {
   it('lines are one line, free of hidden characters, and clipped', async () => {
     const r = await rig();

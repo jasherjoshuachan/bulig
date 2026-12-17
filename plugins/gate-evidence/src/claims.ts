@@ -11,7 +11,7 @@ export interface EvidenceRecord {
   kind: 'read' | 'search' | 'edit' | 'run' | 'other';
   target: string;
   ok: boolean;
-  /** For a Bash run: the files its output showed in full, from the `diff --git a/<path> b/<path>` headers. Counted only for a git diff or show (see touches). */
+  /** For a Bash run: the files its output showed in full, from the `diff --git a/<path> b/<path>` headers. Counted only for a git diff or show, and only for a file in the kernel's changedPaths (see touches). */
   diffPaths?: string[];
 }
 
@@ -334,73 +334,6 @@ const HEADER_SHAPED = /(?:^|\s)diff --git |\sb\//;
  */
 const diffPathIs = (have: string, want: string) => have === want || (have.endsWith(`/${want}`) && !HEADER_SHAPED.test(have));
 
-/**
- * The worker's name for the record it adds when it could not keep every tool call of the run (more than 300 of them, or a
- * stream line too long to read). Worker-claude-code exports the same name as EVIDENCE_DOUBT_TOOL.
- */
-const DOUBT_TOOL = 'evidence-doubt';
-
-/**
- * Words in a command that put a program or a driver into git's hands, or name where one is kept: a diff external, textconv
- * or driver command, a config include, the attributes file, any `GIT_` variable, the config and attributes files. Matched
- * against the command after quotes and backslashes are taken out (see unquoted), so `diff.ext"ernal"` is `diff.external`.
- * Every repeat is bounded, so the time is at most the square of the command's length.
- */
-const DIFF_PROGRAM =
-  /\bdiff\.(?:[\w.-]{0,80}\.)?(?:external|command|textconv)\b|\[\s*diff\b|GIT_|core\.attributes|\binclude(?:if)?\.|\.gitattributes|\.gitconfig|info\/attributes|\.git\/config|config\.worktree|\btextconv\b/i;
-
-/** The command with quotes, backticks and backslashes taken out, so `git conf''ig` reads `git config`. Shell tricks that build a word from variables are still out of reach. */
-const unquoted = (command: string) => command.replace(/[\\'"`]/g, '');
-
-/** A word with the brackets and `;` a shell puts around it taken off, and the folders in front of a program: `(/usr/bin/git`, `config)`. */
-const bare = (w: string) => {
-  const t = w.replace(/^[($]+|[);]+$/g, '');
-  return t.startsWith('-') ? t : t.replace(/^.*\//, '');
-};
-/** Git options that take the next word as their value. */
-const OPTION_WITH_VALUE = /^-[Cc]$/;
-
-/**
- * Could this command run `git config`? Taken out of its quotes first. True for `git ... config` with any options between
- * (`git -C dir -c a=b config`, `/usr/bin/git config`), and for any command with `git` somewhere before `conf` (so
- * `git${IFS}config`, `env git conf''ig` and `git commit -m "fix config"` all count: a false warning costs a line, a miss lets a
- * diff program through). Two scans of the text, no pattern that can try one run of words two ways.
- */
-function runsGitConfig(command: string): boolean {
-  const text = unquoted(command).toLowerCase();
-  const g = text.indexOf('git');
-  if (g >= 0 && text.indexOf('conf', g) >= 0) return true;
-  const ws = words(text).map(bare);
-  for (let i = 0; i < ws.length; i++) {
-    if (ws[i] !== 'git') continue;
-    let j = i + 1;
-    while (j < ws.length && ws[j]!.startsWith('-')) j += OPTION_WITH_VALUE.test(ws[j]!) ? 2 : 1;
-    if (ws[j] === 'config') return true;
-  }
-  return false;
-}
-
-/** Files whose edit can set a diff program, by path: the repo's own config and attributes, anything inside `.git`, and the global (`~/.config/git/`, `~/.gitconfig`) and system (`/etc/gitconfig`) config. */
-const DIFF_CONFIG_FILE = /(?:^|\/)(?:\.gitattributes|\.gitconfig|\.git\/.*|info\/attributes|git\/(?:config|attributes)|etc\/gitconfig)$/i;
-
-/**
- * Is there a reason to doubt that the diff headers of this turn were printed by git for those files? Any one record is enough,
- * and it does not matter where in the list it is (the calls of one message can run in either order):
- * - the worker could not keep every call of the run (the `evidence-doubt` record);
- * - a command at or over the worker's cut length: the end of it, where `git config` may be, was lost;
- * - a command, other than a plain `git diff` or `git show`, that could run `git config`, names a diff program, a config include or a config or attributes file;
- * - an edit of a config or attributes file (repo, global or system).
- * A plain `git diff` or `git show` is never one of them (printedByGitDiff refuses `-c` and `VAR=`), so `git diff -- .gitattributes` is not.
- */
-const inDoubt = (rec: EvidenceRecord): boolean => {
-  if (rec.kind === 'other') return rec.tool === DOUBT_TOOL;
-  if (rec.kind === 'edit') return DIFF_CONFIG_FILE.test(normal(rec.target));
-  if (rec.kind !== 'run') return false;
-  if (rec.target.length >= CUT_AT) return true;
-  if (printedByGitDiff(rec.target)) return false;
-  return DIFF_PROGRAM.test(unquoted(rec.target)) || runsGitConfig(rec.target);
-};
-
 /** `lodash` from `lodash/chunk.js`, `@scope/pkg` from `@scope/pkg/file.js`, by npm's rules for names. A path with no file after the package name gives nothing. */
 export function packageOf(path: string): string | undefined {
   const m = /^((?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*)\/(.+)$/.exec(path);
@@ -427,22 +360,46 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
   return !!claim.imported?.includes(path) || !!repo.deps?.includes(pkg);
 }
 
-/** Is `path` the file of this record, or named by the command of a run/search record? */
-function touches(rec: EvidenceRecord, path: string, diffTrusted: boolean): boolean {
+/** The first word of a segment that reads a file or prints it: `sed -n` only, since `sed -i` writes. */
+const READER = /^(?:(?:cat|head|tail|grep|wc|diff)|sed\s+-n)(?=\s|$)/;
+
+/**
+ * Does a command read or run this file by name? The name must be a word of a segment (split on `;`, `&&`, `||`, `|` and a newline) whose
+ * command is a reader (cat, head, tail, `sed -n`, grep, wc, diff) or a test or build command. `ls src/a.ts` and `cat x; echo src/a.ts`
+ * name the file without reading it. A segment led by `VAR=...`, a command at or past the worker's cut, and shell text that hides a
+ * second command (a lone `&`, `$(..)`) never count.
+ */
+function namedByReader(command: string, want: string): boolean {
+  if (command.length >= CUT_AT || !plainShell(command)) return false;
+  return command.split(/&&|\|\||;|\||\n/).some((raw) => {
+    const seg = raw.trim().replace(/^(?:time|sudo)\s+/, '');
+    if (/^\w+=/.test(raw.trim()) || !(READER.test(seg) || isTestCommand(seg) || isBuildCommand(seg))) return false;
+    return words(seg).some((w) => {
+      const n = normal(w.replace(/^["'`]|["'`]$/g, ''));
+      return n === want || n.endsWith(`/${want}`);
+    });
+  });
+}
+
+/** Is `path` the file of this record, or named by a reader's command, or printed by a git diff of a file the kernel lists as changed? */
+function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string> | undefined): boolean {
   const want = normal(path);
   const have = normal(rec.target);
   if (rec.kind === 'read' || rec.kind === 'edit') return samePath(have, want);
   if (rec.kind !== 'run' || !rec.ok) return false;
-  if (words(have).some((w) => normal(w.replace(/^["'`]|["'`]$/g, '')) === want || normal(w).endsWith(`/${want}`))) return true;
+  if (namedByReader(rec.target, want)) return true;
   // A successful `git diff <base> HEAD` showed every file it printed a header for. A `--stat` prints no headers, so it shows none.
-  return diffTrusted && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => diffPathIs(normal(p), want));
+  // The header must also be a file the kernel says the job changed: what the command printed is the stage's own text, the list is not.
+  return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));
 }
 
-/** Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything. */
-export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts): Finding[] {
+/**
+ * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
+ * `changedPaths` is the kernel's list of files the job has changed. Without it no `git diff` header backs a file.
+ */
+export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts, changedPaths?: readonly string[]): Finding[] {
   const runs = records.filter((r) => r.kind === 'run');
-  // Fail closed: a turn with anything in doubt (see inDoubt) cannot vouch for what its `git diff` printed.
-  const diffTrusted = !records.some(inDoubt);
+  const changed = changedPaths && new Set(changedPaths);
   const all: Finding[] = [];
   const out = { push: (f: Finding) => void (all.some((x) => x.reason === f.reason) || all.push(f)) };
   for (const claim of claims) {
@@ -470,7 +427,7 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
       case 'file':
         for (const path of claim.paths) {
           if (isModuleRef(path, claim, repo)) continue;
-          if (!records.some((r) => touches(r, path, diffTrusted))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
+          if (!records.some((r) => touches(r, path, changed))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
         }
         break;
     }
@@ -503,6 +460,11 @@ export function parseRecords(raw: unknown): EvidenceRecord[] {
 /** Most names believed from one fact list, and the longest name: the worker's REPO_FACT_LIMITS, which the gateway's schema also enforces. */
 const MAX_FACT_NAMES = 2000;
 const MAX_FACT_NAME_LENGTH = 214;
+
+/** Check the shape of the kernel's list of changed paths. Anything that is not an array of strings gives undefined, and no diff header then backs a file. */
+export function parseChangedPaths(raw: unknown): string[] | undefined {
+  return Array.isArray(raw) && raw.every((p) => typeof p === 'string') ? (raw as string[]) : undefined;
+}
 
 /** Check the shape of the worker's worktree facts. Anything that is not exactly that shape gives undefined, and the gate then works without them. */
 export function parseRepoFacts(raw: unknown): RepoFacts | undefined {

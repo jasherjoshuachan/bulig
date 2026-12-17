@@ -8,7 +8,7 @@ Details:
 The plan:
 {{plan}}
 
-Read the code the plan touches. Then answer:
+Read the code the plan touches. Open files with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used, and a file printed by a shell command counts as not read. Then answer:
 
 1. Does the plan do what the task asks, no more and no less?
 2. What is missing, wrong or risky? Name the file or line when you can.

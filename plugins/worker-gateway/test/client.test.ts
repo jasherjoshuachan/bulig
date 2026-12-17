@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,57 @@ describe('the worker, against a kernel that is just a script', () => {
     } finally {
       await worker.stop();
     }
+  });
+
+  describe('packages are installed before the stage (ADR 0013)', () => {
+    /** A repo that has a package.json, a lockfile and an ignored node_modules, and a PATH whose `npm` only writes a marker and makes node_modules. */
+    function installWorld(npmBody: string) {
+      const w = makeWorld();
+      writeFileSync(join(w.clone, 'package.json'), JSON.stringify({ name: 'x', dependencies: { a: '1.0.0' } }));
+      writeFileSync(join(w.clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x' }, 'node_modules/a': { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: `sha512-${'A'.repeat(86)}==` } } }));
+      writeFileSync(join(w.clone, '.gitignore'), 'node_modules/\n');
+      gitSync(w.clone, 'config', 'user.email', 't@example.com');
+      gitSync(w.clone, 'config', 'user.name', 'T');
+      gitSync(w.clone, 'add', '-A');
+      gitSync(w.clone, 'commit', '-m', 'add package files');
+      const bin = join(w.root, 'bin');
+      mkdirSync(bin);
+      const marker = join(w.root, 'npm-marker');
+      writeFileSync(join(bin, 'npm'), `#!/bin/sh\n${npmBody.replaceAll('MARKER', marker)}\n`);
+      chmodSync(join(bin, 'npm'), 0o755);
+      return { w, marker, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME } as NodeJS.ProcessEnv };
+    }
+    const run = async (w: ReturnType<typeof makeWorld>, env: NodeJS.ProcessEnv, extra: Record<string, unknown> = {}) => {
+      const k = fakeKernel(assignment(w));
+      const worker = startRemoteWorker({ kernelUrl: 'http://127.0.0.1:1', workerId: 'mac', token: 'mac-token-0123456789abcdef', slots: 1, repos: { [w.repo]: w.clone }, workdir: w.workdir, claudeBin: FAKE, retryMs: 50, fetch: k.fetchImpl, env, ...extra });
+      try {
+        await waitFor(() => k.results.length === 1, 30_000, 'the result');
+        return k.results[0]!;
+      } finally {
+        await worker.stop();
+      }
+    };
+
+    it('runs npm ci in the stage folder before Claude starts, and the stage still completes', async () => {
+      const { w, marker, env } = installWorld('echo "$@ $PWD" > MARKER; mkdir node_modules');
+      const result = await run(w, env);
+      expect(result).toMatchObject({ outcome: 'completed' });
+      const line = readFileSync(marker, 'utf8').trim();
+      expect(line).toContain('ci --ignore-scripts --no-audit --no-fund');
+      expect(line.endsWith(join('work', 'stage-1'))).toBe(false); // npm runs in its own folder with a copy of the two files, not in the job folder
+      expect(existsSync(join(w.workdir, 'stage-1'))).toBe(false); // the stage folder is removed afterwards, node_modules with it
+    });
+
+    it('a failed install is only logged: the stage runs anyway', async () => {
+      const { w, env } = installWorld('echo "npm ERR! offline" >&2; exit 1');
+      expect(await run(w, env)).toMatchObject({ outcome: 'completed' });
+    });
+
+    it('installPackages: false runs no npm', async () => {
+      const { w, marker, env } = installWorld('echo ran > MARKER');
+      expect(await run(w, env, { installPackages: false })).toMatchObject({ outcome: 'completed' });
+      expect(existsSync(marker)).toBe(false);
+    });
   });
 
   describe('worktree facts', () => {

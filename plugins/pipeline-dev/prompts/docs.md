@@ -8,7 +8,9 @@ The plan that was built:
 The approved scope. These are the only files that may be changed:
 {{scope}}
 
-If the change alters how someone uses this project, update the README or the docs that describe it, in the style already used there. If nothing a reader sees has changed, change nothing and say so.
+If the change alters how someone uses this project, update the README or the docs that describe it, in the style already used there, but only files the scope lists. If a file that should change is not in the scope, do not edit it: say which file and what should change. If nothing a reader sees has changed, change nothing and say so.
+
+Open files with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used, and a file printed by a shell command counts as not read.
 
 Rules:
 

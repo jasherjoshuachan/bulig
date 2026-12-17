@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildArgs, buildClaudeEnv, DEFAULT_TIMEOUT_MS, repoFactsOf, run, terminate, type StageRequest } from '@bulig/worker-claude-code';
+import { buildArgs, buildClaudeEnv, DEFAULT_TIMEOUT_MS, installPackages, repoFactsOf, run, terminate, withInstallNote, type StageRequest } from '@bulig/worker-claude-code';
 import { isLoopbackOrTailnet } from './address.ts';
 import { CLIENT_CLAIM_TIMEOUT_MS } from './config.ts';
 import { CLAIM_PATH, HEARTBEAT_PATH, RESULT_PATH, type Assignment, type ClaimRequest, type HeartbeatRequest, type ResultRequest } from './protocol.ts';
@@ -26,6 +26,10 @@ export interface RemoteWorkerOptions {
   extraArgs?: string[] | undefined;
   passEnv?: string[] | undefined;
   allowDomains?: string[] | undefined;
+  /** Install the repo's packages before each stage (ADR 0013), as the in-process worker does. Default true. */
+  installPackages?: boolean | undefined;
+  /** How long that install may take, in ms. Default 300000. */
+  installTimeoutMs?: number | undefined;
   /**
    * Claude's login token, when it comes from a file and not from the environment. It is put in Claude's environment as
    * CLAUDE_CODE_OAUTH_TOKEN, after the allowlist, and nowhere else.
@@ -194,9 +198,27 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       }
       if (aborted) return;
       const req: StageRequest = { ...a.request, cwd: dir };
+      // Packages go in before Claude starts (ADR 0013). A failed install is only logged, and the stage runs anyway. Its process is `current`
+      // while it runs, so an abort stops it like it stops Claude. The stage is told what happened, also when nothing was installed.
+      const installed = await installPackages(dir, {
+        enabled: opts.installPackages,
+        timeoutMs: opts.installTimeoutMs,
+        allowDomains: opts.allowDomains,
+        env: opts.env,
+        log: { info: log, warn: log },
+        onSpawn: (child) => {
+          current = child;
+          if (aborted) terminate(child, 3000);
+          return () => {
+            if (current === child) current = undefined;
+          };
+        },
+      });
+      if (aborted) return;
+      const stageReq: StageRequest = { ...req, prompt: withInstallNote(req.prompt, installed) };
       const out = await run(
         opts.claudeBin ?? 'claude',
-        buildArgs(req, opts.extraArgs, opts.allowDomains),
+        buildArgs(stageReq, opts.extraArgs, opts.allowDomains),
         dir,
         opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         claudeEnv(),

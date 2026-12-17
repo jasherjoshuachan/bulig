@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { constants as fsConstants, mkdtempSync, realpathSync } from 'node:fs';
+import { constants as fsConstants, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
 import { readCredential } from '@bulig/credentials';
-import { changedPathsSince, NoOriginError, resolveBaseCommit } from '@bulig/git';
+import { changedPathsSince, git, NoOriginError, resolveBaseCommit } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
 
@@ -48,6 +48,14 @@ export interface WorkerConfig {
   via?: 'direct' | 'gateway';
   /** The base branch the job's changed files are listed against (ADR 0012). Same meaning as the github plugin's baseBranch. Default: origin's own. */
   baseBranch?: string;
+  /**
+   * Install the repo's packages before each stage (ADR 0013). Default true. When a stage's folder has a package.json and a
+   * package-lock.json and no up to date node_modules, the worker runs `npm ci --ignore-scripts` there once, before Claude starts.
+   * Set false to leave installing to the stage.
+   */
+  installPackages?: boolean;
+  /** How long that install may take, in ms. Past it the install is stopped, a warning is logged, and the stage runs anyway. Default 300000 (5 minutes). */
+  installTimeoutMs?: number;
 }
 
 export const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
@@ -178,6 +186,9 @@ export const BASE_ALLOWED_DOMAINS = ['api.anthropic.com', 'registry.npmjs.org'];
 /** Credential files a sandboxed command may not even read. */
 export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
 
+/** The hosts a stage may reach: the base list plus the config's extras, with every GitHub host left out. */
+export const allowedDomains = (extraDomains: readonly string[] = []): string[] => [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d))])];
+
 const isGithubHost = (d: string) => /(^|\.)(github\.com|githubusercontent\.com)$/i.test(d.replace(/^\*\./, ''));
 
 /**
@@ -191,7 +202,7 @@ const isGithubHost = (d: string) => /(^|\.)(github\.com|githubusercontent\.com)$
  *  - autoAllowBashIfSandboxed false: the allowed-tools list still decides which commands run at all.
  */
 export function sandboxSettings(extraDomains: readonly string[] = []): Record<string, unknown> {
-  const allowed = [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d))])];
+  const allowed = allowedDomains(extraDomains);
   return {
     // Hooks from user or project settings run outside the sandbox, so none may run in a stage.
     disableAllHooks: true,
@@ -943,6 +954,204 @@ export function run(
   });
 }
 
+// ----- packages, installed before a stage (ADR 0013) -----
+
+export const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
+/** The largest package-lock.json the worker will read to check where its packages come from. */
+const MAX_LOCKFILE_BYTES = 32 * 1024 * 1024;
+/** Never runs a lifecycle script: the repository is not trusted, and `npm ci` would run its install and prepare scripts as this user. */
+export const NPM_CI_ARGS = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
+
+export interface InstallCommand {
+  bin: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+}
+export type InstallResult = { ok: true } | { ok: false; error: string };
+/** Runs the install command. Injected in tests, so no test reaches the network. `onSpawn` hands the child to the caller, which gives back what to call when it is gone. */
+export type InstallRunner = (cmd: InstallCommand, onSpawn?: (child: ChildProcess) => () => void) => Promise<InstallResult>;
+
+export interface InstallOptions {
+  /** False leaves installing to the stage. Default true. */
+  enabled?: boolean | undefined;
+  timeoutMs?: number | undefined;
+  /** The config's allowDomains: hosts the lockfile may name besides the npm registry. */
+  allowDomains?: readonly string[] | undefined;
+  /** The environment the install's own is built from. Default process.env. Only the basics (PATH, HOME, ...) pass; no login of Claude's, no token. */
+  env?: NodeJS.ProcessEnv | undefined;
+  runner?: InstallRunner | undefined;
+  onSpawn?: ((child: ChildProcess) => () => void) | undefined;
+  log?: { info(line: string): void; warn(line: string): void } | undefined;
+}
+export type InstallOutcome = { status: 'installed' } | { status: 'skipped'; why: string } | { status: 'failed'; error: string };
+
+/** True when `host` is one of `allowed`: the same name, or under a `*.` entry. */
+function hostAllowed(host: string, allowed: readonly string[]): boolean {
+  const h = host.toLowerCase();
+  return allowed.some((a) => {
+    const d = a.toLowerCase();
+    return d.startsWith('*.') ? h.endsWith(d.slice(1)) : h === d;
+  });
+}
+
+/**
+ * The hosts a package-lock.json takes its packages from, read from every `resolved` value (any version of the file). A value that
+ * is a path (`file:`, `link:` or no scheme at all) names no host. One that names a host in a way that cannot be read (git's
+ * `user@host:path` form) is returned as `?`, which no list allows. Undefined when the text is not JSON.
+ */
+export function lockfileHosts(text: string): string[] | undefined {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const hosts = new Set<string>();
+  const stack: unknown[] = [doc];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (typeof node !== 'object' || node === null) continue;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'resolved' && typeof value === 'string') {
+        if (/^(file|link):/i.test(value) || !value.includes(':')) continue;
+        try {
+          hosts.add(new URL(value).hostname.toLowerCase() || '?');
+        } catch {
+          hosts.add('?');
+        }
+      } else if (typeof value === 'object') stack.push(value);
+    }
+  }
+  return [...hosts].sort();
+}
+
+/**
+ * The environment `npm ci` gets: the basics only (never Claude's login, a token, or anything the config let through for Claude), git and
+ * gh made inert (hardenEnv), and npm kept to what was checked. The cache is the run's own, never shared between jobs. No user or global
+ * npmrc is read (a token in ~/.npmrc must not travel to a host the repo names), and the registry is the public one whatever the repo's
+ * .npmrc says: the environment beats a project .npmrc. `replace-registry-host=never` makes npm fetch exactly the URLs that were checked.
+ */
+export function installEnv(source: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
+  const basics: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && (ENV_ALLOW.has(name) || ENV_ALLOW_PREFIXES.some((p) => name.startsWith(p)))) basics[name] = value;
+  }
+  return {
+    ...hardenEnv(basics, join(dir, 'gh')),
+    npm_config_cache: join(dir, 'cache'),
+    npm_config_userconfig: join(dir, 'npmrc'),
+    npm_config_globalconfig: join(dir, 'npmrc'),
+    npm_config_registry: 'https://registry.npmjs.org/',
+    npm_config_replace_registry_host: 'never',
+    npm_config_ignore_scripts: 'true',
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+    npm_config_update_notifier: 'false',
+  };
+}
+
+/** The default runner: npm in its own process group, stopped (SIGTERM, then SIGKILL) at the timeout, and swept once it is done. */
+export const spawnInstall: InstallRunner = (cmd, onSpawn) =>
+  new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd.bin, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    } catch (err) {
+      resolve({ ok: false, error: `could not start ${cmd.bin}: ${(err as Error).message}` });
+      return;
+    }
+    const untrack = onSpawn?.(child) ?? (() => {});
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const finish = (r: InstallResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void (async () => {
+        try {
+          // Whatever npm started must be gone before its cache is removed, as for a Claude run (#75).
+          signalGroup(child, 'SIGKILL');
+          await groupGone(child, GROUP_GONE_MS);
+        } finally {
+          untrack();
+          resolve(r);
+        }
+      })();
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup(child, 'SIGTERM');
+      setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_GRACE_MS).unref();
+    }, cmd.timeoutMs);
+    child.stderr!.on('data', (d: Buffer) => {
+      if (stderr.length < STDERR_KEEP) stderr += d.toString('utf8');
+    });
+    child.on('error', (err) => finish({ ok: false, error: `could not start ${cmd.bin}: ${err.message}` }));
+    child.on('close', (code, signal) => {
+      if (timedOut) return finish({ ok: false, error: `timed out after ${Math.round(cmd.timeoutMs / 1000)}s` });
+      if (code === 0) return finish({ ok: true });
+      finish({ ok: false, error: `${cmd.bin} ${code === null ? `was stopped by ${signal}` : `exited with code ${code}`}: ${clipText(stderr.trim(), 300) || 'no output'}` });
+    });
+  });
+
+/**
+ * Install the packages a stage will need, before Claude starts, so the stage does not spend its commands and its sandbox on it (ADR 0013).
+ * It runs `npm ci --ignore-scripts` in `cwd` when ALL of these hold: installing is on; `cwd` has a package.json and a package-lock.json
+ * (no lockfile means no reproducible install, so nothing is run); node_modules is missing or older than the lockfile; the lockfile names no
+ * host outside the stage's own network list (the same one the Claude sandbox enforces: this runs in the worker, outside that sandbox);
+ * and git ignores node_modules (otherwise it would count as part of the job's change). Never throws, and a failure is a warning,
+ * not a failed stage: the caller runs the stage either way.
+ */
+export async function installPackages(cwd: string, opts: InstallOptions = {}): Promise<InstallOutcome> {
+  const log = opts.log ?? { info() {}, warn() {} };
+  const skipped = (why: string, say?: 'info' | 'warn'): InstallOutcome => {
+    if (say) log[say](`worker-claude-code: packages not installed in ${cwd}: ${why}`);
+    return { status: 'skipped', why };
+  };
+  if (opts.enabled === false) return skipped('installPackages is off');
+  let dir: string | undefined;
+  try {
+    const pkg = await readWorktreeFile(join(cwd, 'package.json'), MAX_PACKAGE_JSON_BYTES);
+    if (!pkg.ok) return skipped(`no readable package.json (${pkg.why})`);
+    const lock = await readWorktreeFile(join(cwd, 'package-lock.json'), MAX_LOCKFILE_BYTES);
+    if (!lock.ok) return skipped(lock.why === 'missing' ? 'no package-lock.json, and only `npm ci` is run' : `package-lock.json is not usable (${lock.why})`, 'info');
+    const lockTime = (await lstat(join(cwd, 'package-lock.json'))).mtimeMs;
+    const modules = await lstat(join(cwd, 'node_modules')).catch(() => undefined);
+    if (modules && !modules.isSymbolicLink() && modules.isDirectory() && modules.mtimeMs >= lockTime) return skipped('node_modules is up to date');
+    const hosts = lockfileHosts(lock.text);
+    if (!hosts) return skipped('package-lock.json is not valid JSON', 'warn');
+    const allowed = allowedDomains(opts.allowDomains);
+    const refused = hosts.filter((h) => !hostAllowed(h, allowed));
+    if (refused.length > 0) return skipped(`package-lock.json takes packages from hosts outside the stage's network list (${refused.slice(0, 5).join(', ')})`, 'warn');
+    // Exit 0: ignored. 1: not ignored. 128: not a git folder at all (nothing to count a change against).
+    const ignored = await git(cwd, ['check-ignore', '-q', '--', 'node_modules/.package-lock.json']).catch(() => undefined);
+    if (ignored && ignored.code === 1) return skipped('git does not ignore node_modules, so it would count as part of the change', 'warn');
+
+    dir = realpathSync(mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX)));
+    mkdirSync(join(dir, 'cache'));
+    mkdirSync(join(dir, 'gh'));
+    writeFileSync(join(dir, 'npmrc'), '');
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
+    const started = Date.now();
+    const result = await (opts.runner ?? spawnInstall)({ bin: 'npm', args: [...NPM_CI_ARGS], cwd, env: installEnv(opts.env ?? process.env, dir), timeoutMs }, opts.onSpawn);
+    if (result.ok) {
+      log.info(`worker-claude-code: installed packages in ${cwd} (${Math.round((Date.now() - started) / 100) / 10}s)`);
+      return { status: 'installed' };
+    }
+    log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${result.error}`);
+    return { status: 'failed', error: result.error };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${error}`);
+    return { status: 'failed', error };
+  } finally {
+    if (dir) await removeRunDir(dir, (line) => log.warn(line));
+  }
+}
+
 export function isRequest(p: unknown): p is StageRequest {
   if (typeof p !== 'object' || p === null) return false;
   const r = p as Record<string, unknown>;
@@ -1004,7 +1213,7 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
  * A worker. Each one tracks its own Claude processes, so stop() ends exactly those and nothing else.
  * The default export is one shared instance for normal use.
  */
-export function createWorker() {
+export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
   const children = new Set<ChildProcess>();
   /** The running Claude processes of each job, so cancelling one job ends only its own. */
   const byJob = new Map<string, Set<ChildProcess>>();
@@ -1111,6 +1320,36 @@ export function createWorker() {
             if (stopping) return;
             if (!live) {
               ctx.log.warn(`worker-claude-code: stage ${req.stage} (${req.stageId}) of job ${jobId} is not the running attempt, so no Claude was started`);
+              return;
+            }
+          }
+          // Packages go in before Claude starts (ADR 0013). A failed install is a warning and the stage runs anyway. The install is a child of the
+          // job like Claude is, so a cancel or a stop ends it, and the stage then does not start.
+          if (cfg.installPackages !== false) {
+            await installPackages(req.cwd, {
+              timeoutMs: cfg.installTimeoutMs,
+              allowDomains: cfg.allowDomains,
+              runner: deps.installRunner,
+              log: { info: (line) => ctx.log.info(line), warn: (line) => ctx.log.warn(line) },
+              onSpawn: (child) => {
+                children.add(child);
+                const set = jobId ? (byJob.get(jobId) ?? new Set<ChildProcess>()) : undefined;
+                if (jobId && set) {
+                  set.add(child);
+                  byJob.set(jobId, set);
+                }
+                return () => {
+                  children.delete(child);
+                  if (jobId && set) {
+                    set.delete(child);
+                    if (set.size === 0 && byJob.get(jobId) === set) byJob.delete(jobId);
+                  }
+                };
+              },
+            });
+            if (stopping) return;
+            if (jobId && endedWhileStarting.has(jobId)) {
+              ctx.emit('stage.failed', { stage: req.stage, error: 'the job is ending, so the stage did not start' }, jobId);
               return;
             }
           }

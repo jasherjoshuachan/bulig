@@ -120,6 +120,8 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
     extraArgs: strs(claude.extraArgs),
     passEnv: strs(claude.passEnv),
     allowDomains: strs(claude.allowDomains),
+    installPackages: typeof claude.installPackages === 'boolean' ? claude.installPackages : undefined,
+    installTimeoutMs: typeof claude.installTimeoutMs === 'number' ? claude.installTimeoutMs : undefined,
     env: io.env as NodeJS.ProcessEnv | undefined,
     log: (line) => io.err(`bulig worker: ${line}`),
   });

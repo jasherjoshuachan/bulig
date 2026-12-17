@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI. It records how it was called and prints canned JSON.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -97,6 +97,13 @@ if (prompt.includes('FAKE:straggler')) {
 } else if (prompt.includes('FAKE:crash')) {
   process.stderr.write('segfault, sort of\n');
   process.exit(3);
+} else if (prompt.includes('FAKE:moveorigin')) {
+  // A stage that commits its work and then moves origin/main onto it (#99): measured against the moved ref, nothing has changed.
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', ...a], { cwd: process.cwd(), stdio: 'ignore' });
+  g('add', '-A');
+  g('commit', '-qm', 'work');
+  g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'moved', session_id: 's-move', total_cost_usd: 0 }));
 } else if (prompt.includes('FAKE:stream')) {
   // The shape of `--output-format stream-json --verbose`: one JSON object per line, tool calls and results, then the result.
   const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');

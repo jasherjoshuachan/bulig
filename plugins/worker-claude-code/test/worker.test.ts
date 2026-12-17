@@ -613,6 +613,14 @@ describe('tool-use records', () => {
     expect(payload.changedPathsCut).toBeUndefined();
   });
 
+  it('the base is read before the run, so a stage that moves origin/main cannot shrink the list (#99)', async () => {
+    const { fire, seen } = await setup();
+    fire(req({ prompt: 'FAKE:moveorigin', cwd: jobFolder(true) }));
+    await waitFor(() => seen.length > 0);
+    expect(seen[0]!.type).toBe('stage.completed');
+    expect([...(seen[0]!.payload as { changedPaths: string[] }).changedPaths].sort()).toEqual(['a.txt', 'new.txt']);
+  });
+
   it('with no origin there is no base: the list is left out and the stage still completes', async () => {
     const { fire, seen } = await setup();
     fire(req({ prompt: 'FAKE:stream', cwd: jobFolder(false) }));

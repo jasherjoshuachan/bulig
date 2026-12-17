@@ -462,16 +462,37 @@ export const REPO_FACT_LIMITS = { entries: 50_000, names: 2000, nameLength: 214 
 const NPM_NAME = /^@?[a-z0-9~-][a-z0-9._~-]*$/;
 const factName = (name: string) => name.length <= REPO_FACT_LIMITS.nameLength && NPM_NAME.test(name);
 
+type ChangedLog = { note(reason: string): void; warn(reason: string): void };
+
+/** Where a reason why the list cannot be made goes: a repository with no origin is ordinary (`note`), anything else is a `warn`. */
+const tell = (log: ChangedLog, err: unknown) => (err instanceof NoOriginError ? log.note : log.warn)(err instanceof Error ? err.message : String(err));
+
 /**
- * The paths the job folder has changed since the commit its branch grew from, listed by the kernel's own git (ADR 0012). Undefined when
- * the list cannot be made, and the stage is not affected. A repository with no origin is ordinary and goes to `note`; any other reason
- * (no base found, a git failure) goes to `warn`.
+ * The commit the job folder's branch grew from, read BEFORE the stage runs (#99). A stage that can run commands in the folder could move
+ * `origin/<base>` and so change what counts as "changed"; reading it first, as the gateway does at claim time, keeps the stage out of it.
+ * An error is kept, not thrown: the stage runs either way, and the list is simply left out.
  */
-async function changedPathsOf(cwd: string, baseBranch: string | undefined, log: { note(reason: string): void; warn(reason: string): void }): Promise<{ paths: string[]; cut: boolean } | undefined> {
+async function baseBeforeRun(cwd: string, baseBranch: string | undefined): Promise<{ base: string } | { error: unknown }> {
   try {
-    return await changedPathsSince(cwd, await resolveBaseCommit(cwd, baseBranch));
+    return { base: await resolveBaseCommit(cwd, baseBranch) };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/**
+ * The paths the job folder has changed since `base` (read before the run), listed by the kernel's own git (ADR 0012). Undefined when
+ * the list cannot be made, and the stage is not affected.
+ */
+async function changedPathsOf(cwd: string, base: { base: string } | { error: unknown }, log: ChangedLog): Promise<{ paths: string[]; cut: boolean } | undefined> {
+  if ('error' in base) {
+    tell(log, base.error);
+    return undefined;
+  }
+  try {
+    return await changedPathsSince(cwd, base.base);
   } catch (err) {
-    (err instanceof NoOriginError ? log.note : log.warn)(err instanceof Error ? err.message : String(err));
+    tell(log, err);
     return undefined;
   }
 }
@@ -1058,6 +1079,9 @@ export function createWorker() {
           }
         };
         try {
+          // The base for the changed-file list, fixed before Claude starts (#99), so nothing the stage runs can move it. Read inside the
+          // starting window, before the checks below, so a cancel that comes in meanwhile is still seen by them.
+          const base = await baseBeforeRun(req.cwd, cfg.baseBranch);
           let state: string | undefined;
           try {
             state = jobId ? (await ctx.jobs.get(jobId))?.status : undefined;
@@ -1108,7 +1132,7 @@ export function createWorker() {
           // Left out when it cannot be read: the evidence gate then works as it did without it.
           const repoFacts = out.ok ? await repoFactsOf(req.cwd) : undefined;
           // The kernel's own list of what the job changed (ADR 0012), made here in the job folder, never taken from the stage's output.
-          const changed = out.ok ? await changedPathsOf(req.cwd, cfg.baseBranch, { note: (m) => ctx.log.debug(`worker-claude-code: no changed files listed for stage ${req.stage}: ${m}`), warn: (m) => ctx.log.warn(`worker-claude-code: could not list the changed files of stage ${req.stage} (${req.stageId ?? 'no id'}), so stage.completed carries none: ${m}`) }) : undefined;
+          const changed = out.ok ? await changedPathsOf(req.cwd, base, { note: (m) => ctx.log.debug(`worker-claude-code: no changed files listed for stage ${req.stage}: ${m}`), warn: (m) => ctx.log.warn(`worker-claude-code: could not list the changed files of stage ${req.stage} (${req.stageId ?? 'no id'}), so stage.completed carries none: ${m}`) }) : undefined;
           // A run that was ended by stop() says nothing. The stage stays running, and the next start marks it interrupted.
           if (stopping) return;
           if (spawned && ended.has(spawned)) {

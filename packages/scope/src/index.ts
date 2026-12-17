@@ -49,8 +49,17 @@ export type ScopeEntry = { ok: true; pattern: string } | { ok: false; error: str
 export type ScopeParse = { ok: true; scope: string[] } | { ok: false; error: string };
 
 const nfc = (s: string): string => s.normalize('NFC');
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f]/;
+/**
+ * Code points that change what a name looks like without changing what it is: control and format characters (an RTL
+ * override, a zero-width space), default-ignorables (variation selectors, Hangul fillers), line and paragraph
+ * separators, every space except a plain U+0020 (no-break space, ideographic space), blanks that draw nothing (U+2800
+ * braille blank, U+FFFC object replacement), lone surrogates and private use. A plain space stays allowed.
+ */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc]|(?!\u0020)\p{Zs}/u;
+/** True when the text holds an invisible, blank or space-like code point (see INVISIBLE). Scope lines and committed file paths both use it. */
+export const hasInvisibleChar = (s: string): boolean => INVISIBLE.test(s);
+/** A raw line longer than this is refused before any regex runs: four times the limit leaves room for ./ and // that normalizing removes. The real limit is checked on the finished pattern. */
+const MAX_RAW_LENGTH = 4 * MAX_PATTERN_LENGTH;
 
 /** Clean one SCOPE line into a pattern, or say why it can't be one. */
 export function normalizeScopeEntry(raw: string, opts: { allowBroad?: boolean } = {}): ScopeEntry {
@@ -58,11 +67,12 @@ export function normalizeScopeEntry(raw: string, opts: { allowBroad?: boolean } 
   const bad = (why: string): ScopeEntry => ({ ok: false, error: `${shown}: ${why}` });
   let p = raw.trim();
   if (!p) return bad('empty');
-  if (CONTROL.test(p)) return bad('contains a control character');
+  if (hasInvisibleChar(p)) return bad('contains a control, format or invisible character');
   if (p.includes('\\')) return bad('uses a backslash; write paths with /');
   if (p.startsWith('/') || p.startsWith('~') || /^[A-Za-z]:/.test(p)) return bad('absolute paths are not allowed; use a path relative to the repo root');
-  // The length check comes before the note check: that regex is quadratic on a long line, so it only ever sees 200 characters.
-  if (p.length > MAX_PATTERN_LENGTH) return bad(`too long (${p.length} characters, the most is ${MAX_PATTERN_LENGTH})`);
+  // This guard comes before the note check: that regex is quadratic on a long line, so it only ever sees a short one.
+  // The limit itself is applied to the finished pattern below, because normalizing can grow a line (a folder gains /**).
+  if (p.length > MAX_RAW_LENGTH) return bad(`too long (${p.length} characters, the most is ${MAX_PATTERN_LENGTH})`);
   if (/\s\([^)]*\)$/.test(p)) return bad('put only the path on the line, with no note after it');
 
   const folder = p.endsWith('/');
@@ -73,6 +83,7 @@ export function normalizeScopeEntry(raw: string, opts: { allowBroad?: boolean } 
   if (parts.length === 0) return bad('empty');
   if (parts.length > MAX_PATTERN_PARTS) return bad(`too many parts (${parts.length}, the most is ${MAX_PATTERN_PARTS})`);
   const pattern = parts.join('/');
+  if (pattern.length > MAX_PATTERN_LENGTH) return bad(`too long (${pattern.length} characters, the most is ${MAX_PATTERN_LENGTH})`);
   if (!opts.allowBroad && isBroad(parts)) {
     return bad('too broad: it can match files all over the repo. Start with a folder or file name (docs/**, src/**/*.ts, README.md), or set allowBroadScope');
   }
@@ -144,7 +155,8 @@ function bareEntry(line: string): string | undefined {
  * the rules above, so it fails the block rather than ending it.
  *
  * The text is model output and can be large. Every regex here is anchored and linear, and normalizeScopeEntry
- * checks the length before anything else that could cost more.
+ * refuses a very long line before anything else that could cost more, and the parse loop stops at the first entry
+ * past the cap.
  */
 export function parseScopeBlock(text: string, opts: { allowBroad?: boolean } = {}): ScopeParse {
   const lines = text.split(/\r?\n/);
@@ -167,16 +179,19 @@ export function parseScopeBlock(text: string, opts: { allowBroad?: boolean } = {
   }
   if (entries.length === 0) return { ok: false, error: `the SCOPE block is empty: it has no paths. Put one path or glob on each line right after "SCOPE:", with no blank line between. ${SCOPE_BLOCK_IN_REPLY}` };
 
-  const scope: string[] = [];
+  const seen = new Set<string>();
   const problems: string[] = [];
   for (const entry of entries) {
     const r = normalizeScopeEntry(entry, opts);
     if (!r.ok) problems.push(r.error);
-    else if (!scope.includes(r.pattern)) scope.push(r.pattern);
+    else {
+      seen.add(r.pattern);
+      // The cap comes first: stop at the first entry past it, so a huge block costs 100 entries, not all of them.
+      if (!problems.length && seen.size > MAX_SCOPE_ENTRIES) return { ok: false, error: `too many SCOPE lines (more than ${MAX_SCOPE_ENTRIES}); group them with folders or globs` };
+    }
   }
   if (problems.length) return { ok: false, error: `bad SCOPE lines: ${problems.join('; ')}` };
-  if (scope.length > MAX_SCOPE_ENTRIES) return { ok: false, error: `too many SCOPE lines (${scope.length}, the most is ${MAX_SCOPE_ENTRIES}); group them with folders or globs` };
-  return { ok: true, scope };
+  return { ok: true, scope: [...seen] };
 }
 
 /** One path part against one pattern part. Works on whole characters, so an emoji counts as one for `?`. */
@@ -234,9 +249,9 @@ function matchParts(pat: string[], parts: string[]): boolean {
   return go(0, 0);
 }
 
-/** True for a well-formed path inside the repo: relative, no empty parts, no "." or ".." parts. Any depth. */
+/** True for a well-formed path inside the repo: relative, no invisible characters, no empty parts, no "." or ".." parts. Any depth. */
 export function isPlainRepoPath(path: string): boolean {
-  if (!path || path.startsWith('/') || path.includes('\\') || CONTROL.test(path)) return false;
+  if (!path || path.startsWith('/') || path.includes('\\') || hasInvisibleChar(path)) return false;
   return path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 

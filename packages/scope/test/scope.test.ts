@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { isRepoPath, matchesGlob, matchesScope, normalizeScopeEntry, parseScopeBlock, SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '../src/index.ts';
+import { hasInvisibleChar, isPlainRepoPath, isRepoPath, matchesGlob, matchesScope, normalizeScopeEntry, parseScopeBlock, SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '../src/index.ts';
 
 describe('path depth cap', () => {
   const deep = (n: number) => `${Array.from({ length: n - 1 }, (_, i) => `d${i}`).join('/')}/f.txt`;
@@ -10,6 +10,69 @@ describe('path depth cap', () => {
     expect(matchesGlob(deep(32), 'd0/**')).toBe(true);
     expect(matchesGlob(deep(33), 'd0/**')).toBe(false);
     expect(matchesScope(deep(33), ['d0/**'])).toBe(false);
+  });
+});
+
+describe('invisible characters in a committed path (#79)', () => {
+  it('a changed file path with a control, format or invisible code point is never a repo path or in scope', () => {
+    for (const ch of ['\u0085', '\u034f', '\u200b', '\u202e', '\u3164', '\ufe0f', '\ufeff', '\u{e0100}']) {
+      const path = `src/app.js${ch}`;
+      expect(isPlainRepoPath(path), `U+${ch.codePointAt(0)!.toString(16)}`).toBe(false);
+      expect(isRepoPath(path)).toBe(false);
+      expect(matchesGlob(path, 'src/*')).toBe(false);
+      expect(matchesScope(path, ['src/**'])).toBe(false);
+    }
+    expect(matchesGlob('src/app.js', 'src/*')).toBe(true);
+    expect(matchesGlob('src/日本語.md', 'src/*')).toBe(true);
+  });
+
+  it('the one predicate is shared by scope lines and paths', () => {
+    expect(hasInvisibleChar('src/app.js\u034f')).toBe(true);
+    expect(hasInvisibleChar('src/app.js')).toBe(false);
+  });
+});
+
+describe('blank, space-like and unassigned code points (#79)', () => {
+  const blanks = [
+    0x00a0, 0x1680, 0x2000, 0x2005, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, // Zs, Zl, Zp
+    0x2800, 0xfffc, // braille blank, object replacement
+    0xd800, 0xdfff, // lone surrogates (Cs)
+    0xe000, 0xf8ff, 0xf0000, // private use (Co)
+  ];
+  const name = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  it('a committed path with one of them is never a repo path and never in scope', () => {
+    for (const cp of blanks) {
+      const full = `src/app.js${String.fromCodePoint(cp)}`;
+      expect(isPlainRepoPath(full), name(cp)).toBe(false);
+      expect(matchesGlob(full, 'src/*'), name(cp)).toBe(false);
+      expect(matchesScope(full, ['src/**']), name(cp)).toBe(false);
+    }
+  });
+
+  it('a scope line with one of them in the middle is refused', () => {
+    for (const cp of blanks) {
+      const ch = String.fromCodePoint(cp);
+      expect(normalizeScopeEntry(`src/a${ch}b.js`).ok, name(cp)).toBe(false);
+      expect(parseScopeBlock(`SCOPE:\n- src/a${ch}b.js`).ok, name(cp)).toBe(false);
+    }
+  });
+
+  it('a scope line with one at the end is refused, or comes out clean when trim() removes it', () => {
+    for (const cp of blanks) {
+      const ch = String.fromCodePoint(cp);
+      const r = normalizeScopeEntry(`src/app.js${ch}`);
+      if (r.ok) expect(r.pattern, name(cp)).toBe('src/app.js');
+    }
+    expect(normalizeScopeEntry('src/app.js\u2800').ok).toBe(false);
+    expect(normalizeScopeEntry('src/app.js\ufffc').ok).toBe(false);
+  });
+
+  it('a plain space and ordinary letters in any script are still allowed', () => {
+    expect(isPlainRepoPath('docs/my notes.md')).toBe(true);
+    expect(matchesGlob('docs/my notes.md', 'docs/*')).toBe(true);
+    expect(normalizeScopeEntry('docs/my notes.md')).toEqual({ ok: true, pattern: 'docs/my notes.md' });
+    expect(isPlainRepoPath('src/日本語 é.md')).toBe(true);
   });
 });
 
@@ -197,6 +260,40 @@ describe('normalizeScopeEntry', () => {
     expect(ok(`docs/${'a'.repeat(190)}`)).toBe(`docs/${'a'.repeat(190)}`);
     expect(ok(Array.from({ length: 33 }, (_, i) => `d${i}`).join('/'))).toMatch(/^ERR:.*too many/);
     expect(ok(Array.from({ length: 32 }, (_, i) => `d${i}`).join('/'))).not.toMatch(/^ERR:/);
+  });
+
+  it('refuses format, control and invisible code points (#79)', () => {
+    const cps = [0x0085, 0x034f, 0x115f, 0x1160, 0x200b, 0x200d, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xe0100, 0xe01ef];
+    for (const cp of cps) {
+      const ch = String.fromCodePoint(cp);
+      // trim() already strips U+FEFF at either end, so the pattern is clean there; only the middle case matters for it.
+      const raws = cp === 0xfeff ? [`src/a${ch}b.js`] : [`src/app.js${ch}`, `src/${ch}app.js`, `src/a${ch}b.js`];
+      for (const raw of raws) {
+        expect(ok(raw), `U+${cp.toString(16)} in ${JSON.stringify(raw)}`).toMatch(/^ERR:/);
+      }
+    }
+    expect(ok('docs/日本語.md')).toBe('docs/日本語.md');
+  });
+
+  it('refuses an invisible character on a bullet line and on a bare line, at parse (#79)', () => {
+    for (const ch of ['\u202e', '\u034f', '\ufe0f', '\u3164', '\u{e0100}']) {
+      const bullet = parseScopeBlock(`SCOPE:\n- src/app.js${ch}`);
+      expect(bullet.ok, `bullet U+${ch.codePointAt(0)!.toString(16)}`).toBe(false);
+      const bare = parseScopeBlock(`SCOPE:\nsrc/app.js${ch}`);
+      expect(bare.ok, `bare U+${ch.codePointAt(0)!.toString(16)}`).toBe(false);
+    }
+    // These pass the bare-line character test (marks and letters), so they reach normalizeScopeEntry and fail the block.
+    for (const ch of ['\u034f', '\ufe0f', '\u3164', '\u{e0100}']) {
+      expect(parseScopeBlock(`SCOPE:\nsrc/ok.js\nsrc/app.js${ch}`).ok, `bare after a good line U+${ch.codePointAt(0)!.toString(16)}`).toBe(false);
+    }
+  });
+
+  it('applies the length limit after normalization, so a long folder line fails at plan time (#79)', () => {
+    const folder = `${'a'.repeat(198)}/`; // 199 characters, becomes 198 + "/**" = 201
+    expect(folder).toHaveLength(199);
+    expect(ok(folder)).toMatch(/^ERR:.*too long/);
+    expect(parseScopeBlock(`SCOPE:\n- ${folder}`).ok).toBe(false);
+    expect(ok(`${'a'.repeat(196)}/`)).toBe(`${'a'.repeat(196)}/**`); // 197 raw, exactly 200 after
   });
 
   it('still rejects traversal and absolute paths when broad scope is allowed', () => {
@@ -414,6 +511,26 @@ describe('parseScopeBlock on large model text', () => {
     const stars = fast(`${'*'.repeat(MB)}x\nno block`);
     expect(stars.r.ok).toBe(false);
     expect(stars.ms).toBeLessThan(3000);
+  });
+
+  it('1 MB of distinct entries is handled fast, and the cap wins over the duplicate check (#79)', () => {
+    const lines: string[] = [];
+    let size = 0;
+    for (let i = 0; size < MB; i++) {
+      const line = `- a${i}`;
+      lines.push(line);
+      size += line.length + 1;
+    }
+    const { r, ms } = fast(`SCOPE:\n${lines.join('\n')}`);
+    expect(lines.length).toBeGreaterThan(100_000);
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.error).toMatch(/too many SCOPE lines/);
+    expect(ms).toBeLessThan(2000);
+  });
+
+  it('repeated lines still count once', () => {
+    const r = parseScopeBlock(`SCOPE:\n${'- src/a.ts\n'.repeat(500)}- src/b.ts`);
+    expect(r).toEqual({ ok: true, scope: ['src/a.ts', 'src/b.ts'] });
   });
 
   it('a 1 MB backtick-wrapped bare line and a 1 MB emphasis-looking line end or fail quickly', () => {

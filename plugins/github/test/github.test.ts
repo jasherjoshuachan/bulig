@@ -1466,6 +1466,35 @@ describe('scope guard on commit.requested', () => {
     expect(committed(cwd)).toEqual(['README.md']);
   });
 
+  it('a src/* scope does not cover src/app.js with an invisible character appended (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-invisible');
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    const lookalike = 'src/app.js\u034f';
+    write(cwd, 'src/app.js');
+    write(cwd, lookalike);
+    const r = await commit(h, cwd, { scope: ['src/*'] });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).outOfScope).toEqual([lookalike]);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+    expect(existsSync(join(cwd, lookalike))).toBe(true);
+  });
+
+  it('a blank or space-like character appended to a name is refused too (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-blank');
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    const names = ['\u2800', '\u00a0', '\u2028', '\ufffc'].map((ch) => `src/app.js${ch}`);
+    write(cwd, 'src/app.js');
+    for (const n of names) write(cwd, n);
+    const r = await commit(h, cwd, { scope: ['src/*'] });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).outOfScope).toEqual([...names].sort());
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
   it('lists every out-of-scope file, not just the first', async () => {
     const h = await setup();
     const cwd = await worktree(h, 'bulig/s-5');
@@ -1716,6 +1745,31 @@ describe('scope guard on commit.requested', () => {
     symlinkSync('/etc/hosts', join(cwd, 'hosts.lnk'));
     const r = await commit(h, cwd, { scope: ['README.md'], scopeMode: 'warn' });
     expect(r.type).toBe('commit.failed');
+  });
+
+  it('warn mode still refuses a symlink whose name holds an invisible or space-like character (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-invisible-link');
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    write(cwd, 'README.md');
+    const links = ['hosts.lnk\u034f', 'etc\u00a0'];
+    for (const name of links) symlinkSync('/etc/hosts', join(cwd, name));
+    const r = await commit(h, cwd, { scope: ['README.md'], scopeMode: 'warn' });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).error).toMatch(/symlink/);
+    expect(failure(r).outOfScope).toEqual(expect.arrayContaining(links));
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('a symlink with an invisible character in its name is refused in enforce mode too (#79)', async () => {
+    const h = await setup();
+    const cwd = await worktree(h, 'bulig/s-invisible-link-2');
+    write(cwd, 'README.md');
+    symlinkSync('/etc/hosts', join(cwd, 'hosts.lnk\u034f'));
+    const r = await commit(h, cwd, { scope: ['*.lnk*', 'README.md'] });
+    expect(r.type).toBe('commit.failed');
+    expect(failure(r).error).toMatch(/symlink/);
   });
 
   it('warn mode still refuses a symlink nested deeper than the path depth cap', async () => {

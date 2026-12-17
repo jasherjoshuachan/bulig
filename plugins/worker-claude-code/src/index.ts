@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants as fsConstants, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { chmod, lstat, readdir, rm } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -955,9 +955,22 @@ export function run(
 }
 
 // ----- packages, installed before a stage (ADR 0013) -----
+//
+// WHERE THIS RUNS, AND WHAT THAT MEANS. Claude's own sandbox (Seatbelt or bubblewrap) is something Claude Code puts around the Bash tool
+// of one `claude` session. It cannot be asked to run one command, so a step that runs before Claude starts runs in the worker's own
+// context: the worker's user, and whatever network the worker has (on the server the worker unit may reach the public internet,
+// GitHub included; a `bulig worker` on a Mac has no fence at all). Running the install through a `claude` session instead would spend a
+// model call on a fixed step and put the install back in the stage's hands, which is what ADR 0013 moves out of it. So nothing about
+// the repository is trusted here. The install is made safe by what it is given, not by where it runs:
+//  - only package.json and package-lock.json are copied, as text read through a symlink-refusing open, into a fresh folder with no
+//    .npmrc, so no repository config (git=, proxy, a scoped registry, a script shell) exists for npm to read;
+//  - both files are checked first, and anything npm could fetch or run from them that is not a plain registry package is refused;
+//  - npm gets a bare environment (no Claude login, no tokens, HOME in the run's folder), two different empty npmrc files, its own
+//    cache, git replaced by /bin/false, no proxy, the public registry, and never runs a lifecycle script;
+//  - node_modules is moved into the job folder only if it is absent or a real folder there, and git says it ignores it.
 
 export const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
-/** The largest package-lock.json the worker will read to check where its packages come from. */
+/** The largest package-lock.json the worker will read. */
 const MAX_LOCKFILE_BYTES = 32 * 1024 * 1024;
 /** Never runs a lifecycle script: the repository is not trusted, and `npm ci` would run its install and prepare scripts as this user. */
 export const NPM_CI_ARGS = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
@@ -970,22 +983,47 @@ export interface InstallCommand {
   timeoutMs: number;
 }
 export type InstallResult = { ok: true } | { ok: false; error: string };
-/** Runs the install command. Injected in tests, so no test reaches the network. `onSpawn` hands the child to the caller, which gives back what to call when it is gone. */
+/** Runs the install command. Injected in tests. `onSpawn` hands the child to the caller, which gives back what to call when it is gone. */
 export type InstallRunner = (cmd: InstallCommand, onSpawn?: (child: ChildProcess) => () => void) => Promise<InstallResult>;
 
 export interface InstallOptions {
   /** False leaves installing to the stage. Default true. */
   enabled?: boolean | undefined;
   timeoutMs?: number | undefined;
-  /** The config's allowDomains: hosts the lockfile may name besides the npm registry. */
+  /** The config's allowDomains: hosts a lockfile may take packages from besides the npm registry. A GitHub host never counts. */
   allowDomains?: readonly string[] | undefined;
-  /** The environment the install's own is built from. Default process.env. Only the basics (PATH, HOME, ...) pass; no login of Claude's, no token. */
+  /** The environment the install's own is built from. Default process.env. Only the basics (PATH, ...) pass; HOME does not. */
   env?: NodeJS.ProcessEnv | undefined;
   runner?: InstallRunner | undefined;
   onSpawn?: ((child: ChildProcess) => () => void) | undefined;
   log?: { info(line: string): void; warn(line: string): void } | undefined;
 }
-export type InstallOutcome = { status: 'installed' } | { status: 'skipped'; why: string } | { status: 'failed'; error: string };
+/**
+ * What happened. `why` is a short fixed phrase and `note` is the one sentence put at the end of the stage's prompt. Both are built from fixed
+ * words only: nothing the repository or npm wrote (a package name, a host, an error line) goes into a prompt.
+ */
+export interface InstallOutcome {
+  status: 'installed' | 'skipped' | 'failed';
+  why: string;
+  note: string;
+}
+
+/** The stage's prompt with the install's one-line result added at the end, so the stage is told what is true and not what was hoped. */
+export function withInstallNote(prompt: string, outcome: InstallOutcome): string {
+  return `${prompt.replace(/\s+$/, '')}\n\nNote from Bulig: ${outcome.note}\n`;
+}
+
+const NOT_INSTALLED = (why: string) => `Bulig did not install packages (${why}). node_modules may be missing or out of date. If you need packages, install them yourself.`;
+
+/** A registry version, range or tag: no colon and no slash, so no URL, git spec, file path or GitHub shorthand. */
+const RANGE_SPEC = /^[A-Za-z0-9.\-+^~<>=|*$\s]*$/;
+/** `npm:name@range`: an alias, which still resolves in the registry. */
+const ALIAS_SPEC = /^npm:(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+@[A-Za-z0-9.\-+^~<>=|*\s]*$/;
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const INTEGRITY = /^sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}(?:\s+sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2})*$/;
+const NAME_PART = /^[A-Za-z0-9._~-]+$/;
+/** The fields of a manifest or a lock entry whose values are specs npm would resolve. */
+const SPEC_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'];
 
 /** True when `host` is one of `allowed`: the same name, or under a `*.` entry. */
 function hostAllowed(host: string, allowed: readonly string[]): boolean {
@@ -996,53 +1034,107 @@ function hostAllowed(host: string, allowed: readonly string[]): boolean {
   });
 }
 
-/**
- * The hosts a package-lock.json takes its packages from, read from every `resolved` value (any version of the file). A value that
- * is a path (`file:`, `link:` or no scheme at all) names no host. One that names a host in a way that cannot be read (git's
- * `user@host:path` form) is returned as `?`, which no list allows. Undefined when the text is not JSON.
- */
-export function lockfileHosts(text: string): string[] | undefined {
-  let doc: unknown;
-  try {
-    doc = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  const hosts = new Set<string>();
-  const stack: unknown[] = [doc];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (typeof node !== 'object' || node === null) continue;
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'resolved' && typeof value === 'string') {
-        if (/^(file|link):/i.test(value) || !value.includes(':')) continue;
-        try {
-          hosts.add(new URL(value).hostname.toLowerCase() || '?');
-        } catch {
-          hosts.add('?');
-        }
-      } else if (typeof value === 'object') stack.push(value);
-    }
-  }
-  return [...hosts].sort();
+/** The hosts a lockfile may take packages from: the stage's own list without Anthropic's API (nothing is installed from there). */
+const allowedInstallHosts = (extra: readonly string[] | undefined): string[] => allowedDomains(extra).filter((d) => d !== 'api.anthropic.com');
+
+/** Every string under `value` is a registry spec (an object is walked, so nested overrides count). */
+function specsOk(value: unknown): boolean {
+  if (typeof value === 'string') return RANGE_SPEC.test(value) || ALIAS_SPEC.test(value);
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) return Object.values(value).every(specsOk);
+  return false;
+}
+
+/** `node_modules/a`, `node_modules/@s/a`, `node_modules/a/node_modules/b`: names only, no `.` or `..`, nothing outside node_modules. */
+function lockKeyOk(key: string): boolean {
+  if (!key.startsWith('node_modules/')) return false;
+  const parts = key.split('node_modules/').slice(1);
+  return parts.every((part, i) => {
+    const name = i < parts.length - 1 ? (part.endsWith('/') ? part.slice(0, -1) : '') : part;
+    const pieces = name.split('/');
+    const scoped = name.startsWith('@');
+    return name !== '' && pieces.length === (scoped ? 2 : 1) && pieces.every((p, j) => (scoped && j === 0 ? NAME_PART.test(p.slice(1)) : NAME_PART.test(p)) && p !== '.' && p !== '..');
+  });
+}
+
+export interface InstallRefusal {
+  /** A fixed phrase, safe to put in a prompt. */
+  why: string;
+  /** What exactly, for the log only. */
+  detail: string;
 }
 
 /**
- * The environment `npm ci` gets: the basics only (never Claude's login, a token, or anything the config let through for Claude), git and
- * gh made inert (hardenEnv), and npm kept to what was checked. The cache is the run's own, never shared between jobs. No user or global
- * npmrc is read (a token in ~/.npmrc must not travel to a host the repo names), and the registry is the public one whatever the repo's
- * .npmrc says: the environment beats a project .npmrc. `replace-registry-host=never` makes npm fetch exactly the URLs that were checked.
+ * Check the two files before anything is run from them. Refuses (returns why) anything npm could fetch or run that is not a plain package
+ * from an allowed https host with an integrity hash: a git, URL, file or link spec anywhere, a workspace, a `resolved` that is not https on
+ * an allowed host, a `version` that is not a plain version, a lock entry outside node_modules, a lockfile older than version 2 (version 1
+ * keeps its tree in a `dependencies` section that is not checked here). Undefined when both are fine.
+ */
+export function checkInstallFiles(packageJson: string, lockfile: string, allowed: readonly string[]): InstallRefusal | undefined {
+  let pkg: unknown;
+  let lock: unknown;
+  try {
+    pkg = JSON.parse(packageJson);
+    lock = JSON.parse(lockfile);
+  } catch {
+    return { why: 'package.json or package-lock.json is not valid JSON', detail: 'JSON.parse failed' };
+  }
+  const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+  const manifest = (v: Record<string, unknown>, where: string): InstallRefusal | undefined => {
+    if (v.workspaces !== undefined) return { why: 'package.json uses workspaces', detail: where };
+    for (const f of SPEC_FIELDS) if (v[f] !== undefined && !specsOk(v[f])) return { why: 'a dependency is not a plain registry version', detail: `${where} ${f}` };
+    return undefined;
+  };
+  const p = obj(pkg);
+  const l = obj(lock);
+  if (!p || !l) return { why: 'package.json or package-lock.json is not an object', detail: 'not an object' };
+  const bad = manifest(p, 'package.json');
+  if (bad) return bad;
+  const packages = obj(l.packages);
+  if (!packages || (l.lockfileVersion !== 2 && l.lockfileVersion !== 3)) return { why: 'package-lock.json is not lockfile version 2 or 3', detail: `lockfileVersion ${String(l.lockfileVersion)}` };
+  for (const [key, raw] of Object.entries(packages)) {
+    const e = obj(raw);
+    if (!e) return { why: 'package-lock.json has an entry that is not an object', detail: key };
+    const spec = manifest(e, key || '(root)');
+    if (spec) return spec;
+    if (key === '') continue;
+    if (!lockKeyOk(key)) return { why: 'package-lock.json has an entry outside node_modules', detail: key };
+    if (e.link !== undefined) return { why: 'package-lock.json has a linked package', detail: key };
+    if (typeof e.version !== 'string' || !PLAIN_VERSION.test(e.version)) return { why: 'package-lock.json has a version that is not a plain version', detail: key };
+    if (e.inBundle === true) continue; // it comes inside its parent's tarball, and npm fetches nothing for it
+    let url: URL;
+    try {
+      url = new URL(String(e.resolved));
+    } catch {
+      return { why: 'package-lock.json has a package with no usable source', detail: key };
+    }
+    if (url.protocol !== 'https:' || url.username || url.password) return { why: 'package-lock.json names a package source that is not allowed', detail: `${key}: ${url.protocol}` };
+    if (!hostAllowed(url.hostname, allowed)) return { why: 'package-lock.json names a package source that is not allowed', detail: `${key}: ${url.hostname}` };
+    if (typeof e.integrity !== 'string' || !INTEGRITY.test(e.integrity)) return { why: 'package-lock.json has a package with no integrity hash', detail: key };
+  }
+  return undefined;
+}
+
+/**
+ * The environment `npm ci` gets. Only the basics pass (never Claude's login, a token, or what the config let through for Claude), and HOME is
+ * the run's own folder. npm reads two config files besides the project's, so each is its own empty file (npm refuses to start when both
+ * name one). Git is /bin/false, so a git spec cannot run anything; no proxy; the public registry; no scripts. The cache is the run's own and
+ * is never shared between jobs. The project's .npmrc cannot be overridden by all of this (npm lets it win over the environment for a
+ * proxy or a scoped registry), which is why the install runs in a folder that has none.
  */
 export function installEnv(source: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
   const basics: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(source)) {
-    if (value !== undefined && (ENV_ALLOW.has(name) || ENV_ALLOW_PREFIXES.some((p) => name.startsWith(p)))) basics[name] = value;
+    if (value !== undefined && name !== 'HOME' && (ENV_ALLOW.has(name) || ENV_ALLOW_PREFIXES.some((p) => name.startsWith(p)))) basics[name] = value;
   }
   return {
-    ...hardenEnv(basics, join(dir, 'gh')),
+    ...hardenEnv({ ...basics, HOME: join(dir, 'home') }, join(dir, 'gh')),
     npm_config_cache: join(dir, 'cache'),
-    npm_config_userconfig: join(dir, 'npmrc'),
-    npm_config_globalconfig: join(dir, 'npmrc'),
+    npm_config_userconfig: join(dir, 'npmrc-user'),
+    npm_config_globalconfig: join(dir, 'npmrc-global'),
+    npm_config_git: '/bin/false',
+    npm_config_proxy: '',
+    npm_config_https_proxy: '',
+    npm_config_noproxy: '',
     npm_config_registry: 'https://registry.npmjs.org/',
     npm_config_replace_registry_host: 'never',
     npm_config_ignore_scripts: 'true',
@@ -1072,7 +1164,7 @@ export const spawnInstall: InstallRunner = (cmd, onSpawn) =>
       clearTimeout(timer);
       void (async () => {
         try {
-          // Whatever npm started must be gone before its cache is removed, as for a Claude run (#75).
+          // Whatever npm started must be gone before its folder is removed, as for a Claude run (#75).
           signalGroup(child, 'SIGKILL');
           await groupGone(child, GROUP_GONE_MS);
         } finally {
@@ -1098,55 +1190,87 @@ export const spawnInstall: InstallRunner = (cmd, onSpawn) =>
   });
 
 /**
- * Install the packages a stage will need, before Claude starts, so the stage does not spend its commands and its sandbox on it (ADR 0013).
- * It runs `npm ci --ignore-scripts` in `cwd` when ALL of these hold: installing is on; `cwd` has a package.json and a package-lock.json
- * (no lockfile means no reproducible install, so nothing is run); node_modules is missing or older than the lockfile; the lockfile names no
- * host outside the stage's own network list (the same one the Claude sandbox enforces: this runs in the worker, outside that sandbox);
- * and git ignores node_modules (otherwise it would count as part of the job's change). Never throws, and a failure is a warning,
- * not a failed stage: the caller runs the stage either way.
+ * Put the installed node_modules into the job folder. Only onto nothing or onto a real folder, checked again here with lstat (a symlink is
+ * never followed: removing it would be fine, but writing through it would not). An existing real folder is replaced, as `npm ci` would.
+ * A rename when both are on one disk; a copy that keeps symlinks as they are when they are not. A copy that fails half way is removed.
+ */
+export async function moveNodeModules(from: string, to: string, renameFn: (from: string, to: string) => Promise<void> = rename): Promise<void> {
+  const target = await lstat(to).catch(() => undefined);
+  if (target && (target.isSymbolicLink() || !target.isDirectory())) throw new Error('node_modules in the job folder is not a real folder');
+  const built = await lstat(from).catch(() => undefined);
+  if (!built) {
+    // A lockfile with no packages makes no node_modules. An empty one still says "installed", so the next stage does not run npm again.
+    if (!target) await mkdir(to);
+    return;
+  }
+  if (!built.isDirectory()) throw new Error('npm did not make a node_modules folder');
+  if (target) await rm(to, { recursive: true, force: true });
+  try {
+    await renameFn(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+    try {
+      await cp(from, to, { recursive: true, verbatimSymlinks: true });
+    } catch (copyErr) {
+      await rm(to, { recursive: true, force: true }).catch(() => {});
+      throw copyErr;
+    }
+  }
+}
+
+/**
+ * Install the packages a stage will need, before Claude starts (ADR 0013). Runs `npm ci --ignore-scripts` on a copy of package.json and
+ * package-lock.json in a fresh folder, and moves the node_modules it made into `cwd`, when ALL of these hold: installing is on; `cwd` has
+ * both files (no lockfile means no reproducible install); node_modules is absent or a real folder older than the lockfile; both files pass
+ * checkInstallFiles; and git says, with exit code 0, that it ignores node_modules (a folder git would count as part of the job's change, or
+ * a folder that is not a git one at all, is left alone). Never throws, and a failure is a warning, not a failed stage: the caller runs the
+ * stage either way, and tells it what happened with `note`.
  */
 export async function installPackages(cwd: string, opts: InstallOptions = {}): Promise<InstallOutcome> {
   const log = opts.log ?? { info() {}, warn() {} };
-  const skipped = (why: string, say?: 'info' | 'warn'): InstallOutcome => {
-    if (say) log[say](`worker-claude-code: packages not installed in ${cwd}: ${why}`);
-    return { status: 'skipped', why };
+  const skipped = (why: string, note: string, say?: 'info' | 'warn', detail?: string): InstallOutcome => {
+    if (say) log[say](`worker-claude-code: packages not installed in ${cwd}: ${why}${detail ? ` (${detail})` : ''}`);
+    return { status: 'skipped', why, note };
   };
-  if (opts.enabled === false) return skipped('installPackages is off');
+  const refuse = (why: string, say: 'info' | 'warn' = 'warn', detail?: string) => skipped(why, NOT_INSTALLED(why), say, detail);
+  const failed = (error: string): InstallOutcome => {
+    log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${error}`);
+    const coarse = /^timed out/.test(error) ? 'it timed out' : 'it did not finish';
+    return { status: 'failed', why: coarse, note: `Bulig tried to install packages and ${coarse}. node_modules may be missing or incomplete. If you need packages, install them yourself.` };
+  };
+  if (opts.enabled === false) return refuse('installing is switched off', 'info');
   let dir: string | undefined;
   try {
     const pkg = await readWorktreeFile(join(cwd, 'package.json'), MAX_PACKAGE_JSON_BYTES);
-    if (!pkg.ok) return skipped(`no readable package.json (${pkg.why})`);
+    if (!pkg.ok) return pkg.why === 'missing' ? skipped('there is no package.json', 'There is no package.json here, so Bulig installed no packages.') : refuse('package.json could not be read safely', 'warn', pkg.why);
     const lock = await readWorktreeFile(join(cwd, 'package-lock.json'), MAX_LOCKFILE_BYTES);
-    if (!lock.ok) return skipped(lock.why === 'missing' ? 'no package-lock.json, and only `npm ci` is run' : `package-lock.json is not usable (${lock.why})`, 'info');
+    if (!lock.ok) return lock.why === 'missing' ? refuse('there is no package-lock.json, and only npm ci is run', 'info') : refuse('package-lock.json could not be read safely', 'warn', lock.why);
     const lockTime = (await lstat(join(cwd, 'package-lock.json'))).mtimeMs;
     const modules = await lstat(join(cwd, 'node_modules')).catch(() => undefined);
-    if (modules && !modules.isSymbolicLink() && modules.isDirectory() && modules.mtimeMs >= lockTime) return skipped('node_modules is up to date');
-    const hosts = lockfileHosts(lock.text);
-    if (!hosts) return skipped('package-lock.json is not valid JSON', 'warn');
-    const allowed = allowedDomains(opts.allowDomains);
-    const refused = hosts.filter((h) => !hostAllowed(h, allowed));
-    if (refused.length > 0) return skipped(`package-lock.json takes packages from hosts outside the stage's network list (${refused.slice(0, 5).join(', ')})`, 'warn');
-    // Exit 0: ignored. 1: not ignored. 128: not a git folder at all (nothing to count a change against).
+    if (modules && (modules.isSymbolicLink() || !modules.isDirectory())) return refuse('node_modules is a symlink or not a folder');
+    if (modules && modules.mtimeMs >= lockTime) return skipped('node_modules is up to date', 'node_modules was already up to date, so Bulig installed no packages.');
+    const refusal = checkInstallFiles(pkg.text, lock.text, allowedInstallHosts(opts.allowDomains));
+    if (refusal) return refuse(refusal.why, 'warn', refusal.detail);
+    // Exit 0 and nothing else: 1 is "not ignored", 128 is "not a git folder" or "beyond a symbolic link".
     const ignored = await git(cwd, ['check-ignore', '-q', '--', 'node_modules/.package-lock.json']).catch(() => undefined);
-    if (ignored && ignored.code === 1) return skipped('git does not ignore node_modules, so it would count as part of the change', 'warn');
+    if (!ignored || ignored.code !== 0) return refuse('git does not ignore node_modules');
 
     dir = realpathSync(mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX)));
-    mkdirSync(join(dir, 'cache'));
-    mkdirSync(join(dir, 'gh'));
-    writeFileSync(join(dir, 'npmrc'), '');
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
+    const project = join(dir, 'project');
+    for (const sub of ['project', 'cache', 'gh', 'home']) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, 'npmrc-user'), '');
+    writeFileSync(join(dir, 'npmrc-global'), '');
+    // The text that was checked, not a second read of the folder: what npm gets is exactly what passed.
+    writeFileSync(join(project, 'package.json'), pkg.text);
+    writeFileSync(join(project, 'package-lock.json'), lock.text);
     const started = Date.now();
-    const result = await (opts.runner ?? spawnInstall)({ bin: 'npm', args: [...NPM_CI_ARGS], cwd, env: installEnv(opts.env ?? process.env, dir), timeoutMs }, opts.onSpawn);
-    if (result.ok) {
-      log.info(`worker-claude-code: installed packages in ${cwd} (${Math.round((Date.now() - started) / 100) / 10}s)`);
-      return { status: 'installed' };
-    }
-    log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${result.error}`);
-    return { status: 'failed', error: result.error };
+    const result = await (opts.runner ?? spawnInstall)({ bin: 'npm', args: [...NPM_CI_ARGS], cwd: project, env: installEnv(opts.env ?? process.env, dir), timeoutMs: opts.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS }, opts.onSpawn);
+    if (!result.ok) return failed(result.error);
+    await moveNodeModules(join(project, 'node_modules'), join(cwd, 'node_modules'));
+    log.info(`worker-claude-code: installed packages in ${cwd} (${Math.round((Date.now() - started) / 100) / 10}s)`);
+    return { status: 'installed', why: 'installed', note: 'Bulig installed the packages from package-lock.json before this stage (npm ci, no scripts).' };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${error}`);
-    return { status: 'failed', error };
+    return failed(err instanceof Error ? err.message : String(err));
   } finally {
     if (dir) await removeRunDir(dir, (line) => log.warn(line));
   }
@@ -1325,8 +1449,11 @@ export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
           }
           // Packages go in before Claude starts (ADR 0013). A failed install is a warning and the stage runs anyway. The install is a child of the
           // job like Claude is, so a cancel or a stop ends it, and the stage then does not start.
-          if (cfg.installPackages !== false) {
-            await installPackages(req.cwd, {
+          // The stage is told what happened (withInstallNote), also when nothing was installed.
+          let stageReq: StageRequest = req;
+          {
+            const installed = await installPackages(req.cwd, {
+              enabled: cfg.installPackages,
               timeoutMs: cfg.installTimeoutMs,
               allowDomains: cfg.allowDomains,
               runner: deps.installRunner,
@@ -1352,9 +1479,10 @@ export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
               ctx.emit('stage.failed', { stage: req.stage, error: 'the job is ending, so the stage did not start' }, jobId);
               return;
             }
+            stageReq = { ...req, prompt: withInstallNote(req.prompt, installed) };
           }
           let spawned: ChildProcess | undefined;
-          const out = await run(bin, buildArgs(req, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, buildClaudeEnv(process.env, cfg.passEnv), children, (child) => {
+          const out = await run(bin, buildArgs(stageReq, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, buildClaudeEnv(process.env, cfg.passEnv), children, (child) => {
             spawned = child;
             if (!jobId) return () => {};
             const set = byJob.get(jobId) ?? new Set<ChildProcess>();

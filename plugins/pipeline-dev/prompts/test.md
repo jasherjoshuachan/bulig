@@ -10,7 +10,7 @@ The approved scope. These are the only files that may be changed:
 
 Do this:
 
-1. Find how this project runs its checks (scripts/verify.sh, a test script in package.json, or similar) and run all of them. Packages are already installed. Do not pipe a check's output into another command (`npm test | tail`) unless the command starts with `set -o pipefail`: a pipe hides a failure.
+1. Find how this project runs its checks (scripts/verify.sh, a test script in package.json, or similar) and run all of them. The note from Bulig at the end of this prompt says whether the packages were installed for you; if they were not, install what you need first. Do not pipe a check's output into another command (`npm test | tail`) unless the command starts with `set -o pipefail`: a pipe hides a failure.
 2. Look at the new or changed code, opening files with the Read tool, not `cat`, `head` or `sed`. If it has no test, or the tests miss an obvious case, add them and run again.
 3. Do not change the code under test to make a test pass. If the code is wrong, report it.
 4. Test runners leave files behind (result folders, reports, caches). Before you finish, delete every file you created that the scope does not list. The commit step refuses the whole change if one is left. Folders git ignores, such as `node_modules`, are not part of the change: leave them.

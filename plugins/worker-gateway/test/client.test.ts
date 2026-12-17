@@ -175,7 +175,7 @@ describe('the worker, against a kernel that is just a script', () => {
     function installWorld(npmBody: string) {
       const w = makeWorld();
       writeFileSync(join(w.clone, 'package.json'), JSON.stringify({ name: 'x', dependencies: { a: '1.0.0' } }));
-      writeFileSync(join(w.clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' } } }));
+      writeFileSync(join(w.clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x' }, 'node_modules/a': { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: `sha512-${'A'.repeat(86)}==` } } }));
       writeFileSync(join(w.clone, '.gitignore'), 'node_modules/\n');
       gitSync(w.clone, 'config', 'user.email', 't@example.com');
       gitSync(w.clone, 'config', 'user.name', 'T');
@@ -205,7 +205,8 @@ describe('the worker, against a kernel that is just a script', () => {
       expect(result).toMatchObject({ outcome: 'completed' });
       const line = readFileSync(marker, 'utf8').trim();
       expect(line).toContain('ci --ignore-scripts --no-audit --no-fund');
-      expect(line.endsWith(join('work', 'stage-1'))).toBe(true);
+      expect(line.endsWith(join('work', 'stage-1'))).toBe(false); // npm runs in its own folder with a copy of the two files, not in the job folder
+      expect(existsSync(join(w.workdir, 'stage-1'))).toBe(false); // the stage folder is removed afterwards, node_modules with it
     });
 
     it('a failed install is only logged: the stage runs anyway', async () => {

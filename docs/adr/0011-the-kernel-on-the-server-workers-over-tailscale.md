@@ -126,6 +126,14 @@ The bar is **7 days and 10 real jobs with zero false warnings**. A real job is o
 
 **Addition, 19 Oct 2026 (after the deploy kit security review).** Jasher extended the server yes list to include a second unix user, `bulig-worker`, and a second systemd unit, `bulig-worker.service`. (The design first also named a shared group, `bulig-work`. It is no longer needed, because code crosses as a patch, so the design makes fewer changes than he approved.) This is a later addition to the four answers above. It does not change them.
 
+## In my words (Jasher)
+
+Bulig runs on its own, away from my own work, and must never slow down or reach anything else on the machine. So it gets its own users, its own database, a fenced worker and hard CPU and memory caps.
+
+It started on a shared server. That server is gone, and since late November the kernel and worker run in a Linux VM on my Mac. On 17 Dec I dropped the Mac worker. It would run on the same hardware, as me, with my home folder in reach, and add nothing a slot can't. The one fenced worker takes four stages at once instead.
+
+The gates stay on warnings until 7 days and 10 real jobs pass with zero false warnings. Then I look at the record and flip them myself.
+
 ## The house analogy
 
 We are moving the household into a flat in a shared building. Other families live there too, and some of them are paying clients, so the first rule is that we do not make noise in their rooms. The kernel is the landlord of our flat: it holds the book of who is in which room and keeps it safe. The workers are the people who do the work in the rooms. The VPS worker lives in the flat. The Mac worker comes over from next door by a private corridor (Tailscale), shows its own pass (the token), and works in a room the landlord gave it. (Since 17 Dec 2026 nobody comes over from next door. Next door turned out to be the same building, so the worker who lives in the flat got two more rooms instead.) If someone stops answering the landlord's knock for 30 seconds, the landlord takes back the key and gives the room to someone else, once. The gates are the house rules. Today they are notices on the wall. After a clean week they become locked doors, and only Jasher turns that key.

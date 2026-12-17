@@ -17,6 +17,14 @@ Every approval question names its stage, and an answer acts only if it names the
 - **The terminal names the stage in full.** The terminal channel prints `bulig approve <jobId> <kind> <stageId>` and `bulig deny <jobId> <stageId>`. The CLI requires the stage id, refuses a missing or different one before starting the kernel, and says which stage is open.
 - **Answers with no stage id are refused.** A Telegram card sent before this change has no reference. Its taps are treated as expired, and a grant or deny with no `stageId` from any channel changes nothing. This is the safe default: we cannot tell which question an old card belonged to. A job waiting on such a card gets a new answer by `/cancel` and `/retry`, or from the terminal.
 
+## In my words (Jasher)
+
+A yes has to answer the exact question the person saw. Before this, a button only said "approve a merge", so an old card could approve a newer merge. On 18 Oct that happened: a merge was refused, a new question opened, and a stale card in another chat approved it. Nobody who tapped it saw the refusal.
+
+Now every question names its stage, and an answer counts only for the stage that's open. The channel checks it, and the pipeline checks it again in case a channel doesn't.
+
+It costs something. `bulig approve` takes one more argument, and a job waiting on a card from before this change can't be approved from it. I accept that. Refusing an answer I can't match is safer than guessing.
+
 ## Consequences
 
 - The run above cannot repeat. The stale card is refused by the channel, and a channel that skipped the check would still be refused by the pipeline. `plugins/pipeline-dev/test/stale-card.test.ts` replays it, and fails if either check is removed.

@@ -116,6 +116,14 @@ sorted into true catches and false alarms. Moving to `enforce` is a separate cha
 
 "Drop the named-file route. File claims count only with a Read record, an Edit, or a kernel-checked diff." (17 Dec 2026, after three review rounds)
 
+## In my words (Jasher)
+
+The gate used to trust a list of changed files that the stage wrote about itself. Every review round found a new way to fake it, so the approach was wrong, not the checks. Now the kernel makes the list from its own git, and a stage can't touch it.
+
+I also dropped the "a command names the file" route. Three review rounds kept finding gaps in it. Now a file claim counts only with a Read, an Edit or a kernel-checked diff.
+
+The cost is more flags: a stage that used `cat` instead of Read shows as unverified. The gate stays on warn until the bar in 0011 is met, and enforcing is a separate yes from me.
+
 ## The house analogy
 
 Today the inspector asks the builder for a list of rooms he painted, and checks the list for signs of forgery: crossed-out lines, odd

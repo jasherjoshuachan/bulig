@@ -361,95 +361,15 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
 }
 
 /**
- * Shell text that can hide or reorder a command, so a command with any of it never backs a file by name: a quote, a backtick, a
- * backslash (a continuation joins two lines), `$`, `<` and `>` (a redirect writes, a here-doc body is text), a line break, `;`, `#`,
- * `||`, a lone `&`, and any character outside printable ASCII (a shell does not split a word on a no-break space, but `words()` does).
- * Only `&&` and `|` are left, and they are the only places the command is split.
+ * Is `path` the file of a successful read or edit record, or printed by a successful git diff of a file the kernel lists as changed?
+ * A shell command that merely names the file backs nothing: `cat src/a.ts` and `ls src/a.ts` look the same to a gate that reads text.
  */
-const SHELL_TEXT = /['"`\\$<>\r\n;#]|\|\||[^\x20-\x7e]/;
-const plainWord = String.raw`[\w@%+=:,./~-]+`;
-/** A path that leaves the worktree: absolute, under `~`, or with a `..` part. Its ending is not the claimed file's. */
-const leavesWorktree = (w: string) => w.startsWith('/') || w.startsWith('~') || w.split('/').includes('..');
-const CD = new RegExp(`^cd\\s+${plainWord}$`);
-const isCd = (seg: string) => CD.test(seg) && !leavesWorktree(seg.slice(3).trim());
-
-/** The pattern or script of grep and sed is the first word that is not an option, or the word after `-e` or `-f`; it is never a file. */
-function operands(args: string[], takesNext: RegExp, given: RegExp): string[] {
-  const out: string[] = [];
-  let haveScript = false;
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!;
-    if (w.startsWith('-')) {
-      if (takesNext.test(w)) {
-        i++;
-        haveScript = true;
-      } else if (given.test(w)) haveScript = true;
-    } else if (!haveScript) haveScript = true;
-    else out.push(w);
-  }
-  return out;
-}
-
-/** Long options of the readers that take no value. Any other long option written without `=` may take the next word as its value, so the command is not understood. */
-const NO_VALUE_LONG = /^--(?:recursive|line-number|ignore-case|invert-match|count|files-with-matches|no-filename|with-filename|fixed-strings|extended-regexp|word-regexp|quiet|silent|number|show-all|lines|bytes|words|chars|brief|unified|text|no-messages)$/;
-/** Short options of grep and diff that take the next word as a value, other than grep's -e and -f. */
-const SHORT_WITH_VALUE = /^-[A-Za-z]*[ABCDdmxIFLSXUWY]$/;
-
-/** The words of this segment that are files it reads or runs, never an option or an option's value. Empty for a command that is not a reader. */
-function readOperands(seg: string): string[] {
-  if (/^\w+=/.test(seg)) return [];
-  const [cmd = '', ...args] = words(seg);
-  // An option whose value could be the name is not understood: fail closed.
-  const reader = /^(?:cat|head|tail|wc|diff|grep|sed)$/.test(cmd);
-  if (reader && args.some((w) => (/^--[\w-]+$/.test(w) && !NO_VALUE_LONG.test(w) && !(cmd === 'grep' && /^--(?:regexp|file)$/.test(w))) || ((cmd === 'grep' || cmd === 'diff') && SHORT_WITH_VALUE.test(w)))) return [];
-  const plain = args.filter((w) => !w.startsWith('-'));
-  if (cmd === 'cat' || cmd === 'head' || cmd === 'tail' || cmd === 'wc' || cmd === 'diff') return plain;
-  if (cmd === 'grep') return operands(args, /^-(?:[A-Za-z]*[ef]|-regexp|-file)$/, /^--(?:regexp|file)=/);
-  // `sed -n` only: any option that can edit in place (`-i`, `--in-place`) refuses it.
-  if (cmd === 'sed' && args[0] === '-n' && !args.some((w) => /^-[A-Za-z]*i|^--in-place/.test(w))) return operands(args, /^-(?:[A-Za-z]*[ef]|-expression|-file)$/, /^--(?:expression|file)=/);
-  // A test or build command has options of every kind, so only the words before its first option, or after a lone `--`, are operands.
-  if (isTestCommand(seg) || isBuildCommand(seg)) {
-    let operand = true;
-    return [cmd, ...args].filter((w) => {
-      if (w === '--') operand = true;
-      else if (w.startsWith('-')) operand = false;
-      else return operand;
-      return false;
-    });
-  }
-  return [];
-}
-
-/**
- * Does a command read or run this file by name? Structure, fail closed:
- * - no shell text that could hide or reorder a command (see SHELL_TEXT), and under the worker's cut length;
- * - split on `&&` and `|` only: before the segment that names the file, only `cd <one plain word>`; after it, only `head` or `tail` with a line count;
- * - that segment is a reader (cat, head, tail, `sed -n`, grep, wc, diff) or a test or build command, and the name is one of its operands:
- *   not an option, not an option's value (`--exclude=src/a.ts`), and not the pattern of grep or the script of sed.
- * So `cd pkg && cat src/a.ts | head -50` counts, and `ls src/a.ts`, `echo x; cat src/a.ts` and `grep src/a.ts README.md` do not.
- */
-function namedByReader(command: string, want: string): boolean {
-  if (command.length >= CUT_AT || SHELL_TEXT.test(command) || /&/.test(command.replace(/&&/g, ' '))) return false;
-  const segs = command.split(/&&|\|/).map((seg) => seg.trim());
-  if (segs.some((seg) => !seg)) return false;
-  return segs.some((seg, i) => {
-    if (!segs.slice(0, i).every(isCd) || !segs.slice(i + 1).every((x) => FILTER.test(x))) return false;
-    return readOperands(seg).some((w) => {
-      if (leavesWorktree(w)) return false;
-      const n = normal(w);
-      return n === want || n.endsWith(`/${want}`);
-    });
-  });
-}
-
-/** Is `path` the file of this record, or named by a reader's command, or printed by a git diff of a file the kernel lists as changed? */
 function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string> | undefined): boolean {
   if (!rec.ok) return false;
   const want = normal(path);
   const have = normal(rec.target);
   if (rec.kind === 'read' || rec.kind === 'edit') return samePath(have, want);
   if (rec.kind !== 'run') return false;
-  if (namedByReader(rec.target, want)) return true;
   // A successful `git diff <base> HEAD` showed every file it printed a header for. A `--stat` prints no headers, so it shows none.
   // The header must also be a file the kernel says the job changed: what the command printed is the stage's own text, the list is not.
   return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));

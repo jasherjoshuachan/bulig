@@ -76,8 +76,7 @@ A `git diff` or `git show` record backs a file claim only if **both** are true:
 2. that exact header path, not the claim's text, is in `changedPaths` (what the job really changed, from the kernel).
 
 A header for a file outside `changedPaths` never counts, whatever else the turn did. A `stage.completed` with no `changedPaths` (an
-older worker, a list over the cap, a source the gate does not trust) gets no diff route at all: those claims need a read, an edit or a
-command that names the file.
+older worker, a list over the cap, a source the gate does not trust) gets no diff route at all: those claims need a read or an edit.
 
 Once this ships, the text checks that guard the header route have nothing left to guard. `inDoubt`, `runsGitConfig`, the `DIFF_PROGRAM`
 and `DIFF_CONFIG_FILE` patterns and the `evidence-doubt` record are removed in the same PR, with their tests. The parts that decide
@@ -86,31 +85,25 @@ whether a command is a diff at all (`printedByGitDiff`, the head and tail line-c
 
 ### A command that names the file
 
-A file claim is also backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
-real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it is, `enforce` would let a stage back a file claim
+A file claim used to be backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
+real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it was, `enforce` would let a stage back a file claim
 without reading it, by naming it.
 
-**Decided (Jasher, 17 Dec 2026), made stricter after review round 1:** a name in a command counts only when the command prints or runs the
-file, and the check reads the command's structure and fails closed. In plain words:
+**Decided (Jasher, 17 Dec 2026, after three review rounds found bypasses in the narrowed rule):** no shell command backs a file claim.
+Only a Read, an Edit, or a kernel-checked diff does. In plain words, a file claim is backed by one of:
 
-- The command must be plain. Any quote or backtick, backslash, `$`, `<` or `>` (so no redirect and no here-doc), `#`, line break, `;`, `||`
-  or lone `&`, any character outside printable ASCII (a no-break space splits a word in the gate but not in a shell), or a length of 299
-  characters or more, and the route is off for that command. Only `&&` and `|` split it. Each of those
-  characters can run, hide or reorder a command, so a quoted `echo 'x; cat src/a.ts'` or a `cat /dev/null > src/a.ts` never counts.
-- Before the reader only `cd <one plain word>` may stand. After it only `head` or `tail` with a line count. So
-  `cd pkg && cat src/a.ts | head -50` counts, and `echo x && cat src/a.ts` and `cat src/a.ts && echo done` do not.
-- The reader is `cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`, or a test or build command (`isTestCommand`, `isBuildCommand`).
-  A segment led by `VAR=...` never counts. In a test or build command only the words before its first option, or after a lone `--`, can
-  be the file, so `pnpm test -t src/a.ts` and `vitest run --root src/a.ts` back nothing.
-- The file must be inside the worktree: a path or `cd` word that starts with `/` or `~`, or has a `..` part, never counts, so
-  `cat ../src/a.ts` and `cd /etc && cat src/a.ts` are not `src/a.ts` of this job.
-- The name must be an operand of the reader: not an option, not an option's value (`--exclude=src/a.ts`), and not the pattern of `grep`
-  or the script of `sed -n` (the first word that is not an option, or the word after `-e` or `-f`). `grep src/a.ts README.md` names a
-  pattern, so it backs nothing. A grep or diff option that takes the next word as its value (`-A 3`, `--include x`, `diff -x x`) is not
-  understood, so the command backs nothing.
+- a successful Read record of that file;
+- a successful Edit record of that file;
+- a successful `git diff` or `git show` record whose header path matches the claim and is also in the kernel's `changedPaths`.
 
-The cost is false alarms on honest commands such as `cat src/a.ts && echo done` or `cat src/a.ts 2>&1`: one extra line in `warn`. The
-rejected option was to keep the rule and accept that `enforce` checks contact with a file, not a read of it.
+`cat`, `grep`, `head`, `pnpm test src/a.ts` and every other command that names the file count for nothing, and so do the test and
+build commands, for file claims (they still back test and build claims). A failed record backs nothing.
+
+The rejected option was a narrowed rule: a name counts only inside a reader (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`, or a
+test or build command) in a plain command. Each review round found a new bypass (quoted splits, redirects, option values, here-docs,
+paths outside the worktree, no-break spaces), and the guards refused the common quoted forms anyway, so it cost false alarms and still
+left a parser to attack. The cost of dropping the route is the same kind of false alarm: a stage that read a file with `cat` instead of
+the Read tool is unverified for it. The one-week read should count those.
 
 ### Then enforce
 
@@ -120,6 +113,8 @@ sorted into true catches and false alarms. Moving to `enforce` is a separate cha
 ## Jasher's words (17 Dec 2026)
 
 "Approve ADR 0012, with the recommended fix for the named-file route."
+
+"Drop the named-file route. File claims count only with a Read record, an Edit, or a kernel-checked diff." (17 Dec 2026, after three review rounds)
 
 ## The house analogy
 

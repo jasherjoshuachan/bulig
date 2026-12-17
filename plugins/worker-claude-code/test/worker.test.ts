@@ -1195,7 +1195,6 @@ describe('a job that ends while its stage is still starting (slow store)', () =>
     const event = (type: string, payload: unknown, jobId = 'j1'): BuligEvent => ({ id: `e-${type}`, seq: 1, type, jobId, source: 'test', payload, at: new Date().toISOString() });
     return { w, handlers, emitted, reads, event };
   }
-  const tick = () => new Promise((r) => setTimeout(r, 20));
 
   it('does not start Claude when the cancel came in while the job was being read, even though the read says running', async () => {
     const mark = join(tmp(), 'never.log');
@@ -1203,7 +1202,7 @@ describe('a job that ends while its stage is still starting (slow store)', () =>
     const t = bare();
     try {
       const stage = t.handlers.get('stage.requested')!(t.event('stage.requested', req({ prompt: 'FAKE:term', stage: 'build', mode: 'edit' })));
-      await tick();
+      await waitFor(() => t.reads.length === 1); // the read starts after the base is read (#99), which takes a few git calls
       expect(t.reads).toHaveLength(1);
       // The cancel is announced while the read is out. No Claude exists yet, so there is nothing to stop.
       t.handlers.get('job.status')!(t.event('job.status', { from: 'running', to: 'cancelled' }));
@@ -1227,7 +1226,7 @@ describe('a job that ends while its stage is still starting (slow store)', () =>
     const t = bare();
     try {
       const stage = t.handlers.get('stage.requested')!(t.event('stage.requested', req({ prompt: 'FAKE:term', stage: 'build', mode: 'edit' })));
-      await tick();
+      await waitFor(() => t.reads.length === 1);
       t.handlers.get('job.status')!(t.event('job.status', { from: 'running', to: 'cancelled' }, 'other-job'));
       t.reads[0]!.resolve({ id: 'j1', status: 'running' });
       await waitFor(() => existsSync(mark) && /PID/.test(readFileSync(mark, 'utf8')));
@@ -1245,7 +1244,7 @@ describe('a job that ends while its stage is still starting (slow store)', () =>
   it('leaves the stage running, for the next start to pick up, when the job cannot be read because the worker is shutting down', async () => {
     const t = bare();
     const stage = t.handlers.get('stage.requested')!(t.event('stage.requested', req({ stage: 'build', mode: 'edit' })));
-    await tick();
+    await waitFor(() => t.reads.length === 1);
     await t.w.stop?.();
     t.reads[0]!.reject(new Error('Store call "jobs" came after the kernel stopped'));
     await stage;
@@ -1255,7 +1254,7 @@ describe('a job that ends while its stage is still starting (slow store)', () =>
   it('fails the stage, rather than leaving it running for good, when the job cannot be read', async () => {
     const t = bare();
     const stage = t.handlers.get('stage.requested')!(t.event('stage.requested', req({ stage: 'build', mode: 'edit' })));
-    await tick();
+    await waitFor(() => t.reads.length === 1);
     t.reads[0]!.reject(new Error('Store call "jobs" did not finish within 30000 ms'));
     await stage;
     expect(t.emitted).toHaveLength(1);

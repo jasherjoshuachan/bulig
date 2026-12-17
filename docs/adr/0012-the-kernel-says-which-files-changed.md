@@ -76,8 +76,7 @@ A `git diff` or `git show` record backs a file claim only if **both** are true:
 2. that exact header path, not the claim's text, is in `changedPaths` (what the job really changed, from the kernel).
 
 A header for a file outside `changedPaths` never counts, whatever else the turn did. A `stage.completed` with no `changedPaths` (an
-older worker, a list over the cap, a source the gate does not trust) gets no diff route at all: those claims need a read, an edit or a
-command that names the file.
+older worker, a list over the cap, a source the gate does not trust) gets no diff route at all: those claims need a read or an edit.
 
 Once this ships, the text checks that guard the header route have nothing left to guard. `inDoubt`, `runsGitConfig`, the `DIFF_PROGRAM`
 and `DIFF_CONFIG_FILE` patterns and the `evidence-doubt` record are removed in the same PR, with their tests. The parts that decide
@@ -86,15 +85,25 @@ whether a command is a diff at all (`printedByGitDiff`, the head and tail line-c
 
 ### A command that names the file
 
-A file claim is also backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
-real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it is, `enforce` would let a stage back a file claim
+A file claim used to be backed by any successful command with the file's name as a word (`touches` in `claims.ts`). `cat src/a.ts` is a
+real look, but so is `ls src/a.ts` or `echo src/a.ts` by that rule. Left as it was, `enforce` would let a stage back a file claim
 without reading it, by naming it.
 
-**Decided (Jasher, 17 Dec 2026):** a name in a command counts only when the command prints or runs the file: a short list of readers
-(`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`) plus the test and build commands the gate already knows (`isTestCommand`,
-`isBuildCommand`). The name must sit in a segment (a part between `;`, `&&`, `||` or `|`) whose command is one of those, so `echo x; cat src/a.ts`
-counts and `cat x; echo src/a.ts` does not. A segment led by `VAR=...` or past the 300-character cut never counts. The rejected option was to keep the rule and accept that `enforce` checks
-contact with a file, not a read of it.
+**Decided (Jasher, 17 Dec 2026, after three review rounds found bypasses in the narrowed rule):** no shell command backs a file claim.
+Only a Read, an Edit, or a kernel-checked diff does. In plain words, a file claim is backed by one of:
+
+- a successful Read record of that file;
+- a successful Edit record of that file (the worker files Write, MultiEdit and NotebookEdit as edits too);
+- a successful `git diff` or `git show` record whose header path matches the claim and is also in the kernel's `changedPaths`.
+
+`cat`, `grep`, `head`, `pnpm test src/a.ts` and every other command that names the file count for nothing, and so do the test and
+build commands, for file claims (they still back test and build claims). A failed record backs nothing.
+
+The rejected option was a narrowed rule: a name counts only inside a reader (`cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`, or a
+test or build command) in a plain command. Each review round found a new bypass (quoted splits, redirects, option values, here-docs,
+paths outside the worktree, no-break spaces), and the guards refused the common quoted forms anyway, so it cost false alarms and still
+left a parser to attack. The cost of dropping the route is the same kind of false alarm: a stage that read a file with `cat` instead of
+the Read tool is unverified for it. The one-week read should count those.
 
 ### Then enforce
 
@@ -104,6 +113,8 @@ sorted into true catches and false alarms. Moving to `enforce` is a separate cha
 ## Jasher's words (17 Dec 2026)
 
 "Approve ADR 0012, with the recommended fix for the named-file route."
+
+"Drop the named-file route. File claims count only with a Read record, an Edit, or a kernel-checked diff." (17 Dec 2026, after three review rounds)
 
 ## The house analogy
 
@@ -146,7 +157,9 @@ inspector's own eyes.
 - **Diffing the pushed commit.** #95 first proposed diffing what the stage pushed. The kernel commits and pushes after the gates run,
   and a commit spans earlier stages too, so the job folder after `applyPatch` is both earlier and more exact.
 
-## Assumed (to confirm)
+## Defaults set at acceptance
+
+These were open when the record was proposed and stand as written. Changing one needs a new record.
 
 - Cutting `changedPaths` at the 20,000-path patch limit.
 - Removing the doubt logic in the same PR rather than a later one.

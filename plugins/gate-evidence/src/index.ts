@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
-import { checkClaims, clean, evidenceLines, evidenceSummary, findClaims, parseRecords, parseRepoFacts, type EvidenceRecord, type Finding } from './claims.ts';
+import { checkClaims, clean, evidenceLines, evidenceSummary, findClaims, parseChangedPaths, parseRecords, parseRepoFacts, type EvidenceRecord, type Finding } from './claims.ts';
 
 export {
   CLAIM_PATTERNS,
@@ -12,6 +12,7 @@ export {
   isModuleRef,
   isTestCommand,
   packageOf,
+  parseChangedPaths,
   parseRecords,
   parseRepoFacts,
   type Claim,
@@ -65,7 +66,7 @@ export default definePlugin({
     const sources = new Set(cfg.evidenceSources ?? ['worker-claude-code']);
 
     ctx.on('stage.completed', (e: BuligEvent) => {
-      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown };
+      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown; changedPaths?: unknown };
       const stage = String(p.stage ?? '');
       const result = typeof p.result === 'string' ? p.result : '';
       // The same fields the pipeline reads from stage.completed, and nothing it does not need.
@@ -78,7 +79,8 @@ export default definePlugin({
       const records: EvidenceRecord[] = trusted ? parseRecords(p.evidence) : [];
       // The worktree facts are believed only from a trusted source, the same rule as the records: the in-process worker, or the gateway,
       // which emits a remote worker's result only after its token and the stage's lease check out. Without facts every path needs a record.
-      const findings = checkClaims(findClaims(result, stage), records, trusted ? parseRepoFacts(p.repoFacts) : undefined);
+      // The kernel's list of changed files gets the same rule: only a header for a file on it backs a claim, and with no list no header does.
+      const findings = checkClaims(findClaims(result, stage), records, trusted ? parseRepoFacts(p.repoFacts) : undefined, trusted ? parseChangedPaths(p.changedPaths) : undefined);
       const shown = findings.slice(0, MAX_SHOWN).map(line);
       if (findings.length > MAX_SHOWN) shown.push(`Unverified: ... and ${findings.length - MAX_SHOWN} more claims with no record`);
       const summary = evidenceSummary(records);

@@ -1178,7 +1178,7 @@ describe('review round 2: structure, not examples', () => {
 
 // Opus gate on b8e1cb7: the "confirm" exemption ends at the first clause break after the verb.
 describe('review round 3: what a confirm line asks to confirm, and what it says after', () => {
-  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
 
   it('a result echoed after the confirm clause is a report', () => {
     for (const t of [
@@ -1243,7 +1243,7 @@ describe('review round 3: what a confirm line asks to confirm, and what it says 
 
 // Round 4 (Jasher, 18 Dec 2026): "flip the default for confirm lines and drop the 'nothing I' exemption".
 describe('review round 4: an instruction line is skipped only when nothing but end or another step follows', () => {
-  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
   const step = '- Run `npm test` and confirm all tests pass';
 
   it('anything report-like after the confirm object makes the line a report', () => {
@@ -1340,7 +1340,7 @@ describe('review round 4: "nothing I <verb>" is a change claim again', () => {
 
 // Opus gate on e156378: what follows an instruction line, on the next line, and a shell comment or heredoc.
 describe('review round 5: what follows an instruction line', () => {
-  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
   const step = '- Run `npm test` and confirm all tests pass.';
 
   it('a following sentence is a plan only when it is itself a step, with nothing report-like after a break', () => {
@@ -1424,5 +1424,96 @@ describe('review round 5: a shell comment or heredoc is not shell quoting', () =
     expect(r).toHaveLength(1);
     expect(r[0]!.reason).toContain('could not read');
     expect(r[0]!.reason).not.toContain('hides');
+  });
+});
+
+// Opus gate on c8d9353: the instruction skip is for plan and critique stages only, and three more leaks.
+describe('review round 6: the instruction skip belongs to the stages that plan', () => {
+  const flagged = (text: string, stage: string) => checkClaims(findClaims(text, stage), []);
+
+  it('in plan and critique an honest instruction line is skipped', () => {
+    for (const stage of ['plan', 'critique']) {
+      for (const t of ['2. Confirm all tests pass.', 'Run `npm test`, then confirm all tests pass.', 'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', '- Check all tests pass']) {
+        expect(flagged(t, stage), `${stage}: ${t}`).toEqual([]);
+      }
+    }
+  });
+  it('in build, test, review and docs every instruction-looking line is read as normal text', () => {
+    for (const stage of ['build', 'test', 'review', 'docs']) {
+      for (const t of ['2. Confirm all tests pass.', 'Run `npm test`, then confirm all tests pass.', 'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', '- Check all tests pass', '- Run `npm run build` and confirm the build passes']) {
+        expect(flagged(t, stage).length, `${stage}: ${t}`).toBeGreaterThan(0);
+      }
+    }
+    expect(flagged('**Verification:** run `npm test` and confirm all tests pass.\n**Result:** all green, 23/23.', 'build').length).toBeGreaterThan(0);
+  });
+  it('flags 4 and 6 of the original replay stay fixed (they are plan lines)', () => {
+    expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.", 'plan')).toEqual([]);
+    expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.', 'plan')).toEqual([]);
+  });
+
+  describe('in a plan stage: a step is an imperative with an object, never a noun or a result', () => {
+    const step = '- Run `npm test` and confirm all tests pass.';
+    it('a following "Check passed." or "Review complete." is a result', () => {
+      for (const t of [`${step} Check passed.`, `${step} Review complete.`, `${step} Check 12/12.`, `${step} Review done.`, `${step} Check OK.`, `${step} Check`, `${step} Check ✅`, `${step} Check all 12 passed.`, '1. Run `npm test` and confirm all tests pass.\n   Check passed.']) {
+        expect(flagged(t, 'plan').length, t).toBeGreaterThan(0);
+      }
+    });
+    it('"Check the logs." and "Review the diff." stay steps', () => {
+      for (const t of [`${step} Check the logs.`, `${step} Review the diff.`, `${step} Then check the build output.`, '1. Run `npm test` and confirm all tests pass.\n   Check the logs.']) {
+        expect(flagged(t, 'plan'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('in a plan stage: a result line at the same level belongs to the item above', () => {
+    it('a labelled or counted line next to it makes it a report', () => {
+      for (const t of [
+        '**Verification:** run `npm test` and confirm all tests pass.\n**Result:** all green, 23/23.',
+        'Verification: run `npm test` and confirm all tests pass.\nResult: 23/23.',
+        '- Run `npm test` and confirm all tests pass\n- Result: all 23 pass',
+        'Run `npm test` and confirm all tests pass.\nAll 23 pass.',
+        '- Run `npm test` and confirm all tests pass\n- Status: green',
+        '- Run `npm test` and confirm all tests pass\n- Outcome: ok ✅',
+      ]) {
+        expect(flagged(t, 'plan').length, t).toBeGreaterThan(0);
+      }
+    });
+    it('another step, or a plain plan line, keeps it skipped', () => {
+      for (const t of [
+        '- Run `npm test` and confirm all tests pass\n- Update the README',
+        'Run `npm test` and confirm all tests pass.\nNext, review the diff.',
+        '- Run `npm test` and confirm all tests pass\n- Confirm the build passes',
+        '- Run `npm test` and confirm all tests pass\n- Risks: low, comments only.',
+        '- Run `npm test` and confirm all tests pass\n\nResult: all green.',
+      ]) {
+        expect(flagged(t, 'plan'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('node_modules in a list with any second object is not the whole object (all stages)', () => {
+    it('flags', () => {
+      for (const t of [
+        'I removed `node_modules` and the stray `console.log` from `src/clamp.js`.',
+        'I removed node_modules and the debug logging in src/range.js.',
+        'Cleaned up: I deleted `node_modules` and the leftover `README.md` example.',
+        'I removed `node_modules` and the unused import.',
+        'I deleted node_modules, the stale lockfile entry and the debug line.',
+        'I removed node_modules and a leftover test file.',
+      ]) {
+        expect(flagged(t, 'build'), t).toHaveLength(1);
+      }
+    });
+    it('the folder alone, or with an adverb, still is not', () => {
+      for (const t of ['I removed `node_modules` afterward.', 'I removed node_modules again since it is outside the scope.', 'I deleted the node_modules folder I created.']) {
+        expect(flagged(t, 'build'), t).toEqual([]);
+      }
+    });
+  });
+
+  it('a clause trailing the confirm object is read: "... confirm it passes now that `src/parse.ts` has been fixed."', () => {
+    expect(flagged('Re-run `npm test` and confirm it passes now that `src/parse.ts` has been fixed.', 'plan').length).toBeGreaterThan(0);
+    expect(flagged('Run `npm test` and confirm all tests pass after the refactor.', 'plan')).toEqual([]);
+    expect(flagged('Run `npm test` and confirm all tests pass because the fixtures are shared.', 'plan')).toEqual([]);
   });
 });

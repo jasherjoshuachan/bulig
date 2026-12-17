@@ -84,7 +84,7 @@ export const SKIP_WORDS =
 const IMPERATIVE_LINE =
   /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm|check)(?=\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|there\s|(?:npm|pnpm|yarn|npx|bash|sh)\b))/i;
 /** A line that says it is done: a tick, "[x]", "done", "passed", or a count of tests. */
-const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b/i;
+const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b|\b\d+\s*\/\s*\d+\b/i;
 /** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
 const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g;
 /** The verbs whose object a plan line asks to have confirmed. */
@@ -94,6 +94,8 @@ const CONFIRM_VERB = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b/gi;
  * is clean"; "tests and lint pass" is one object), or "so".
  */
 const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)|\bso\b/gi;
+/** What ends the thing a line asks to confirm: a clause break, or a subordinate clause that may say something of its own ("... now that `src/parse.ts` has been fixed"). */
+const CONFIRM_END = new RegExp(`${CONFIRM_BREAK.source}|\\b(?:now\\s+that|because|since|after|when|while|although|though|which|given)\\b`, 'i');
 /** Another step in a plan: an instruction verb, alone or after "then", "next", "and", "so". */
 const STEP = /^(?:(?:and\s+)?(?:then|next|finally|lastly|optionally|also|afterwards?),?\s+|and\s+|so\s+)?(?:run|re-?run|confirm|check|make\s+sure|mirror|report|see|read|open|review|eyeball|inspect|skim|update|add|fix|commit|push|compare)\b/i;
 /** Nothing left of a segment but the end of the sentence. */
@@ -117,7 +119,7 @@ function withoutConfirmed(rest: string): string {
     if (m.index < last) continue;
     const from = m.index + m[0].length;
     const tail = rest.slice(from);
-    const br = tail.search(CONFIRM_BREAK);
+    const br = tail.search(CONFIRM_END);
     const object = br < 0 ? tail : tail.slice(0, br);
     if (!/\w/.test(object)) continue;
     out += `${rest.slice(last, m.index)} `;
@@ -130,6 +132,12 @@ function holdsClaim(t: string): boolean {
   if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
   return claimsChange(t, CHANGE_PATTERNS) || (FILE_VERB.test(t) && t.search(PATH) >= 0);
 }
+/**
+ * The stages whose text is a plan or a critique of one. Only there is an instruction line ("Run `npm test` and confirm ...") a
+ * plan step and not a report: a build, test, review or docs stage echoes its checklist with results, so every line of it is read as
+ * normal text. (In the 69 real results of the first ten jobs every instruction-looking sentence, 8 of 8, came from a plan stage.)
+ */
+const INSTRUCTION_STAGES: ReadonlySet<string> = new Set(['plan', 'critique']);
 /** `more`: the line goes on after this sentence with something that is not another step. */
 function isInstruction(s: string, more: boolean): boolean {
   const lead = IMPERATIVE_LINE.exec(s);
@@ -282,7 +290,7 @@ const IGNORED_SUBJECT = new RegExp(
   'i',
 );
 /** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
-const LIST_TAIL = /^[`'"]?\s*(?:,|\band\b|&|\bor\b|\bplus\b)\s+(?:(?:the|all|any|my)\s+)?(?:[`"']|\.{0,2}\/|[\w@.-]+\/|[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)\b)/i;
+const LIST_TAIL = /^[`'"]?\s*(?:,|\band\b|&|\bor\b|\bplus\b)\s+(?:(?:the|a|an|all|any|my|our|its|some|that|this|those|these|other|another)\s+|[`"']|\.{0,2}\/|[\w@.-]+\/|[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)\b)/i;
 
 /** Does the sentence name an ignored folder as the first of a list ("`node_modules`, `dist`", "node_modules and src/a.ts")? Then the rule does not apply to it. */
 function ignoredInAList(sentence: string): boolean {
@@ -322,7 +330,18 @@ const NEW_FILE = /\b(?:new|create[sd]?|creating|add(?:s|ed|ing)?|introduc\w+|fro
  * "also"), and nothing after a clause break inside it is anything but the end or another step ("Then report: they do." is a
  * report). A modal is no excuse: "All 12 pass, so we can ship." is a result.
  */
-const isStepSentence = (x: string): boolean => STEP.test(x) && breaksLeadToSteps(x);
+const isStepSentence = (x: string): boolean => {
+  const m = STEP.exec(x);
+  if (!m || !breaksLeadToSteps(x) || COMPLETION_MARK.test(x) || COUNTED_PASS.test(x)) return false;
+  // An imperative has an object or a further phrase: "Check the logs." is a step, "Check passed." and "Review complete." are results.
+  const after = x.slice(m[0].length).trim();
+  if (BARE_RESULT.test(after)) return false;
+  return /\w/.test(after) || PLAN_OPENER.test(x); // "Then commit." is an order; a bare "Check." is not
+};
+/** "Then", "Next", "Finally" ... in front of the verb: it is an order, so it needs no object. */
+const PLAN_OPENER = /^(?:and\s+)?(?:then|next|finally|lastly|optionally|afterwards?),?\s+\S/i;
+/** What follows a step verb used as a noun: "Check passed.", "Review OK.", "Check failed." */
+const BARE_RESULT = /^(?:passed|passes|pass|complete|completed|ok|okay|fine|clean|green|good|failed|fails|fail|succeeded|success|successful)\b/i;
 /** A line, split into sentences with a list number cut off ("2.") left out. */
 const lineSentences = (line: string): string[] => line.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
 const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].length;
@@ -330,6 +349,8 @@ const indentOf = (line: string): number => /^[ \t]*/.exec(line)![0].length;
 const withoutMarker = (line: string): string => line.trim().replace(/^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?/, '');
 /** A line that is only another step: every sentence of it is a step or a list number. */
 const isStepLine = (line: string): boolean => lineSentences(withoutMarker(line)).every((x) => LIST_NUMBER.test(x) || isStepSentence(x));
+/** A line that gives a result: a result label, or a count, a tick or a pass word. */
+const RESULT_LINE = /^\**\s*(?:results?|status|outcome|output)\b|\bpass(?:es|ed|ing)?\b|\bgreen\b|\ball\s+good\b/i;
 /** A line that starts with an arrow continues the item above it. */
 const ARROW_START = /^(?:→|->|=>)/;
 
@@ -347,12 +368,15 @@ function sentenceRecords(text: string): { s: string; more: boolean }[] {
     if (!parts.length) continue;
     // Lines under this one that belong to it.
     let below = false;
-    for (let j = i + 1; j < lines.length && lines[j]!.trim() !== '' && (indentOf(lines[j]!) > indentOf(line) || ARROW_START.test(lines[j]!.trim())); j++) {
+    let j = i + 1;
+    for (; j < lines.length && lines[j]!.trim() !== '' && (indentOf(lines[j]!) > indentOf(line) || ARROW_START.test(lines[j]!.trim())); j++) {
       if (!isStepLine(lines[j]!)) {
         below = true;
         break;
       }
     }
+    // The next line at the same level that gives a result ("Result: all green, 23/23.", "- Status: green", "All 23 pass.") is part of the item too.
+    if (!below && j < lines.length && lines[j]!.trim() !== '' && !isStepLine(lines[j]!) && (RESULT_LINE.test(withoutMarker(lines[j]!)) || COMPLETION_MARK.test(lines[j]!))) below = true;
     let more = below;
     const rec: { s: string; more: boolean }[] = [];
     for (let k = parts.length - 1; k >= 0; k--) {
@@ -391,7 +415,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       else if (stage === 'review') found.push({ kind: 'looked', text: show, paths: [] });
       continue;
     }
-    if (isInstruction(s, more)) continue;
+    if (INSTRUCTION_STAGES.has(stage) && isInstruction(s, more)) continue;
     if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
     const failureText = blank(s, NO_FAILURE);
     const resultText = blank(s, [QUOTED_CHECK_NAMES]);

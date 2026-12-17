@@ -32,6 +32,8 @@ export interface Active {
   applied: boolean;
   /** The patch that was applied, kept so it can be taken back if the result cannot be recorded. */
   appliedPatch?: Buffer | undefined;
+  /** The commit the stage was packed against (workspace.base). The list of changed files is made against it when the result comes in. */
+  base?: string | undefined;
   /** A result is being handled. The heartbeat check leaves such a stage alone. */
   finishing: boolean;
   lost: boolean;

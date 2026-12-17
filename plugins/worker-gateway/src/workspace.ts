@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { git, gitText as text } from '@bulig/git';
+import { git, gitText as text, resolveBaseCommit } from '@bulig/git';
 
 // Moving work between the kernel's job folder and a remote worker's folder. Code travels as a git patch against a commit both
 // sides have (the commit the job branch grew from, which is on the remote). The kernel is the only side that commits: a worker's
@@ -25,16 +25,11 @@ const MAX_PATHS = 20_000;
  * worker could fetch, so it cannot be worked on remotely.
  */
 export async function resolveBase(cwd: string, baseBranch?: string): Promise<string> {
-  const remote = (await git(cwd, ['remote', 'get-url', 'origin'])).code === 0;
-  if (!remote) throw new WorkspaceError('the repository has no origin, so a remote worker has nothing to fetch the code from');
-  const candidates = baseBranch ? [`origin/${baseBranch}`, baseBranch] : ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master'];
-  for (const c of candidates) {
-    if ((await git(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])).code !== 0) continue;
-    const mb = await git(cwd, ['merge-base', 'HEAD', c]);
-    const sha = mb.stdout.toString('utf8').trim();
-    if (mb.code === 0 && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
+  try {
+    return await resolveBaseCommit(cwd, baseBranch);
+  } catch (err) {
+    throw new WorkspaceError(err instanceof Error ? err.message : String(err));
   }
-  throw new WorkspaceError(`could not find the commit the job branch grew from (tried ${candidates.join(', ')})`);
 }
 
 /** Everything the folder holds on top of `base`: committed work, edits, and new files. Ignored files stay out. The folder's own index is not touched. */

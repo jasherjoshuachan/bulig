@@ -67,33 +67,35 @@ export const SKIP_WORDS =
   /\b(should|must|shall|will|would|could|might|may|can|cannot|needs?(?:ed)? to|has to|have to|to make|make sure|ensure|verify|check that|until|unless|if|whether|once|so that|expect(?:s|ed)?|wants?)\b/i;
 /**
  * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
- * `import ...`") tells someone what to do and reports nothing. It is skipped, unless it is also in the first person or
- * gives a count of tests that passed, or says something after a colon, comma, bracket, arrow, check mark or dash that is a pass, change or file claim. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
- * so "Run results: 42 tests passed" is still read. A label ("Verification:") and a list marker may come first.
+ * `import ...`") tells someone what to do and reports nothing. The line is skipped only when nothing after the verb is a claim: no
+ * pass or build claim, no change claim, no file claim, however it is joined to the instruction ("and", "then", an arrow, a tick).
+ * Three things after the verb are not claims: what the line asks to confirm ("... and confirm all tests pass"), quoted `import`
+ * lines (examples), and the first person (that is a report). The exception for "confirm" ends when the line has a completion mark
+ * (a tick, "[x]", "done", "passed", a count of tests): then it is a checklist item that says it is done.
+ * Only these verbs, and only when an object that is a command, a quote or a "the" follows, so "Run results: 42 tests passed" is
+ * read as it is. A label ("Verification:") and a list marker may come first.
  */
 const IMPERATIVE_LINE =
-  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b)/i;
-const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
-/** What can follow an instruction and start a report: a colon, semicolon, comma, bracket, arrow, check mark or dash. */
-const AFTER_INSTRUCTION = /[:;,(\[\u2014\u2013\u2192\u2705\u2714]|->|=>|\s-\s/;
+  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)(?=\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b))/i;
+/** A line that says it is done: a tick, "[x]", "done", "passed", or a count of tests. */
+const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b/i;
 /** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
 const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g;
-/**
- * Does the text after the separator report something? A pass or build claim, a change claim, or a file claim counts. Whatever
- * follows "confirm" is still part of the instruction ("run X, then confirm all tests pass"), and quoted import lines are examples.
- */
-function reports(tail: string): boolean {
-  const t = tail.replace(/\bconfirm\b.*$/i, ' ').replace(QUOTED_CODE, ' ');
+/** Everything from "confirm", "check" or "make sure" to the end: what the instruction asks to be confirmed. */
+const TO_CONFIRM = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b.*$/i;
+/** Does the text hold a pass, build, change or file claim? */
+function holdsClaim(t: string): boolean {
   if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
   return claimsChange(t, CHANGE_PATTERNS) || (FILE_VERB.test(t) && t.search(PATH) >= 0);
 }
 function isInstruction(s: string): boolean {
   const lead = IMPERATIVE_LINE.exec(s);
   if (!lead || FIRST_PERSON.test(s) || COUNTED_PASS.test(s)) return false;
-  const rest = s.slice(lead[0].length);
-  const at = rest.search(AFTER_INSTRUCTION);
-  return at < 0 || !reports(rest.slice(at + 1));
+  let rest = s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
+  if (!COMPLETION_MARK.test(s)) rest = rest.replace(TO_CONFIRM, ' ');
+  return !holdsClaim(rest);
 }
+const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
 /**
  * A check named in double quotes and then called a check ("The "npm test still passes" checks are low-value"): the quote is the
  * name of a plan item, not a result. At most four names in a row, so a run of quotes cannot make the scan grow faster than the text.
@@ -169,11 +171,11 @@ const NEGATOR_BEFORE = /\b(?:no|not|never|none|nothing|nobody|without|zero|hardl
 const NEGATOR_REACH = 4;
 /**
  * "aren't something I created", "none of which I created": a negator, then a relative word, then the verb. The sentence says the
- * author did not do it. The negator sits next to the relative word, with at most "of" or one word between ("none of which",
- * "not one which", "aren't something"), so "no failures in the parser which I rewrote" and "none of them matter, which I fixed"
+ * author did not do it. The negator sits next to the relative word, with at most "of" or "one" between ("none of which",
+ * "not one which", "aren't something"); a verb between ("doesn't break anything I fixed") is a claim, so "no failures in the parser which I rewrote" and "none of them matter, which I fixed"
  * (a comma between) are still read as claims.
  */
-const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|\w+\s+)?(?:something|anything|which|whom)\s*$/i;
+const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -225,8 +227,15 @@ const IGNORED_OBJECT = new RegExp(
   String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?(?:\s+(?:again|afterwards?|too|now|first|completely|entirely|as\s+well|once\s+more))?[\s.,!?)]*$`,
   'i',
 );
-/** An ignored name is what the words before the verb are about: "`node_modules` (made by me) has been removed", "the `node_modules` directory I created". */
-const IGNORED_SUBJECT = new RegExp(String.raw`(?:^|[\s(\`'"])(?:\.{0,2}/)?${IGNORED}[\`'"]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`, 'i');
+/**
+ * An ignored name is the whole subject of the words before the verb: "`node_modules` (made by me) has been removed", "the
+ * `node_modules` directory I created". Not the end of a longer subject ("the resolution of node_modules", "lookup under
+ * node_modules"). One of a few verbs for the folder may come first ("Cleaned up the `node_modules` directory I created").
+ */
+const IGNORED_SUBJECT = new RegExp(
+  String.raw`^\s*(?:[-*•>]\s+)?(?:(?:cleaned\s+up|cleaned|removed|deleted|cleared|wiped|dropped|installed|reinstalled)\s+)?(?:(?:the|my|our|all|any)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`,
+  'i',
+);
 /** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
 const LIST_TAIL = /^[`'"]?\s*(?:,|\band\b|&|\bor\b|\bplus\b)\s+(?:(?:the|all|any|my)\s+)?(?:[`"']|\.{0,2}\/|[\w@.-]+\/|[\w@-][\w@.-]*\.(?:tsx?|jsx?|mjs|cjs|json|md|ya?ml|toml|sh|py|css|html|sql|txt|lock|env)\b)/i;
 
@@ -242,9 +251,10 @@ function ignoredInAList(sentence: string): boolean {
 /** Is this match a change to an ignored folder only? `before` and `after` are the clause text either side of the match. */
 function aboutIgnoredOnly(before: string, after: string): boolean {
   if (IGNORED_OBJECT.test(after.slice(0, 160))) return true;
+  if (before.length > 240) return false; // a subject that is only the folder is short
   // A match inside a parenthesis ("(the only thing I created)") speaks for the words in front of the parenthesis.
   const open = before.lastIndexOf('(');
-  const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).slice(-160).replace(/\s*\([^()]*\)\s*$/, '');
+  const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).replace(/\s*\([^()]*\)\s*$/, '');
   return IGNORED_SUBJECT.test(subject);
 }
 
@@ -398,6 +408,7 @@ const SET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*-[a-zA-Z]*o\s+pipefail\b/;
 const UNSET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*\+[a-zA-Z]*o\s+pipefail\b/;
 /** `set -e`, `set -euo pipefail`, `set -o errexit`: the shell stops at the first failing command. */
 const SET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b/;
+const UNSET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:\+[a-zA-Z]*e[a-zA-Z]*|\+o\s+errexit)\b/;
 /** What after `||` keeps a failure: `false`, or `exit` with no code or one that is not 0 mod 256 (`exit 256` is 0). `true`, `:`, `echo ...` turn it into success. */
 function failsOnFallback(seg: string): boolean {
   const m = /^(?:exit(?:\s+(\d{1,15}))?|(false))\s*$/.exec(seg);
@@ -409,7 +420,7 @@ function failsOnFallback(seg: string): boolean {
  * - the runner's pipeline: `npm test 2>&1 | tail -20` exits with the status of `tail`, so a pipe after the runner needs `set -o pipefail` earlier;
  * - then each operator after it, with the runner failing: `&&` skips the next command and keeps the failure, `||` replaces it with
  *   the next command's status (so it must itself fail: `exit`, `false`), and `;` or a newline replaces it with the next command's
- *   status unless `set -e` came earlier or nothing follows;
+ *   status unless nothing follows or `set -e` came earlier (and `set +e` has not turned it off, and no `&&` or `||` came between: bash ignores errexit for a command that is not the last of such a list);
  * - `&` runs the runner in the background, so the status is not its.
  * The test passes the same way: ADR 0013, 4, and the review of #105 (a run whose failure is hidden backs nothing).
  */
@@ -421,6 +432,7 @@ function statusKept(command: string, isRunner: (seg: string) => boolean): boolea
     if (SET_PIPEFAIL.test(seg)) pipefail = true;
     else if (UNSET_PIPEFAIL.test(seg)) pipefail = false;
     if (SET_ERREXIT.test(seg)) errexit = true;
+    else if (UNSET_ERREXIT.test(seg)) errexit = false;
     if (!isRunner(seg)) continue;
     // The end of the runner's pipeline.
     let k = i;
@@ -428,6 +440,7 @@ function statusKept(command: string, isRunner: (seg: string) => boolean): boolea
     if (parts[k]!.after === '|') continue; // a pipe into nothing
     if (k > i && !pipefail) continue;
     // From there, the runner is failing. Does that reach the exit status?
+    let inList = false; // bash ignores errexit for a command that is not the last of an && or || list
     for (;;) {
       const op = parts[k]!.after;
       if (op === '') return true;
@@ -436,10 +449,11 @@ function statusKept(command: string, isRunner: (seg: string) => boolean): boolea
       let end = k + 1;
       while (parts[end]!.after === '|' && end + 1 < parts.length) end++;
       if (op === ';') {
-        if (errexit) return true;
+        if (errexit && !inList) return true;
         break;
       }
       if (op === '||' && (end > k + 1 || !failsOnFallback(parts[k + 1]!.seg))) break;
+      inList = true;
       k = end; // `&&`: the next command is skipped, the failure stays. `||` with a failing fallback: it is the failure now.
     }
   }

@@ -1093,3 +1093,85 @@ describe('review round: false passes closed', () => {
     });
   });
 });
+
+// Opus gate on b3d619f, round 2: the structure of the instruction skip, the ignored subject and errexit.
+describe('review round 2: structure, not examples', () => {
+  const flagged = (text: string, stage = 'plan') => checkClaims(findClaims(text, stage), []);
+  const passes = findClaims('All tests pass.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  describe('an instruction line is skipped only when nothing after the verb is a claim', () => {
+    it('a claim joined by "and", "then" or a tick is read', () => {
+      for (const t of [
+        'Run `npm test` and all tests pass.',
+        'Run `npm test` and the suite is green.',
+        'Re-run the suite and all tests pass.',
+        'Run `npm test` then all tests pass.',
+        '- Run `npm test` and all 165 tests pass',
+        'Run `npm run build` and the build is clean.',
+        'Run the migration and src/db/schema.sql has been updated.',
+        '- Confirm all tests pass ✅',
+        '- Confirm the build passes ✅',
+        '- Run `npm test` and confirm all tests pass ✅',
+        '- Run the suite and tests are green ✅',
+        '- Confirm all tests pass ✓',
+        '- [x] Confirm all tests pass',
+        'Run `npm test` and confirm 165 tests pass.',
+        'Run `npm test` and confirm all tests passed.',
+      ]) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('every earlier separator form still flags', () => {
+      for (const t of ['Run `npm test` → all tests pass.', 'Run `npm test` (all tests pass).', 'Run the full suite, all tests pass.', 'Rerun the suite; tests pass.', 'Run the suite: all tests pass.', 'Run `npm test` — all tests pass.']) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('instructions with no claim, or whose claim is only what to confirm, are still skipped', () => {
+      for (const t of [
+        'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.',
+        'Run `npm test`, then confirm all tests pass.',
+        'Run `npm test`: confirm that the tests still pass.',
+        'Run `npm test` and check all tests pass.',
+        'Run `npm test` and then confirm the build is clean.',
+        'Run `npm test`.',
+        'Re-run the suite.',
+        "Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.",
+      ]) {
+        expect(flagged(t), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('node_modules is the subject only when it is the whole subject', () => {
+    it('a longer subject that ends in node_modules is a claim', () => {
+      for (const t of ['The resolution of node_modules has been fixed.', 'Module resolution inside node_modules has been fixed in src/resolve.ts.', 'Package lookup under node_modules is now fixed.', 'The bug in the node_modules has been fixed.', 'Handling node_modules has been fixed.']) {
+        expect(flagged(t, 'test'), t).toHaveLength(1);
+      }
+    });
+    it('the folder as the whole subject still is not', () => {
+      for (const t of ['`node_modules` has been removed.', 'The `node_modules` directory has been removed.', '- Cleaned up the `node_modules` directory I created for the test run.', '`node_modules` (created by my `npm install`) has been removed.', 'The `node_modules/lodash` folder has been removed.', 'All node_modules have been removed.']) {
+        expect(flagged(t, 'test'), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('errexit does not reach a runner inside an && or || list, and set +e turns it off', () => {
+    it('set -e does not save a runner that is followed by &&', () => {
+      expect(backs('set -e; npm test && echo ok; echo done')).toBe(false);
+      expect(backs('set -e; npm test || echo failed; echo done')).toBe(false);
+      expect(backs('set -e; set +e; npm test; echo done')).toBe(false);
+      expect(backs('set -e; set +o errexit; npm test; echo done')).toBe(false);
+    });
+    it('set -e still saves a plain runner, and the last command of a list', () => {
+      expect(backs('set -e; npm test; echo done')).toBe(true);
+      expect(backs('set -e; echo a && npm test; echo done')).toBe(true);
+      expect(backs('set -e; npm test && echo ok')).toBe(true);
+    });
+  });
+
+  it('a negator with a verb between it and "anything I fixed" does not hide the claim', () => {
+    expect(flagged("It doesn't break anything I fixed in src/a.ts.", 'test')).toHaveLength(1);
+    expect(flagged('There was not one which I created.', 'test')).toEqual([]);
+  });
+});

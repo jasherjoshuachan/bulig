@@ -67,17 +67,22 @@ export const SKIP_WORDS =
   /\b(should|must|shall|will|would|could|might|may|can|cannot|needs?(?:ed)? to|has to|have to|to make|make sure|ensure|verify|check that|until|unless|if|whether|once|so that|expect(?:s|ed)?|wants?)\b/i;
 /**
  * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
- * `import ...`") tells someone what to do and reports nothing. The line is skipped only when nothing after the verb is a claim: no
- * pass or build claim, no change claim, no file claim, however it is joined to the instruction ("and", "then", an arrow, a tick).
- * Two things after the verb are not claims: what the line asks to confirm ("... and confirm all tests pass", up to the first clause
- * break), and quoted `import` lines (examples). The first person is a report. The exception for "confirm" ends when the line has a
- * completion mark (a tick, "[x]", "done", "passed", a count of tests) or says a result after a break ("... → all green", ": PASS",
- * "— they do"). What follows a break is read like any other text.
+ * `import ...`") tells someone what to do and reports nothing. The default is that anything more on the line is a report
+ * (Jasher, 18 Dec 2026). The line is skipped only when
+ * - after the thing it asks to confirm or check, nothing follows but the end of the line, or what follows is clearly another step
+ *   (an instruction verb, alone or after "then", "next", "and"): "Run `npm test`, then confirm all tests pass.";
+ * - and, with what it asks to confirm blanked, no pass, build, change or file claim is left (so "Run the migration and
+ *   src/db/schema.sql has been updated." is read);
+ * - and it has no first person, no completion mark (a tick, "[x]", "done", "passed", a count of tests), and no sentence after it
+ *   on the same line that is not another step or a plan sentence ("Optionally ...", a modal).
+ * Anything else after a clause break (`: ; , — – - → -> (`, or "and" or "so" with a new subject) is a report, whatever the words
+ * are: "... and confirm all tests pass: it does." The line is then read like any other text, and the thing it asked to confirm
+ * counts as a claim. Quoted `import` lines are examples and say nothing about the file.
  * Only these verbs, and only when an object that is a command, a quote or a "the" follows, so "Run results: 42 tests passed" is
  * read as it is. A label ("Verification:") and a list marker may come first.
  */
 const IMPERATIVE_LINE =
-  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)(?=\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b))/i;
+  /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\[[ xX]\]\s+)?(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm|check)(?=\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|there\s|(?:npm|pnpm|yarn|npx|bash|sh)\b))/i;
 /** A line that says it is done: a tick, "[x]", "done", "passed", or a count of tests. */
 const COMPLETION_MARK = /[✅✓✔☑]|\[[xX]\]|\b(?:done|completed?|passed)\b|\b\d+\s+(?:tests?|specs?)\b/i;
 /** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
@@ -85,17 +90,28 @@ const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g
 /** The verbs whose object a plan line asks to have confirmed. */
 const CONFIRM_VERB = /\b(?:confirm|check|make\s+sure)(?:\s+that)?\b/gi;
 /**
- * Where what a line asks to confirm ends: a colon, semicolon, comma, bracket, arrow, dash, or "and" or "then" with a new subject
- * after it ("... and the build is clean"; "tests and lint pass" is one object).
+ * A clause break: a colon, semicolon, comma, bracket, arrow or dash, "and" or "then" with a new subject after it ("... and the build
+ * is clean"; "tests and lint pass" is one object), or "so".
  */
-const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)/i;
-/** A result worded after a break: the line reports what the run came to. */
-const RESULT_WORD = /\b(?:pass(?:ed|ing)?|ok|green|yes|they\s+do|all\s+\d+\s+pass)\b|\b\d+\s*\/\s*\d+\b/i;
-/**
- * Blank what each "confirm" or "check" asks to be confirmed: from the verb to the first clause break, which must come after at
- * least one word ("confirm: all tests pass" asks for nothing, so nothing is blanked). What follows the break is kept. A result
- * word after a break means the line is echoing a result, so nothing is blanked at all.
- */
+const CONFIRM_BREAK = /[;,:()[\]→—–]|->|=>|\s-\s|\b(?:and|then)\s+(?=(?:the|all|a|an|it|they|this|these|those|no|every|each)\b|`)|\bso\b/gi;
+/** Another step in a plan: an instruction verb, alone or after "then", "next", "and", "so". */
+const STEP = /^(?:(?:and\s+)?(?:then|next|finally)\s+|and\s+|so\s+)?(?:run|re-?run|confirm|check|make\s+sure|mirror|report|see|read|open|review|update|add|fix|commit|push|compare)\b/i;
+/** A following sentence that is a plan, not a result: it opens with "Optionally", "Then", "Next", "Finally" or "Afterwards", or holds a modal or condition (SKIP_WORDS). */
+const PLAN_SENTENCE = /^(?:optionally|then|next|finally|lastly|afterwards?)\b/i;
+/** Nothing left of a segment but the end of the sentence. */
+const NOTHING_MORE = /^[\s.!?)\]]*$/;
+/** A bare list number that the sentence splitter cuts off: "2." */
+const LIST_NUMBER = /^\d{1,3}[.)]$/;
+/** After every clause break, does the text hold only the end of the line or another step? */
+function breaksLeadToSteps(text: string): boolean {
+  const breaks = [...text.matchAll(CONFIRM_BREAK)];
+  for (const [i, m] of breaks.entries()) {
+    const seg = text.slice(m.index + m[0].length, breaks[i + 1]?.index ?? text.length).trim();
+    if (!NOTHING_MORE.test(seg) && !STEP.test(seg)) return false;
+  }
+  return true;
+}
+/** Blank what each "confirm" or "check" asks to be confirmed: from the verb to the first clause break. What follows is kept. */
 function withoutConfirmed(rest: string): string {
   let out = '';
   let last = 0;
@@ -106,7 +122,6 @@ function withoutConfirmed(rest: string): string {
     const br = tail.search(CONFIRM_BREAK);
     const object = br < 0 ? tail : tail.slice(0, br);
     if (!/\w/.test(object)) continue;
-    if (br >= 0 && RESULT_WORD.test(tail.slice(br, br + 200))) return rest;
     out += `${rest.slice(last, m.index)} `;
     last = from + object.length;
   }
@@ -117,13 +132,14 @@ function holdsClaim(t: string): boolean {
   if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
   return claimsChange(t, CHANGE_PATTERNS) || (FILE_VERB.test(t) && t.search(PATH) >= 0);
 }
-function isInstruction(s: string): boolean {
+/** `more`: the line goes on after this sentence with something that is not another step. */
+function isInstruction(s: string, more: boolean): boolean {
   const lead = IMPERATIVE_LINE.exec(s);
-  if (!lead || FIRST_PERSON.test(s) || COUNTED_PASS.test(s)) return false;
-  // A line that opens with "Confirm" asks to confirm what follows it too, so the verb stays in front of the rest.
-  let rest = (/\bconfirm$/i.test(lead[0]) ? 'confirm' : '') + s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
-  if (!COMPLETION_MARK.test(s)) rest = withoutConfirmed(rest);
-  return !holdsClaim(rest);
+  if (!lead || more || FIRST_PERSON.test(s) || COUNTED_PASS.test(s) || COMPLETION_MARK.test(s)) return false;
+  // A line that opens with "Confirm" or "Check" asks for what follows it too, so the verb stays in front of the rest.
+  const verb = /(confirm|check)$/i.exec(lead[0]);
+  const rest = (verb ? verb[1] : '') + s.slice(lead[0].length).replace(QUOTED_CODE, ' ');
+  return breaksLeadToSteps(rest) && !holdsClaim(withoutConfirmed(rest));
 }
 const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
 /**
@@ -206,7 +222,7 @@ const NEGATOR_REACH = 4;
  * (a comma between) are still read as claims.
  */
 const NEGATED_RELATIVE =
-  /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$|\b(?:none|neither)\s+of\s+[\w\s'-]{1,40}?\s+(?:is|are|was|were)\s+(?:something|anything)\s*$|\b(?:nothing|nobody)\s*$/i;
+  /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|(?:one|single|any)\s+)?(?:something|anything|which|whom)\s*$|\b(?:none|neither)\s+of\s+[\w\s'-]{1,40}?\s+(?:is|are|was|were)\s+(?:something|anything)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -303,13 +319,29 @@ const READ_SAID = /\b(?:I|we)(?:'ve| have)?\s+(?:just\s+)?(?:read|opened|checked
 /** A sentence about a file that does not exist yet is a plan. */
 const NEW_FILE = /\b(?:new|create[sd]?|creating|add(?:s|ed|ing)?|introduc\w+|from scratch|write|writing)\b/i;
 
+/**
+ * Text outside code fences, split into sentences, each with whether the same line goes on after it with something that is not
+ * another step or a plan ("Run it. They do." goes on; "Run it. Then report back." and "Optionally eyeball the files." do not).
+ */
+function sentenceRecords(text: string): { s: string; more: boolean }[] {
+  const noCode = text.replace(/```[\s\S]*?(?:```|$)/g, '\n');
+  const out: { s: string; more: boolean }[] = [];
+  for (const line of noCode.split(/\n+/)) {
+    const parts = line.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+    let more = false;
+    const rec: { s: string; more: boolean }[] = [];
+    for (let i = parts.length - 1; i >= 0; i--) {
+      rec.push({ s: parts[i]!, more });
+      if (!LIST_NUMBER.test(parts[i]!) && !STEP.test(parts[i]!) && !PLAN_SENTENCE.test(parts[i]!) && !SKIP_WORDS.test(parts[i]!)) more = true;
+    }
+    out.push(...rec.reverse());
+  }
+  return out;
+}
+
 /** Text outside code fences, split into sentences. Fenced code is quoted material, not a statement. */
 export function sentences(text: string): string[] {
-  const noCode = text.replace(/```[\s\S]*?(?:```|$)/g, '\n');
-  return noCode
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return sentenceRecords(text).map((r) => r.s);
 }
 
 const stripPath = (p: string) => p.replace(/^(?:\.\/)+/, '').replace(/[.,;:)]+$/, '');
@@ -325,7 +357,7 @@ const SPECIFIER =
 /** Every claim in a piece of stage text. `stage` matters only for the VERDICT line, which means different things in test and review. */
 export function findClaims(text: string, stage: string): Claim[] {
   const found: Claim[] = [];
-  for (const s of sentences(text)) {
+  for (const { s, more } of sentenceRecords(text)) {
     const show = clean(s, 120);
     const isVerdict = /\bVERDICT:\s*PASS\b/i.test(s);
     if (isVerdict) {
@@ -334,7 +366,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       else if (stage === 'review') found.push({ kind: 'looked', text: show, paths: [] });
       continue;
     }
-    if (isInstruction(s)) continue;
+    if (isInstruction(s, more)) continue;
     if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
     const failureText = blank(s, NO_FAILURE);
     const resultText = blank(s, [QUOTED_CHECK_NAMES]);

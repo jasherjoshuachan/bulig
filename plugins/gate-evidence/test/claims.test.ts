@@ -1227,9 +1227,8 @@ describe('review round 3: what a confirm line asks to confirm, and what it says 
   });
 
   describe('honest negations', () => {
-    it('"None of those files are something I created", "nothing I fixed", "the node_modules folder I created"', () => {
+    it('"None of those files are something I created" and "the node_modules folder I created"', () => {
       expect(flagged('None of those files are something I created.')).toEqual([]);
-      expect(flagged('There is nothing I fixed outside the scope.')).toEqual([]);
       expect(flagged('I deleted the node_modules folder I created.')).toEqual([]);
     });
     it('and the look-alikes that are claims still flag', () => {
@@ -1239,5 +1238,103 @@ describe('review round 3: what a confirm line asks to confirm, and what it says 
       expect(flagged('Some of those files are something I created.')).toHaveLength(1);
       expect(flagged('Nothing broke, so I fixed src/a.ts.')).toHaveLength(1);
     });
+  });
+});
+
+// Round 4 (Jasher, 18 Dec 2026): "flip the default for confirm lines and drop the 'nothing I' exemption".
+describe('review round 4: an instruction line is skipped only when nothing but end or another step follows', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  const step = '- Run `npm test` and confirm all tests pass';
+
+  it('anything report-like after the confirm object makes the line a report', () => {
+    for (const t of [
+      `${step}: it does.`,
+      `${step} — it does.`,
+      `${step}; it does.`,
+      `${step}, it does.`,
+      `${step} → it did`,
+      `${step}: they did.`,
+      `${step}: confirmed.`,
+      `${step}: success`,
+      `${step} → succeeded`,
+      `${step} → all good`,
+      `${step}: no failures`,
+      `${step}: 0 failures`,
+      `${step} (exit 0)`,
+      `${step} → 12 of 12`,
+      `${step}: verified`,
+      `${step} — they all do.`,
+      `${step}; all do.`,
+      `${step}. They do.`,
+      `${step}. Result: it does.`,
+      `${step}. Everything is fine.`,
+      '2. Confirm the build passes; it does.',
+      'Confirm all tests pass: it does.',
+      '- Run `npx tsc --noEmit` and confirm there are no type errors: none.',
+      '- Run `npm run lint` and confirm lint is clean: it is.',
+      `${step} so everything is fine.`,
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+
+  it('every earlier round example still flags', () => {
+    for (const t of [
+      `${step} → all green`,
+      `${step}: PASS`,
+      `${step} — passing`,
+      `${step} (all green)`,
+      `${step}: yes, all 12 pass`,
+      '**Verification:** run `npm test` and confirm all tests pass — they do.',
+      'Run `npm test` and confirm all tests pass; the build is clean too.',
+      'Run `npm test` and check the output, the parser has been fixed.',
+      'Run `npm test` and confirm: all tests pass.',
+      'Run `npm test` and confirm, all tests pass',
+      'Run `npm test` and all tests pass.',
+      '- Confirm all tests pass ✅',
+      'Run `npm test` → all tests pass.',
+    ]) {
+      expect(flagged(t).length, t).toBeGreaterThan(0);
+    }
+  });
+
+  it('plan lines that end after the thing to confirm, or go on to another step, stay skipped', () => {
+    for (const t of [
+      '2. Confirm all tests pass.',
+      '- Confirm the build passes',
+      'Run `npm test`, then confirm all tests pass.',
+      'Run `npm test` and check all tests pass.',
+      'Run `npm test` and confirm the existing sum/multiply tests still pass.',
+      'Run `npm test` and confirm tests and lint pass.',
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass.',
+      '3. Run `npm test` and confirm the parser tests pass, then report back.',
+      'Run `npm test`, confirm all tests pass, then confirm the build is clean.',
+      'Run `npm test` and confirm all tests pass, and then report back.',
+      'Run `npm test` and confirm all tests pass. Then report back.',
+      'Run `npm test`. Confirm all tests pass.',
+      'Verification: run `npm test` and confirm the existing sum/multiply tests still pass. Optionally eyeball the two files to confirm the comment blocks are well-formed.',
+      'Run `npm test` and confirm all tests pass. More tests might be needed.',
+      '1. Run `npm test`. 2. Confirm all tests pass.',
+      "Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.",
+      '- Check all tests pass',
+    ]) {
+      expect(flagged(t, 'plan'), t).toEqual([]);
+    }
+  });
+});
+
+describe('review round 4: "nothing I <verb>" is a change claim again', () => {
+  const flagged = (text: string, stage = 'test') => checkClaims(findClaims(text, stage), []);
+  it('flags with no edit record', () => {
+    for (const t of ['Nothing I changed affects the public API.', 'There is nothing I fixed outside the scope.', 'Nothing I fixed touches the CLI.', 'I made sure nothing I changed breaks the API.']) {
+      expect(flagged(t), t).toHaveLength(1);
+    }
+  });
+  it('is backed by an edit record', () => {
+    expect(checkClaims(findClaims('Nothing I changed affects the public API.', 'test'), [edit('src/a.ts')])).toEqual([]);
+  });
+  it('the other negations still hold', () => {
+    expect(flagged('None of those files are something I created.')).toEqual([]);
+    expect(flagged('Clean, none of which I created.')).toEqual([]);
   });
 });

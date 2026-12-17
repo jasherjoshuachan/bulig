@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
 import { readCredential } from '@bulig/credentials';
+import { changedPathsSince, NoOriginError, resolveBaseCommit } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
 
@@ -45,6 +46,8 @@ export interface WorkerConfig {
    * is on: the gateway decides which worker takes a stage, and this one runs only the stage.assigned events addressed to "local".
    */
   via?: 'direct' | 'gateway';
+  /** The base branch the job's changed files are listed against (ADR 0012). Same meaning as the github plugin's baseBranch. Default: origin's own. */
+  baseBranch?: string;
 }
 
 export const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
@@ -479,6 +482,20 @@ export const REPO_FACT_LIMITS = { entries: 50_000, names: 2000, nameLength: 214 
 /** A name an npm package or an npm scope can have: lowercase, not starting with `.` or `_`. */
 const NPM_NAME = /^@?[a-z0-9~-][a-z0-9._~-]*$/;
 const factName = (name: string) => name.length <= REPO_FACT_LIMITS.nameLength && NPM_NAME.test(name);
+
+/**
+ * The paths the job folder has changed since the commit its branch grew from, listed by the kernel's own git (ADR 0012). Undefined when
+ * the list cannot be made, and the stage is not affected. A repository with no origin is ordinary and goes to `note`; any other reason
+ * (no base found, a git failure) goes to `warn`.
+ */
+async function changedPathsOf(cwd: string, baseBranch: string | undefined, log: { note(reason: string): void; warn(reason: string): void }): Promise<{ paths: string[]; cut: boolean } | undefined> {
+  try {
+    return await changedPathsSince(cwd, await resolveBaseCommit(cwd, baseBranch));
+  } catch (err) {
+    (err instanceof NoOriginError ? log.note : log.warn)(err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}
 
 /** The facts for one worktree. Never throws: anything that goes wrong (a folder it cannot read, too many entries) gives undefined. */
 export async function repoFactsOf(cwd: string): Promise<RepoFacts | undefined> {
@@ -1113,6 +1130,8 @@ export function createWorker() {
           // Read after the run, so a package the stage installed counts, and before the checks below, so nothing waits between them and the emit.
           // Left out when it cannot be read: the evidence gate then works as it did without it.
           const repoFacts = out.ok ? await repoFactsOf(req.cwd) : undefined;
+          // The kernel's own list of what the job changed (ADR 0012), made here in the job folder, never taken from the stage's output.
+          const changed = out.ok ? await changedPathsOf(req.cwd, cfg.baseBranch, { note: (m) => ctx.log.debug(`worker-claude-code: no changed files listed for stage ${req.stage}: ${m}`), warn: (m) => ctx.log.warn(`worker-claude-code: could not list the changed files of stage ${req.stage} (${req.stageId ?? 'no id'}), so stage.completed carries none: ${m}`) }) : undefined;
           // A run that was ended by stop() says nothing. The stage stays running, and the next start marks it interrupted.
           if (stopping) return;
           if (spawned && ended.has(spawned)) {
@@ -1123,7 +1142,7 @@ export function createWorker() {
           if (out.ok) {
             ctx.emit(
               'stage.completed',
-              { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }) },
+              { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) },
               event.jobId,
             );
           } else {

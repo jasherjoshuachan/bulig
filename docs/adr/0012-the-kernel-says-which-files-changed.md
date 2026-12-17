@@ -64,7 +64,8 @@ from the worker's `output`. `gate-evidence` believes it only from a source in `e
 
 The in-process worker (`worker-claude-code` inside `bulig serve`, off in production) runs in the kernel's own process and works in the
 job folder directly. It computes the same list with the same helper after its run ends. The helper moves to `@bulig/git` so both
-emitters share one implementation.
+emitters share one implementation. The in-process worker reads its own `baseBranch` setting (default: origin's default branch, as the
+gateway does), so a config that sets `baseBranch` for both must set the same value.
 
 ### How the gate uses it
 
@@ -131,6 +132,10 @@ inspector's own eyes.
   the job did change) and hides the content, the gate counts it as looked at. The claim is about a real change and the stage did run a
   diff over it, so this is a stage that saw less than it says, not one that invents a file. Closing it would need the kernel to replay
   what the stage saw, which is out of scope.
+- **The in-process worker is only as strong as the fence around the job folder.** It is for local use and is off in production. It runs
+  Claude in the job folder itself, so the stage's Edit and Write tools can reach the folder's own `.git` file. A stage there could hide
+  or add files in the list by rewriting that file (it can point the list at another tree) or setting `core.worktree`. The list is as
+  strong as the fence, so `enforce` should run with the gateway and a remote or fenced worker.
 - **Claims about content are still not checked.** The gate checks that a record exists, not that what the stage says about the file is
   true. That is `gate-promise` and the review stage's job.
 

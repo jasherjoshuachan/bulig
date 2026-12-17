@@ -581,6 +581,46 @@ describe('tool-use records', () => {
     expect((seen[0]!.payload as { repoFacts: unknown }).repoFacts).toEqual({ dirs: ['src'], deps: ['lodash'] });
   });
 
+  /** A job folder on its own branch, with an origin, and one file the job changed on top of it. */
+  const jobFolder = (origin: boolean) => {
+    const root = tmp();
+    const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
+    const bare = join(root, 'origin.git');
+    const dir = join(root, 'repo');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    sh(dir, 'config', 'user.email', 't@example.com');
+    sh(dir, 'config', 'user.name', 'T');
+    writeFileSync(join(dir, 'a.txt'), 'one\n');
+    sh(dir, 'add', '-A');
+    sh(dir, 'commit', '-qm', 'init');
+    if (origin) {
+      sh(dir, 'remote', 'add', 'origin', bare);
+      sh(dir, 'push', '-q', 'origin', 'main');
+    }
+    sh(dir, 'checkout', '-q', '-b', 'job');
+    writeFileSync(join(dir, 'a.txt'), 'two\n'); // edited, not committed
+    writeFileSync(join(dir, 'new.txt'), 'new\n');
+    return dir;
+  };
+
+  it('the plugin puts the kernel\'s list of changed files on stage.completed, made in the job folder after the run', async () => {
+    const { fire, seen } = await setup();
+    fire(req({ prompt: 'FAKE:stream', cwd: jobFolder(true) }));
+    await waitFor(() => seen.length > 0);
+    const payload = seen[0]!.payload as { changedPaths?: string[]; changedPathsCut?: boolean };
+    expect([...payload.changedPaths!].sort()).toEqual(['a.txt', 'new.txt']);
+    expect(payload.changedPathsCut).toBeUndefined();
+  });
+
+  it('with no origin there is no base: the list is left out and the stage still completes', async () => {
+    const { fire, seen } = await setup();
+    fire(req({ prompt: 'FAKE:stream', cwd: jobFolder(false) }));
+    await waitFor(() => seen.length > 0);
+    expect(seen[0]!.type).toBe('stage.completed');
+    expect('changedPaths' in (seen[0]!.payload as object)).toBe(false);
+  });
+
   it('a run with no stream still emits an empty list', async () => {
     const { fire, seen } = await setup();
     fire(req());

@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // THE way the kernel runs git. Every git command the kernel's plugins run (the github plugin's worktrees, commits, pushes; the worker
 // gateway's patches) is built here, so one list says what a repository's own config and the environment may not change. This module
@@ -103,3 +106,58 @@ export function git(cwd: string, args: string[], opts: KernelGitOptions & { inpu
 }
 
 export const gitText = (r: GitResult): string => (r.stderr || r.stdout.toString('utf8')).trim().slice(0, 500);
+
+/** The most paths a changed-paths list holds. The same number as the worker gateway's patch limit. */
+export const MAX_CHANGED_PATHS = 20_000;
+
+/**
+ * The paths a folder has changed since `base`: committed work, uncommitted edits and new files (ignored files stay out). Both sides of
+ * a rename are listed. It builds the list in a scratch index, so the folder's own index is not touched, and asks for names only
+ * (`--name-only`, `--no-ext-diff`, `--no-textconv`), so no diff driver or textconv of the folder's config has anything to change.
+ * Past `cap` paths the list is cut and `cut` is true: a cut list can only lose a path, never gain one. Throws when git fails.
+ */
+export async function changedPathsSince(dir: string, base: string, opts: { cap?: number } = {}): Promise<{ paths: string[]; cut: boolean }> {
+  const cap = opts.cap ?? MAX_CHANGED_PATHS;
+  const scratch = await mkdtemp(join(tmpdir(), 'bulig-index-'));
+  try {
+    const env = { GIT_INDEX_FILE: join(scratch, 'index') };
+    for (const args of [['read-tree', 'HEAD'], ['add', '-A']]) {
+      const r = await git(dir, args, { env });
+      if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${gitText(r)}`);
+    }
+    const diff = await git(dir, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', base], { env });
+    if (diff.code !== 0 && !diff.truncated) throw new Error(`git diff failed: ${gitText(diff)}`);
+    const names = diff.stdout.toString('utf8').split('\0');
+    // Output is NUL-terminated, so the last piece is empty. A stopped command leaves a last piece that may be half a name: drop it.
+    names.pop();
+    return names.length > cap || diff.truncated ? { paths: names.slice(0, cap), cut: true } : { paths: names, cut: false };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+/** The repository has no origin, so there is no base commit to list changes against. An ordinary state for a local-only repository, not a fault. */
+export class NoOriginError extends Error {
+  constructor() {
+    super('the repository has no origin, so a remote worker has nothing to fetch the code from');
+    this.name = 'NoOriginError';
+  }
+}
+
+/**
+ * The commit a job folder's branch grew from: where HEAD leaves the base branch, as a full commit id. origin's default branch comes
+ * first, the same candidates the github plugin uses, so a worker and the PR agree on what "the base" is. Throws when the repository
+ * has no origin or none of the candidates resolves.
+ */
+export async function resolveBaseCommit(cwd: string, baseBranch?: string): Promise<string> {
+  const remote = (await git(cwd, ['remote', 'get-url', 'origin'])).code === 0;
+  if (!remote) throw new NoOriginError();
+  const candidates = baseBranch ? [`origin/${baseBranch}`, baseBranch] : ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master'];
+  for (const c of candidates) {
+    if ((await git(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])).code !== 0) continue;
+    const mb = await git(cwd, ['merge-base', 'HEAD', c]);
+    const sha = mb.stdout.toString('utf8').trim();
+    if (mb.code === 0 && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
+  }
+  throw new Error(`could not find the commit the job branch grew from (tried ${candidates.join(', ')})`);
+}

@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { isAllowedPeer } from './address.ts';
+import { changedPathsSince } from '@bulig/git';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { isRequest } from '@bulig/worker-claude-code';
 import { TokenAuth, type Compare } from './auth.ts';
@@ -39,6 +40,8 @@ export interface GatewayOptions {
   afterFenceRead?: (stageId: string) => Promise<void> | void;
   /** For tests: called after a worker's changes were applied and before the result is written. Throwing makes the write fail. */
   afterApply?: (stageId: string) => Promise<void> | void;
+  /** For tests: the most changed files listed on stage.completed. Default MAX_CHANGED_PATHS. */
+  changedPathsCap?: number;
 }
 
 interface Waiter {
@@ -230,7 +233,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
           sched.requeue(p);
           return;
         }
-        const a: Active = { workerId: w.workerId, pending: p, generation: row.claimGeneration, lastBeat: Date.now(), applied: false, finishing: false, lost: false };
+        const a: Active = { workerId: w.workerId, pending: p, generation: row.claimGeneration, lastBeat: Date.now(), applied: false, finishing: false, lost: false, base: workspace.base };
         sched.hold(a);
         const assignment: Assignment = {
           jobId: p.jobId,
@@ -456,6 +459,17 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
         send(res, 200, { ok: true });
       }
 
+      /** The paths the job folder has changed since the stage's base, or undefined when they cannot be listed. Never throws: a stage is not failed for want of this list. */
+      async function changedPathsOf(a: Active): Promise<{ paths: string[]; cut: boolean } | undefined> {
+        try {
+          if (!a.base) throw new Error('no base commit was kept for this stage');
+          return await changedPathsSince(String(a.pending.payload.cwd), a.base, options.changedPathsCap === undefined ? {} : { cap: options.changedPathsCap });
+        } catch (err) {
+          ctx.log.warn(`worker-gateway: could not list the changed files of ${a.pending.stage} (${a.pending.key}), so stage.completed carries none: ${msg(err)}`);
+          return undefined;
+        }
+      }
+
       async function result(workerId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
         const json = await readJson(req, res, bodyLimit);
         if (json === undefined) return;
@@ -497,9 +511,21 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
               await options.afterApply?.(r.stageId);
             }
             const o = r.output;
+            // The kernel's own list of what the job changed (ADR 0012). It is never read from the worker's output.
+            const changed = await changedPathsOf(a);
             await ctx.emitCommitted(
               'stage.completed',
-              { stage: p.stage, ok: true, result: o.result ?? '', costUsd: o.costUsd, sessionId: o.sessionId, evidence: o.evidence ?? [], ...(o.repoFacts && { repoFacts: o.repoFacts }), workerId },
+              {
+                stage: p.stage,
+                ok: true,
+                result: o.result ?? '',
+                costUsd: o.costUsd,
+                sessionId: o.sessionId,
+                evidence: o.evidence ?? [],
+                ...(o.repoFacts && { repoFacts: o.repoFacts }),
+                ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }),
+                workerId,
+              },
               p.jobId,
             );
           } else {

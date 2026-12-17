@@ -201,6 +201,9 @@ importers:
       '@bulig/credentials':
         specifier: workspace:*
         version: link:../../packages/credentials
+      '@bulig/git':
+        specifier: workspace:*
+        version: link:../../packages/git
       '@bulig/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk

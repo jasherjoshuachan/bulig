@@ -970,8 +970,8 @@ describe('a piped test run counts only if the pipe keeps its failure (ADR 0013, 
     for (const c of ['npm test || true', 'npm test || echo failed', 'npm test || :', 'npm test || exit 0']) expect(backs(c), c).toBe(false);
     for (const c of ['npm test || exit 1', 'npm test || exit', 'npm test || false']) expect(backs(c), c).toBe(true);
   });
-  it('&&, ; and a plain run keep their meaning', () => {
-    for (const c of ['npm test', 'npm test && echo done', 'npm test; echo done', 'cd x && npm test 2>&1', 'echo hi | cat; npm test', 'npm test | tail; npm test']) expect(backs(c), c).toBe(true);
+  it('&& and a plain run keep their meaning (`;` is read too since the review of #105: see "review round")', () => {
+    for (const c of ['npm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'echo hi | cat; npm test', 'npm test | tail; npm test']) expect(backs(c), c).toBe(true);
   });
   it('a pipe inside quotes is not a pipe', () => {
     expect(backs('npm test -- --grep "a|b"')).toBe(true);
@@ -992,5 +992,104 @@ describe('an imperative line followed by a colon and a report is a report', () =
   it('idx 4 and 6 stay fixed', () => {
     expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import assert from 'node:assert/strict'`, `import { average } from '../src/average.js'`.")).toEqual([]);
     expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.')).toEqual([]);
+  });
+});
+
+// Opus gate on cd36ada: four ways a real claim was hidden, and the same principle for `;` and `&` (Jasher, 18 Dec 2026).
+describe('review round: false passes closed', () => {
+  const flagged = (text: string, stage = 'build') => checkClaims(findClaims(text, stage), []);
+  const passes = findClaims('All tests pass.', 'test');
+  const builds = findClaims('The build passes.', 'test');
+  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
+
+  describe('node_modules as a describing word is not the ignored folder', () => {
+    it('a change to code about node_modules still flags', () => {
+      for (const t of ['I fixed the node_modules resolution bug in src/resolve.ts.', 'I updated the node_modules path handling in src/loader.ts.', 'I rewrote node_modules lookup in src/a.ts.', 'I removed node_modules lookup.', 'I removed `node_modules` handling from the config.']) {
+        expect(flagged(t), t).toHaveLength(1);
+      }
+    });
+    it('the folder itself, with a folder word, an adverb or punctuation after it, still does not', () => {
+      for (const t of ['I removed `node_modules` afterward.', 'I removed the node_modules folder.', 'I deleted node_modules again.', 'I removed node_modules.', 'I removed `node_modules`!', 'I removed (node_modules).', 'I removed "node_modules" too.', 'I removed node_modules as well.']) {
+        expect(flagged(t), t).toEqual([]);
+      }
+    });
+  });
+
+  describe('a negator must sit next to the relative word', () => {
+    it('a negator earlier in the sentence does not hide "which I rewrote"', () => {
+      expect(flagged('There were no failures in the parser which I rewrote.')).toHaveLength(1);
+      expect(flagged('Nothing else changed apart from the parser which I rewrote.')).toHaveLength(1);
+    });
+    it('"none of which", "not one which" and "aren\'t something" still read as negated', () => {
+      expect(flagged('Clean — only the pre-existing untracked dotfiles remain, none of which I created.', 'test')).toEqual([]);
+      expect(flagged("They aren't something I created.", 'test')).toEqual([]);
+      expect(flagged('Nothing which I created remains.', 'test')).toEqual([]);
+    });
+  });
+
+  describe('an instruction followed by any separator and a report is a report', () => {
+    it('arrow, bracket, comma, semicolon and check mark', () => {
+      for (const t of [
+        'Run `npm test` → all tests pass.',
+        'Run `npm test` (all tests pass).',
+        'Run the full suite, all tests pass.',
+        'Rerun the suite; tests pass.',
+        '- Run `npm test` ✅ tests pass',
+        'Verification: run `npm test` → 150 tests pass',
+        'Run `npm test` -> tests pass.',
+        'Run `npm test` [tests pass].',
+      ]) {
+        expect(flagged(t, 'plan'), t).toHaveLength(1);
+      }
+    });
+    it('a change or file claim after the instruction is not skipped with it', () => {
+      expect(flagged('Run `npm test`, I fixed src/a.ts.', 'plan')).toHaveLength(1);
+      expect(flagged('Run `npm test` → src/a.ts exports foo.', 'plan')).toHaveLength(1);
+      expect(flagged('Run `npm test`; the bug has been fixed.', 'plan')).toHaveLength(1);
+    });
+    it('an instruction that only asks to confirm is still an instruction', () => {
+      expect(flagged('Verification: run `npm test` and confirm the existing sum/multiply tests still pass.', 'plan')).toEqual([]);
+      expect(flagged('Run `npm test`, then confirm all tests pass.', 'plan')).toEqual([]);
+      expect(flagged('Run `npm test`: confirm that the tests still pass.', 'plan')).toEqual([]);
+      expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.", 'plan')).toEqual([]);
+    });
+  });
+
+  describe('the whole operator chain after the runner is read', () => {
+    it('a backslash-newline is a continuation, not a `;`', () => {
+      expect(backs('npm test \\\n  2>&1 | tail -20')).toBe(false);
+      expect(backs('npm test 2>&1 \\\n | tail -20')).toBe(false);
+      expect(backs('set -o pipefail; npm test \\\n 2>&1 | tail -20')).toBe(true);
+      expect(backs('npm test \\\n  2>&1')).toBe(true);
+    });
+    it('a fallback after a pipeline under pipefail', () => {
+      for (const c of ['set -o pipefail; npm test 2>&1 | tail -30 || true', 'set -o pipefail; npm test | tail || echo failed', 'set -o pipefail; npm test | tail || exit 0']) expect(backs(c), c).toBe(false);
+      expect(backs('set -o pipefail; npm test | tail || exit 1')).toBe(true);
+    });
+    it('a chained fallback', () => {
+      for (const c of ['npm test || false || true', 'npm test || exit 1 || true', 'npm test || exit 256', 'npm test || exit 512', 'npm test && echo ok || echo failed']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test || exit 1', 'npm test || exit 255', 'npm test || exit 257', 'npm test || false', 'npm test && echo ok']) expect(backs(c), c).toBe(true);
+    });
+    it('a `;` or newline after the runner hides its status unless it is the last command or set -e came first', () => {
+      for (const c of ['npm test; echo done', 'npm test 2>&1; echo "EXIT=$?"', 'npm test; true', 'npm test\ntrue', 'npm test ; cd ..']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test;', 'npm test\n', 'set -e; npm test; echo done', 'set -euo pipefail; npm test 2>&1; echo done', 'set -o errexit; npm test; echo done', 'echo start; npm test', 'cd x; npm test 2>&1']) expect(backs(c), c).toBe(true);
+    });
+    it('a background run backs nothing', () => {
+      for (const c of ['npm test &', 'npm test & wait', 'npm test 2>&1 & wait']) expect(backs(c), c).toBe(false);
+      for (const c of ['npm test 2>&1', 'npm test &> out.log', 'npm test >& out.log']) expect(backs(c), c).toBe(true); // redirects, not a background run
+      expect(backs('npm test 2>&1 |& tail')).toBe(false); // `|&` is a pipe
+    });
+    it('set +o pipefail turns it off again', () => {
+      expect(backs('set -o pipefail; set +o pipefail; npm test | tail')).toBe(false);
+    });
+    it('a build run is read the same way', () => {
+      expect(checkClaims(builds, [run('npx tsc --noEmit; echo done')])).toHaveLength(1);
+      expect(checkClaims(builds, [run('npx tsc --noEmit || true')])).toHaveLength(1);
+      expect(checkClaims(builds, [run('npx tsc --noEmit && echo ok')])).toEqual([]);
+    });
+    it('one passing plain run among hidden ones still backs, and a failed run says "failed"', () => {
+      expect(checkClaims(passes, [run('npm test | tail'), run('npm test')])).toEqual([]);
+      expect(checkClaims(passes, [run('npm test | tail'), run('npm test', false)])[0]!.reason).toBe('the only test run this turn failed');
+    });
   });
 });

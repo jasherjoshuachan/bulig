@@ -68,22 +68,31 @@ export const SKIP_WORDS =
 /**
  * A plan or critique line that opens with an instruction ("Verification: run `npm test` and confirm ...", "Mirror `test/a.test.js`:
  * `import ...`") tells someone what to do and reports nothing. It is skipped, unless it is also in the first person or
- * gives a count of tests that passed, or says after a colon or dash that something passes. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
+ * gives a count of tests that passed, or says something after a colon, comma, bracket, arrow, check mark or dash that is a pass, change or file claim. Only these verbs, and only when an object that is a command, a quote or a "the" follows,
  * so "Run results: 42 tests passed" is still read. A label ("Verification:") and a list marker may come first.
  */
 const IMPERATIVE_LINE =
   /^(?:(?:[-*•>]|\d{1,3}[.)])\s+)*(?:\**[A-Za-z][A-Za-z -]{0,30}:\**\s+)?(?:mirror|run|re-?run|confirm)\s+(?:`|the\s|all\s|each\s|every\s|that\s|it\s|(?:npm|pnpm|yarn|npx|bash|sh)\b)/i;
 const COUNTED_PASS = /\b\d+\s+(?:tests?\s+|specs?\s+)?passed\b/i;
-/** A colon, dash or em dash after the instruction starts something else: "Run the suite: all tests pass." is a report. */
-const AFTER_INSTRUCTION = /[:\u2014\u2013]|\s-\s/;
+/** What can follow an instruction and start a report: a colon, semicolon, comma, bracket, arrow, check mark or dash. */
+const AFTER_INSTRUCTION = /[:;,(\[\u2014\u2013\u2192\u2705\u2714]|->|=>|\s-\s/;
+/** Quoted code that is only an example in a plan: `import x from './a.js'`. It makes no statement about the file. */
+const QUOTED_CODE = /`[^`\n]{0,300}\b(?:import|export|require)\b[^`\n]{0,300}`/g;
+/**
+ * Does the text after the separator report something? A pass or build claim, a change claim, or a file claim counts. Whatever
+ * follows "confirm" is still part of the instruction ("run X, then confirm all tests pass"), and quoted import lines are examples.
+ */
+function reports(tail: string): boolean {
+  const t = tail.replace(/\bconfirm\b.*$/i, ' ').replace(QUOTED_CODE, ' ');
+  if (CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(t))) return true;
+  return claimsChange(t, CHANGE_PATTERNS) || (FILE_VERB.test(t) && t.search(PATH) >= 0);
+}
 function isInstruction(s: string): boolean {
   const lead = IMPERATIVE_LINE.exec(s);
   if (!lead || FIRST_PERSON.test(s) || COUNTED_PASS.test(s)) return false;
   const rest = s.slice(lead[0].length);
   const at = rest.search(AFTER_INSTRUCTION);
-  if (at < 0) return true;
-  const tail = rest.slice(at + 1);
-  return !CLAIM_PATTERNS.some((p) => (p.kind === 'test' || p.kind === 'build') && p.re.test(tail));
+  return at < 0 || !reports(rest.slice(at + 1));
 }
 /**
  * A check named in double quotes and then called a check ("The "npm test still passes" checks are low-value"): the quote is the
@@ -160,10 +169,11 @@ const NEGATOR_BEFORE = /\b(?:no|not|never|none|nothing|nobody|without|zero|hardl
 const NEGATOR_REACH = 4;
 /**
  * "aren't something I created", "none of which I created": a negator, then a relative word, then the verb. The sentence says the
- * author did not do it. Only "something", "anything", "which" and "whom" count, and only inside the same clause, so
- * "none of them matter, which I fixed" (a comma between) and "no one saw that I fixed it" are still read as claims.
+ * author did not do it. The negator sits next to the relative word, with at most "of" or one word between ("none of which",
+ * "not one which", "aren't something"), so "no failures in the parser which I rewrote" and "none of them matter, which I fixed"
+ * (a comma between) are still read as claims.
  */
-const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)[^.]{0,50}\b(?:something|anything|which|whom)\s*$/i;
+const NEGATED_RELATIVE = /(?:\b(?:not|never|none|nothing|no|neither)\b|n['\u2019]t)\s+(?:of\s+|\w+\s+)?(?:something|anything|which|whom)\s*$/i;
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
@@ -207,8 +217,14 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
  * of a change. A tracked file named beside it still is.
  */
 const IGNORED = String.raw`(?:[\w@.-]+/)*node_modules(?![\w@-])(?:/[\w@./-]*)?`;
-/** The verb is followed straight away by an ignored name: "I removed `node_modules`", "deleted the ./node_modules again". */
-const IGNORED_OBJECT = new RegExp(String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"]?(?:\.{0,2}/)?${IGNORED}`, 'i');
+/**
+ * The verb is followed by an ignored name and nothing more but a folder word, an adverb or punctuation: "I removed `node_modules`",
+ * "deleted the ./node_modules again". "I rewrote node_modules lookup in src/a.ts" has more to say, so it is a claim.
+ */
+const IGNORED_OBJECT = new RegExp(
+  String.raw`^\s+(?:up\s+)?(?:(?:the|all|my|any|our)\s+)?[\`'"(]?(?:\.{0,2}/)?${IGNORED}[\`'")]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?(?:\s+(?:again|afterwards?|too|now|first|completely|entirely|as\s+well|once\s+more))?[\s.,!?)]*$`,
+  'i',
+);
 /** An ignored name is what the words before the verb are about: "`node_modules` (made by me) has been removed", "the `node_modules` directory I created". */
 const IGNORED_SUBJECT = new RegExp(String.raw`(?:^|[\s(\`'"])(?:\.{0,2}/)?${IGNORED}[\`'"]?(?:\s+(?:director(?:y|ies)|folders?|dirs?))?\s*$`, 'i');
 /** An ignored name followed by "and", a comma or "or" and then another path or quoted name: the list may hold a tracked file. */
@@ -328,60 +344,104 @@ export function isTestCommand(command: string): boolean {
   return segments(command).some(isTestSegment);
 }
 
-/** Shell segments in order, each with what follows it (`|`, `||`, `&&`, `;`, a newline, or '' at the end). A separator inside quotes is text. */
+/**
+ * Shell segments in order, each with what follows it: `|`, `||`, `&&`, `;` (a newline is one), `&` (a background run), or '' at
+ * the end. A separator inside quotes, or after a backslash, is text. A backslash and a newline are one line continued, not two
+ * commands. `2>&1`, `&>` and `>&` are redirects. `|&` is a pipe.
+ */
 function pieces(command: string): { seg: string; after: string }[] {
   const out: { seg: string; after: string }[] = [];
   let cur = '';
   let quote = '';
   const push = (after: string) => {
     const seg = cur.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, '');
-    if (seg && !/^cd\s/.test(seg)) out.push({ seg, after });
+    if (seg) out.push({ seg, after });
     cur = '';
   };
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
+    const two = command.slice(i, i + 2);
     if (quote) {
       if (ch === '\\' && quote === '"') cur += ch + (command[++i] ?? '');
       else {
         if (ch === quote) quote = '';
         cur += ch;
       }
+    } else if (ch === '\\') {
+      if (two === '\\\n') i++;
+      else if (command.slice(i, i + 3) === '\\\r\n') i += 2;
+      else cur += ch + (command[++i] ?? '');
+      if (command[i] === '\n' || command[i] === '\r') cur += ' ';
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       cur += ch;
-    } else if (ch === '|' || ch === '&' || ch === ';' || ch === '\n') {
-      const two = command.slice(i, i + 2);
-      if (two === '||' || two === '&&') {
-        push(two);
-        i++;
-      } else if (ch === '&') cur += ch; // `2>&1`, `&>`: not a separator
-      else push(ch === '\n' ? ';' : ch);
+    } else if (two === '||' || two === '&&') {
+      push(two);
+      i++;
+    } else if (two === '|&') {
+      push('|');
+      i++;
+    } else if (ch === '|') push('|');
+    else if (ch === ';') push(';');
+    else if (ch === '\n') push(';');
+    else if (ch === '&') {
+      if (command[i + 1] === '>' || command[i - 1] === '>') cur += ch;
+      else push('&');
     } else cur += ch;
   }
   push('');
   return out;
 }
 
-/** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off and is not this. */
+/** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off again. */
 const SET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*-[a-zA-Z]*o\s+pipefail\b/;
-/** What after `||` keeps the failure of the command before it: `exit` with no code or a non-zero one, or `false`. Anything else (`true`, `:`, `echo ...`) turns it into success. */
-const FAILING_FALLBACK = /^(?:exit(?:\s+[1-9]\d*)?|false)\s*$/;
+const UNSET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*\+[a-zA-Z]*o\s+pipefail\b/;
+/** `set -e`, `set -euo pipefail`, `set -o errexit`: the shell stops at the first failing command. */
+const SET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b/;
+/** What after `||` keeps a failure: `false`, or `exit` with no code or one that is not 0 mod 256 (`exit 256` is 0). `true`, `:`, `echo ...` turn it into success. */
+function failsOnFallback(seg: string): boolean {
+  const m = /^(?:exit(?:\s+(\d{1,15}))?|(false))\s*$/.exec(seg);
+  return !!m && (!!m[2] || m[1] === undefined || Number(m[1]) % 256 !== 0);
+}
 
 /**
- * Does the exit status of this command still say whether the runner passed? `npm test 2>&1 | tail -20` exits with the status of
- * `tail`, and `npm test || true` always exits 0, so the record's ok backs nothing about the tests. A pipe is fine after
- * `set -o pipefail` earlier in the command, and `||` is fine when the fallback is `exit` or `false`. `&&` and `;` are not read
- * here (ADR 0013, 4).
+ * Does the exit status of this command still say whether the runner passed? Read from the runner to the end of the command:
+ * - the runner's pipeline: `npm test 2>&1 | tail -20` exits with the status of `tail`, so a pipe after the runner needs `set -o pipefail` earlier;
+ * - then each operator after it, with the runner failing: `&&` skips the next command and keeps the failure, `||` replaces it with
+ *   the next command's status (so it must itself fail: `exit`, `false`), and `;` or a newline replaces it with the next command's
+ *   status unless `set -e` came earlier or nothing follows;
+ * - `&` runs the runner in the background, so the status is not its.
+ * The test passes the same way: ADR 0013, 4, and the review of #105 (a run whose failure is hidden backs nothing).
  */
 function statusKept(command: string, isRunner: (seg: string) => boolean): boolean {
   const parts = pieces(command);
   let pipefail = false;
-  for (const [i, { seg, after }] of parts.entries()) {
+  let errexit = false;
+  for (const [i, { seg }] of parts.entries()) {
     if (SET_PIPEFAIL.test(seg)) pipefail = true;
+    else if (UNSET_PIPEFAIL.test(seg)) pipefail = false;
+    if (SET_ERREXIT.test(seg)) errexit = true;
     if (!isRunner(seg)) continue;
-    if (after === '|' && !pipefail) continue;
-    if (after === '||' && !FAILING_FALLBACK.test(parts[i + 1]?.seg ?? '')) continue;
-    return true;
+    // The end of the runner's pipeline.
+    let k = i;
+    while (parts[k]!.after === '|' && k + 1 < parts.length) k++;
+    if (parts[k]!.after === '|') continue; // a pipe into nothing
+    if (k > i && !pipefail) continue;
+    // From there, the runner is failing. Does that reach the exit status?
+    for (;;) {
+      const op = parts[k]!.after;
+      if (op === '') return true;
+      if (op === '&') break;
+      if (k + 1 >= parts.length) return true; // `npm test;`
+      let end = k + 1;
+      while (parts[end]!.after === '|' && end + 1 < parts.length) end++;
+      if (op === ';') {
+        if (errexit) return true;
+        break;
+      }
+      if (op === '||' && (end > k + 1 || !failsOnFallback(parts[k + 1]!.seg))) break;
+      k = end; // `&&`: the next command is skipped, the failure stays. `||` with a failing fallback: it is the failure now.
+    }
   }
   return false;
 }
@@ -530,13 +590,13 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
       case 'test': {
         const tests = runs.filter((r) => isTestCommand(r.target));
         if (tests.some((r) => r.ok && testRunBacks(r.target))) break;
-        out.push({ claim, reason: tests.some((r) => r.ok) ? HIDDEN_TEST : tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn' });
+        out.push({ claim, reason: tests.some((r) => !r.ok && testRunBacks(r.target)) || !tests.some((r) => r.ok) ? (tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn') : HIDDEN_TEST });
         break;
       }
       case 'build': {
         const builds = runs.filter((r) => isBuildCommand(r.target));
         if (builds.some((r) => r.ok && buildRunBacks(r.target))) break;
-        out.push({ claim, reason: builds.some((r) => r.ok) ? HIDDEN_BUILD : builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn' });
+        out.push({ claim, reason: builds.some((r) => !r.ok && buildRunBacks(r.target)) || !builds.some((r) => r.ok) ? (builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn') : HIDDEN_BUILD });
         break;
       }
       case 'changed':

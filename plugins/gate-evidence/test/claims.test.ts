@@ -770,8 +770,9 @@ describe('a command that names the file counts only when it reads or runs it', (
       'diff src/a.ts src/b.ts',
       'vitest run src/a.ts',
       'pnpm test src/a.ts',
-      'tsc --noEmit src/a.ts',
-      'cd /work/wt && cat src/a.ts',
+      'tsc src/a.ts',
+      'vitest run src/a.ts --reporter=dot',
+      'cd work && cat src/a.ts',
       'cd pkg && cat src/a.ts | head -50',
       'cd pkg && vitest run src/a.ts | tail -20',
       'grep foo src/a.ts | head -5',
@@ -884,9 +885,39 @@ describe('a command that names the file counts only when it reads or runs it', (
     });
   });
 
-  it('a failed run backs nothing, and a read or an edit backs as before', () => {
+  // Review of PR B, round 2.
+  describe('round 2', () => {
+    it('D1. a failed read or edit backs nothing, a good one still does', () => {
+      expect(checkClaims(c, [read('/w/src/a.ts', false)])).toHaveLength(1);
+      expect(checkClaims(c, [edit('src/a.ts', false)])).toHaveLength(1);
+      expect(checkClaims(c, [read('/w/src/a.ts')])).toEqual([]);
+      expect(checkClaims(c, [edit('src/a.ts')])).toEqual([]);
+    });
+
+    it('D2. a test or build command counts only words before its first option, or after a lone --', () => {
+      for (const cmd of ['pnpm test --exclude src/a.ts', 'pnpm test -t src/a.ts', 'vitest run --root src/a.ts', 'vitest run --reporter dot src/a.ts', 'tsc -p src/a.ts', 'pnpm test -- --exclude src/a.ts']) {
+        expect(backs(cmd), cmd).toBe(false);
+      }
+      for (const cmd of ['pnpm test src/a.ts', 'pnpm test src/a.ts -t foo', 'vitest run src/a.ts --reporter=dot', 'pnpm test -- src/a.ts', 'npx vitest run src/a.ts']) {
+        expect(backs(cmd), cmd).toBe(true);
+      }
+    });
+
+    it('D3. a character outside printable ASCII refuses the route: a shell does not split on it, the gate would', () => {
+      for (const cmd of ['cat x\u00a0src/a.ts', 'cat x\u2003src/a.ts', 'cat\u00a0src/a.ts', 'cat x\u3000src/a.ts', 'cat src/a.ts\u200b', 'cat src/a.ts\tx', 'cat src/\u00e1.ts']) {
+        expect(backs(cmd), JSON.stringify(cmd)).toBe(false);
+      }
+    });
+
+    it('D4. a path that leaves the worktree is not the claimed file, whatever its ending', () => {
+      for (const cmd of ['cat ../src/a.ts', 'cat /elsewhere/src/a.ts', 'cat ~/src/a.ts', 'cat sub/../../src/a.ts', 'cat /work/wt/src/a.ts', 'cd /etc && cat src/a.ts', 'cd .. && cat src/a.ts', 'cd ~ && cat src/a.ts', 'cd pkg/.. && cat src/a.ts', 'vitest run ../src/a.ts', 'grep foo /elsewhere/src/a.ts']) {
+        expect(backs(cmd), cmd).toBe(false);
+      }
+      for (const cmd of ['cat ./src/a.ts', 'cat lib/src/a.ts', 'cd pkg && cat src/a.ts', 'cd ./pkg && cat src/a.ts', 'cd pkg/sub && cat src/a.ts']) expect(backs(cmd), cmd).toBe(true);
+    });
+  });
+
+  it('a failed run backs nothing', () => {
     expect(backs('cat src/a.ts', false)).toBe(false);
-    expect(checkClaims(c, [read('/work/wt/src/a.ts')])).toEqual([]);
-    expect(checkClaims(c, [edit('src/a.ts')])).toEqual([]);
   });
 });

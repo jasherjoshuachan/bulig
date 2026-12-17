@@ -344,9 +344,6 @@ const flatCommand = (v: unknown): string =>
       .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ; '),
   );
 
-/** The tool name of the record the worker adds when it could not keep every tool call of the run (see EvidenceCollector.markDoubt). */
-export const EVIDENCE_DOUBT_TOOL = 'evidence-doubt';
-
 function recordOf(tool: string, input: unknown): EvidenceRecord {
   const i = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   const kind = Object.hasOwn(KINDS, tool) ? KINDS[tool]! : 'other';
@@ -402,21 +399,6 @@ class EvidenceCollector {
   private readonly open = new Map<string, EvidenceRecord>();
   private diffBudget = MAX_DIFF_PATHS_RUN;
 
-  private doubted = false;
-
-  /**
-   * Something the run did is not in the list: a tool call past the cap, or a stream line too long to read that may have held
-   * one. The last slot then holds a record of the tool `evidence-doubt`, which the evidence gate takes as a reason to count no
-   * diff header of this run. It takes the last slot (not one more) so the list never passes MAX_RECORDS, which the wire schema also enforces.
-   */
-  markDoubt(): void {
-    if (this.doubted) return;
-    this.doubted = true;
-    const sentinel: EvidenceRecord = { tool: EVIDENCE_DOUBT_TOOL, kind: 'other', target: '', ok: false };
-    if (this.records.length >= MAX_RECORDS) this.records[MAX_RECORDS - 1] = sentinel;
-    else this.records.push(sentinel);
-  }
-
   /** Settle calls from a line that was too long to parse: `failed` is true if the line said any of its results was an error. */
   settleSkipped(ids: Iterable<string>, failed: boolean): void {
     for (const id of ids) {
@@ -435,10 +417,7 @@ class EvidenceCollector {
     for (const block of content as Record<string, unknown>[]) {
       if (typeof block !== 'object' || block === null) continue;
       if (msg.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-        if (this.records.length >= MAX_RECORDS) {
-          this.markDoubt();
-          continue;
-        }
+        if (this.records.length >= MAX_RECORDS) continue;
         const rec = recordOf(block.name, block.input);
         this.open.set(block.id, rec);
         this.records.push(rec);
@@ -645,7 +624,6 @@ class LineSkim {
   /** Settle what the line named, then forget it. Only a line that starts as a user message can settle a call. */
   settle(into: EvidenceCollector): void {
     if (SKIM_USER.test(this.head)) into.settleSkipped(this.ids, this.failed);
-    else into.markDoubt(); // not a user message: it may have been an assistant message with tool calls nobody read
     this.carry = '';
     this.head = '';
     this.ids = new Set();
@@ -720,7 +698,6 @@ export class OutputParser {
     try {
       o = JSON.parse(text);
     } catch {
-      this.evidence.markDoubt(); // a line that is not JSON is not a record, but it may have been one that was damaged
       return;
     }
     if (typeof o !== 'object' || o === null || Array.isArray(o)) return;

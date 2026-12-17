@@ -94,12 +94,16 @@ without reading it, by naming it.
 file, and the check reads the command's structure and fails closed. In plain words:
 
 - The command must be plain. Any quote or backtick, backslash, `$`, `<` or `>` (so no redirect and no here-doc), `#`, line break, `;`, `||`
-  or lone `&`, or a length of 299 characters or more, and the route is off for that command. Only `&&` and `|` split it. Each of those
+  or lone `&`, any character outside printable ASCII (a no-break space splits a word in the gate but not in a shell), or a length of 299
+  characters or more, and the route is off for that command. Only `&&` and `|` split it. Each of those
   characters can run, hide or reorder a command, so a quoted `echo 'x; cat src/a.ts'` or a `cat /dev/null > src/a.ts` never counts.
 - Before the reader only `cd <one plain word>` may stand. After it only `head` or `tail` with a line count. So
   `cd pkg && cat src/a.ts | head -50` counts, and `echo x && cat src/a.ts` and `cat src/a.ts && echo done` do not.
 - The reader is `cat`, `head`, `tail`, `sed -n`, `grep`, `wc`, `diff`, or a test or build command (`isTestCommand`, `isBuildCommand`).
-  A segment led by `VAR=...` never counts.
+  A segment led by `VAR=...` never counts. In a test or build command only the words before its first option, or after a lone `--`, can
+  be the file, so `pnpm test -t src/a.ts` and `vitest run --root src/a.ts` back nothing.
+- The file must be inside the worktree: a path or `cd` word that starts with `/` or `~`, or has a `..` part, never counts, so
+  `cat ../src/a.ts` and `cd /etc && cat src/a.ts` are not `src/a.ts` of this job.
 - The name must be an operand of the reader: not an option, not an option's value (`--exclude=src/a.ts`), and not the pattern of `grep`
   or the script of `sed -n` (the first word that is not an option, or the word after `-e` or `-f`). `grep src/a.ts README.md` names a
   pattern, so it backs nothing. A grep or diff option that takes the next word as its value (`-A 3`, `--include x`, `diff -x x`) is not

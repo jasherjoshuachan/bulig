@@ -363,11 +363,15 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
 /**
  * Shell text that can hide or reorder a command, so a command with any of it never backs a file by name: a quote, a backtick, a
  * backslash (a continuation joins two lines), `$`, `<` and `>` (a redirect writes, a here-doc body is text), a line break, `;`, `#`,
- * `||` and a lone `&`. Only `&&` and `|` are left, and they are the only places the command is split.
+ * `||`, a lone `&`, and any character outside printable ASCII (a shell does not split a word on a no-break space, but `words()` does).
+ * Only `&&` and `|` are left, and they are the only places the command is split.
  */
-const SHELL_TEXT = /['"`\\$<>\r\n;#]|\|\|/;
+const SHELL_TEXT = /['"`\\$<>\r\n;#]|\|\||[^\x20-\x7e]/;
 const plainWord = String.raw`[\w@%+=:,./~-]+`;
+/** A path that leaves the worktree: absolute, under `~`, or with a `..` part. Its ending is not the claimed file's. */
+const leavesWorktree = (w: string) => w.startsWith('/') || w.startsWith('~') || w.split('/').includes('..');
 const CD = new RegExp(`^cd\\s+${plainWord}$`);
+const isCd = (seg: string) => CD.test(seg) && !leavesWorktree(seg.slice(3).trim());
 
 /** The pattern or script of grep and sed is the first word that is not an option, or the word after `-e` or `-f`; it is never a file. */
 function operands(args: string[], takesNext: RegExp, given: RegExp): string[] {
@@ -403,7 +407,16 @@ function readOperands(seg: string): string[] {
   if (cmd === 'grep') return operands(args, /^-(?:[A-Za-z]*[ef]|-regexp|-file)$/, /^--(?:regexp|file)=/);
   // `sed -n` only: any option that can edit in place (`-i`, `--in-place`) refuses it.
   if (cmd === 'sed' && args[0] === '-n' && !args.some((w) => /^-[A-Za-z]*i|^--in-place/.test(w))) return operands(args, /^-(?:[A-Za-z]*[ef]|-expression|-file)$/, /^--(?:expression|file)=/);
-  if (isTestCommand(seg) || isBuildCommand(seg)) return plain;
+  // A test or build command has options of every kind, so only the words before its first option, or after a lone `--`, are operands.
+  if (isTestCommand(seg) || isBuildCommand(seg)) {
+    let operand = true;
+    return [cmd, ...args].filter((w) => {
+      if (w === '--') operand = true;
+      else if (w.startsWith('-')) operand = false;
+      else return operand;
+      return false;
+    });
+  }
   return [];
 }
 
@@ -420,8 +433,9 @@ function namedByReader(command: string, want: string): boolean {
   const segs = command.split(/&&|\|/).map((seg) => seg.trim());
   if (segs.some((seg) => !seg)) return false;
   return segs.some((seg, i) => {
-    if (!segs.slice(0, i).every((x) => CD.test(x)) || !segs.slice(i + 1).every((x) => FILTER.test(x))) return false;
+    if (!segs.slice(0, i).every(isCd) || !segs.slice(i + 1).every((x) => FILTER.test(x))) return false;
     return readOperands(seg).some((w) => {
+      if (leavesWorktree(w)) return false;
       const n = normal(w);
       return n === want || n.endsWith(`/${want}`);
     });
@@ -430,10 +444,11 @@ function namedByReader(command: string, want: string): boolean {
 
 /** Is `path` the file of this record, or named by a reader's command, or printed by a git diff of a file the kernel lists as changed? */
 function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string> | undefined): boolean {
+  if (!rec.ok) return false;
   const want = normal(path);
   const have = normal(rec.target);
   if (rec.kind === 'read' || rec.kind === 'edit') return samePath(have, want);
-  if (rec.kind !== 'run' || !rec.ok) return false;
+  if (rec.kind !== 'run') return false;
   if (namedByReader(rec.target, want)) return true;
   // A successful `git diff <base> HEAD` showed every file it printed a header for. A `--stat` prints no headers, so it shows none.
   // The header must also be a file the kernel says the job changed: what the command printed is the stage's own text, the list is not.

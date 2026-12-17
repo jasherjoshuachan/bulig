@@ -5,7 +5,7 @@ Task: {{title}}
 Details:
 {{issue}}
 {{feedback}}
-Read the code you need. Then write a short plan for the change:
+Read the code you need. Open files with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used, and a file printed by a shell command counts as not read. Then write a short plan for the change:
 
 1. The files you will add or change, and what changes in each.
 2. The tests that prove it works, and where they go.

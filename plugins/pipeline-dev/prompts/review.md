@@ -15,7 +15,7 @@ The change is committed. You are reviewing commit {{sha}}, and it is the final v
 
 - `git diff {{base}} HEAD` shows the whole change.
 - `git log --oneline {{base}}..HEAD` lists the commits.
-- Read any file you need in full.
+- Read any file you need in full, with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used.
 
 Check:
 

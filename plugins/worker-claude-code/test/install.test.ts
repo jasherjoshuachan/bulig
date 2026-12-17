@@ -358,6 +358,77 @@ describe('what is refused before anything is run', () => {
     expect(checkInstallFiles(PKG({ overrides: { a: { '.': '1.0.0', c: '$c' } } }), lock(packages), allowed)).toBeUndefined();
   });
 
+  it('accepts a Tailwind-shaped lock: a parent that bundles (https resolved and integrity) and children that are inBundle with no source, deeper ones too', () => {
+    const packages = {
+      'node_modules/@tailwindcss/oxide-wasm32-wasi': entry('oxide-wasm32-wasi', { cpu: ['wasm32'], optional: true, bundleDependencies: ['@emnapi/core', '@napi-rs/wasm-runtime', 'tslib'] }),
+      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/core': { version: '1.8.1', dev: true, inBundle: true, license: 'MIT', dependencies: { '@emnapi/wasi-threads': '1.1.0', tslib: '^2.4.0' } },
+      // a package the parent's own list does not name: it still counts, through the parent that bundles
+      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/wasi-threads': { version: '1.1.0', inBundle: true },
+      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/tslib': { version: '2.8.1', inBundle: true },
+      // deeper still: its nearest ancestor is itself inBundle, so the walk goes on to the parent that bundles
+      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/core/node_modules/deep': { version: '1.0.0', inBundle: true },
+      // a parent can say true instead of a list
+      'node_modules/all': entry('all', { bundleDependencies: true }),
+      'node_modules/all/node_modules/kid': { version: '1.0.0', inBundle: true },
+    };
+    expect(checkInstallFiles(PKG(), lock(packages), allowed)).toBeUndefined();
+  });
+
+  const bundler = entry('parent', { bundleDependencies: ['kid'] });
+  const refusedBundle = (packages: Record<string, unknown>) => checkInstallFiles(PKG(), lock(packages), allowed)?.why;
+  const BUNDLED = 'a bundled package the install does not accept';
+
+  it('refuses inBundle that names its own source, whatever the source (npm would fetch it)', () => {
+    for (const resolved of ['http://127.0.0.1:9/kid-1.0.0.tgz', 'https://registry.npmjs.org/kid/-/kid-1.0.0.tgz', 'file:/some/host/folder']) {
+      expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', resolved, inBundle: true } }), resolved).toContain(BUNDLED);
+    }
+    expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', integrity: INTEGRITY, inBundle: true } })).toContain(BUNDLED);
+  });
+
+  it('refuses inBundle that nothing above it bundles', () => {
+    // no ancestor at all (npm would fetch it by name)
+    expect(refusedBundle({ 'node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    // an ancestor that does not declare bundling, and one whose list is empty or false
+    expect(refusedBundle({ 'node_modules/parent': entry('parent'), 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: [] }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    // the only ancestor that bundles is itself inBundle (and the one above it does not)
+    expect(refusedBundle({
+      'node_modules/top': entry('top'),
+      'node_modules/top/node_modules/mid': { version: '1.0.0', inBundle: true, bundleDependencies: true },
+      'node_modules/top/node_modules/mid/node_modules/kid': { version: '1.0.0', inBundle: true },
+    })).toContain(BUNDLED);
+    // the entry above is not in the lock at all
+    expect(refusedBundle({ 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    // inBundle must be true, not just present
+    expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: 'yes' } })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: false } })).toContain(BUNDLED);
+  });
+
+  it('a bundling parent still needs its own https source and integrity, like any package', () => {
+    const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], resolved: 'http://registry.npmjs.org/parent.tgz' }), ...kid })).toContain('not allowed');
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], integrity: undefined }), ...kid })).toContain('no integrity hash');
+  });
+
+  it('refuses bundleDependencies that is a string, an object, a list with a non-name, or on the root entry', () => {
+    for (const bad of ['kid', { kid: '1.0.0' }, ['kid', 5], ['../x'], false, null]) {
+      expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: bad }) }), JSON.stringify(bad)).toContain('bundled dependencies in a form the install does not accept');
+    }
+    const root = (over: Record<string, unknown>) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0', ...over }, 'node_modules/kid': { version: '1.0.0', inBundle: true } } });
+    expect(checkInstallFiles(JSON.stringify({ name: 'x' }), root({ bundleDependencies: ['kid'] }), allowed)?.why).toContain('field the install does not accept');
+    expect(checkInstallFiles(JSON.stringify({ name: 'x' }), root({ bundleDependencies: true }), allowed)?.why).toContain('field the install does not accept');
+    expect(checkInstallFiles(JSON.stringify({ name: 'x' }), root({ inBundle: true }), allowed)?.why).toContain('field the install does not accept');
+    expect(checkInstallFiles(JSON.stringify({ name: 'x' }), root({ bundledDependencies: ['kid'] }), allowed)?.why).toContain('field the install does not accept');
+  });
+
+  it('a bundled entry is still held to the other checks (version, name, specs)', () => {
+    const under = (over: Record<string, unknown>) => ({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true, ...over } });
+    expect(refusedBundle(under({ version: 'git+https://example.invalid/o/a.git#abc' }))).toContain('not a plain version');
+    expect(refusedBundle(under({ name: '../../x' }))).toContain('not a package name');
+    expect(refusedBundle(under({ hasShrinkwrap: true }))).toContain('field the install does not accept');
+    expect(refusedBundle(under({ dependencies: { b: 'github:o/b' } }))).toContain('not a plain registry version');
+  });
+
   const refused: [string, string, string, string?][] = [
     ['a git spec in a lock entry version (no resolved), the way the review got code run', PKG(), lock({ 'node_modules/a': { version: 'git+https://example.invalid/o/a.git#0123456789abcdef' } }), 'not a plain version'],
     ['a url in a lock entry version', PKG(), lock({ 'node_modules/a': { version: 'https://example.invalid/a.tgz' } }), 'not a plain version'],
@@ -368,13 +439,13 @@ describe('what is refused before anything is run', () => {
     ['a scoped registry entry with no resolved at all (it would make npm ask the scope registry)', PKG(), lock({ 'node_modules/@ev/a': { version: '1.0.0', integrity: INTEGRITY } }), 'no usable source'],
     ['no integrity', PKG(), lock({ 'node_modules/a': entry('a', { integrity: undefined }) }), 'no integrity hash'],
     ['a linked package', PKG(), lock({ 'node_modules/a': { resolved: '../x', link: true } }), 'field the install does not accept'],
-    ['inBundle with a plain http resolved (npm fetches it when no parent bundles it)', PKG(), lock({ 'node_modules/foo': entry('foo', { resolved: 'http://127.0.0.1:9/foo-1.3.0.tgz', inBundle: true }) }), 'field the install does not accept'],
-    ['inBundle with a file: resolved and no integrity', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', resolved: 'file:/some/host/folder', inBundle: true } }), 'field the install does not accept'],
-    ['inBundle with nothing else but a version', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', inBundle: true } }), 'field the install does not accept'],
+    ['inBundle with a plain http resolved (npm fetches it when no parent bundles it)', PKG(), lock({ 'node_modules/foo': entry('foo', { resolved: 'http://127.0.0.1:9/foo-1.3.0.tgz', inBundle: true }) }), 'a bundled package the install does not accept'],
+    ['inBundle with a file: resolved and no integrity', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', resolved: 'file:/some/host/folder', inBundle: true } }), 'a bundled package the install does not accept'],
+    ['inBundle with nothing else but a version and no package that bundles it', PKG(), lock({ 'node_modules/foo': { version: '1.0.0', inBundle: true } }), 'a bundled package the install does not accept'],
     ['hasShrinkwrap on an otherwise valid entry (npm follows the shrinkwrap inside the tarball)', PKG(), lock({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }), 'field the install does not accept'],
     ['an unknown field on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { somethingNew: 1 }) }), 'field the install does not accept'],
     ['extraneous on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { extraneous: true }) }), 'field the install does not accept'],
-    ['bundleDependencies on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { bundleDependencies: ['bar'] }) }), 'field the install does not accept'],
+    ['bundleDependencies on an entry as a string', PKG(), lock({ 'node_modules/foo': entry('foo', { bundleDependencies: 'bar' }) }), 'bundled dependencies in a form'],
     ['an unknown field on the root entry', JSON.stringify({ name: 'x' }), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x', workspaces: ['a'] } } }), 'field the install does not accept'],
     ['an entry name that is a path', PKG(), lock({ 'node_modules/foo': entry('foo', { name: '../../x' }) }), 'not a package name'],
     ['bundleDependencies in package.json', PKG({ bundleDependencies: ['a'] }), lock({ 'node_modules/a': entry('a') }), 'bundles dependencies'],
@@ -447,15 +518,16 @@ describe('attacks from a hostile repository (each reproduced against the first v
     writeFileSync(join(host, 'package.json'), '{"name":"foo","version":"1.0.0"}');
     writeFileSync(join(host, 'id_key'), 'canary');
     const payloads: Record<string, string> = {
-      'inBundle with file:': lockOf({ 'node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
-      'inBundle with http': lockOf({ 'node_modules/foo': entry('foo', { version: '1.0.0', resolved: 'http://127.0.0.1:9/foo-1.0.0.tgz', inBundle: true }) }),
+      'inBundle with file: (and nothing bundles it)': lockOf({ 'node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
+      'inBundle with http (and nothing bundles it)': lockOf({ 'node_modules/foo': entry('foo', { version: '1.0.0', resolved: 'http://127.0.0.1:9/foo-1.0.0.tgz', inBundle: true }) }),
+      'inBundle with file: under a parent that bundles': lockOf({ 'node_modules/p': entry('p', { bundleDependencies: ['foo'] }), 'node_modules/p/node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
       hasShrinkwrap: lockOf({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }),
     };
     for (const [name, lockfile] of Object.entries(payloads)) {
       const cwd = folder({ lock: lockfile });
       const { runner, calls } = fakeRunner();
       const outcome = await installPackages(cwd, { runner });
-      expect(outcome, name).toMatchObject({ status: 'skipped', why: 'package-lock.json has a field the install does not accept' });
+      expect(outcome, name).toMatchObject({ status: 'skipped', why: name === 'hasShrinkwrap' ? 'package-lock.json has a field the install does not accept' : 'package-lock.json has a bundled package the install does not accept' });
       expect(calls, name).toHaveLength(0);
       expect(existsSync(join(cwd, 'node_modules')), name).toBe(false);
     }

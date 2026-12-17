@@ -1025,7 +1025,8 @@ const NAME_PART = /^[A-Za-z0-9._~-]+$/;
 /**
  * The ONLY keys a lock entry may carry. npm acts on keys it finds there (`inBundle` and `hasShrinkwrap` make it take a source from somewhere
  * the checks below do not look, `link` and `bundleDependencies` make it read local folders), and a list of the bad ones would miss the next
- * one, so anything not named here refuses the whole install. All of these are either checked below (version, resolved, integrity, the specs)
+ * one, so anything not named here refuses the whole install (`inBundle` and `bundleDependencies` are allowed on a non-root entry only in the
+ * narrow form `bundleRefusal` checks, and never on the root). All of these are either checked below (version, resolved, integrity, the specs)
  * or only describe the package. `hasInstallScript` is allowed because no script runs (--ignore-scripts); `name` is allowed on a
  * non-root entry because npm writes it for an `npm:` alias, and it must be a package name; `libc` is what npm writes next to os and cpu.
  */
@@ -1033,8 +1034,10 @@ const LOCK_ENTRY_FIELDS = new Set([
   'name', 'version', 'resolved', 'integrity', 'dev', 'optional', 'devOptional', 'peer', 'license', 'engines', 'os', 'cpu', 'libc', 'bin',
   'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'funding', 'deprecated', 'hasInstallScript',
 ]);
-/** The root entry (key "") also carries the project's own devDependencies. */
+/** The root entry (key "") also carries the project's own devDependencies, and never `inBundle` or `bundleDependencies`. */
 const LOCK_ROOT_FIELDS = new Set([...LOCK_ENTRY_FIELDS, 'devDependencies']);
+/** A package that is not the root may also say it bundles packages (`bundleDependencies`) or is bundled (`inBundle`), under the rules in `bundleRefusal`. */
+const LOCK_PACKAGE_FIELDS = new Set([...LOCK_ENTRY_FIELDS, 'inBundle', 'bundleDependencies']);
 const PACKAGE_NAME = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/;
 /** The fields of a manifest or a lock entry whose values are specs npm would resolve. */
 const SPEC_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'];
@@ -1070,6 +1073,37 @@ function lockKeyOk(key: string): boolean {
   });
 }
 
+/** True when a lock entry says it bundles packages: `bundleDependencies` is `true` or a non-empty list. */
+const declaresBundling = (e: Record<string, unknown>): boolean => e.bundleDependencies === true || (Array.isArray(e.bundleDependencies) && e.bundleDependencies.length > 0);
+
+/**
+ * The two bundle keys a non-root lock entry may carry, and only in the forms real npm was seen to handle without a fetch from anywhere else:
+ * `bundleDependencies` is `true` or a list of package names; `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the
+ * nearest ancestor entry (walking up the `node_modules/` segments of its key) that is not itself `inBundle` declares bundling. That ancestor is
+ * a package like any other, so it has an allowed https `resolved` and an integrity hash, and npm extracts the child from its tarball. The
+ * ancestor's list is not searched for the child's name, because a deeper bundled package is not named in it. Returns a detail, or undefined.
+ */
+function bundleRefusal(key: string, e: Record<string, unknown>, packages: Record<string, unknown>): { why: string; detail: string } | undefined {
+  const bd = e.bundleDependencies;
+  if (bd !== undefined && bd !== true && !(Array.isArray(bd) && bd.every((n) => typeof n === 'string' && PACKAGE_NAME.test(n)))) {
+    return { why: 'package-lock.json has bundled dependencies in a form the install does not accept', detail: key };
+  }
+  if (e.inBundle === undefined) return undefined;
+  if (e.inBundle !== true) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: inBundle is not true` };
+  if (e.resolved !== undefined || e.integrity !== undefined) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: bundled but names its own source` };
+  let at = key;
+  for (;;) {
+    const cut = at.lastIndexOf('/node_modules/');
+    if (cut === -1) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: no package bundles it` };
+    at = at.slice(0, cut);
+    const parent = packages[at];
+    if (typeof parent !== 'object' || parent === null || Array.isArray(parent)) continue;
+    const pe = parent as Record<string, unknown>;
+    if (pe.inBundle === true) continue;
+    return declaresBundling(pe) ? undefined : { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: the package above it does not bundle` };
+  }
+}
+
 export interface InstallRefusal {
   /** A fixed phrase, safe to put in a prompt. */
   why: string;
@@ -1080,7 +1114,8 @@ export interface InstallRefusal {
 /**
  * Check the two files before anything is run from them. Refuses (returns why) anything npm could fetch or run that is not a plain package
  * from an allowed https host with an integrity hash: a git, URL, file or link spec anywhere, a workspace or bundled dependencies in
- * package.json, any lock entry key that is not on LOCK_ENTRY_FIELDS (so no inBundle, hasShrinkwrap, link, extraneous), a package without a
+ * package.json or on the root lock entry, any lock entry key that is not on LOCK_PACKAGE_FIELDS (so no hasShrinkwrap, link, extraneous), an
+ * `inBundle` or `bundleDependencies` outside the narrow form `bundleRefusal` describes, a package (bundled ones apart) without a
  * `resolved` that is https on an allowed host plus an integrity hash, a `version` that is not a plain version, a lock entry outside
  * node_modules, a lockfile older than version 2 (version 1 keeps its tree in a `dependencies` section that is not checked here).
  * Undefined when both are fine.
@@ -1095,9 +1130,9 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
     return { why: 'package.json or package-lock.json is not valid JSON', detail: 'JSON.parse failed' };
   }
   const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
-  const manifest = (v: Record<string, unknown>, where: string): InstallRefusal | undefined => {
+  const manifest = (v: Record<string, unknown>, where: string, bundleOk = false): InstallRefusal | undefined => {
     if (v.workspaces !== undefined) return { why: 'package.json uses workspaces', detail: where };
-    if (v.bundleDependencies !== undefined || v.bundledDependencies !== undefined) return { why: 'package.json bundles dependencies', detail: where };
+    if (!bundleOk && (v.bundleDependencies !== undefined || v.bundledDependencies !== undefined)) return { why: 'package.json bundles dependencies', detail: where };
     for (const f of SPEC_FIELDS) if (v[f] !== undefined && !specsOk(v[f])) return { why: 'a dependency is not a plain registry version', detail: `${where} ${f}` };
     return undefined;
   };
@@ -1111,16 +1146,19 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
   for (const [key, raw] of Object.entries(packages)) {
     const e = obj(raw);
     if (!e) return { why: 'package-lock.json has an entry that is not an object', detail: key };
-    const extra = Object.keys(e).find((k) => !(key === '' ? LOCK_ROOT_FIELDS : LOCK_ENTRY_FIELDS).has(k));
+    const extra = Object.keys(e).find((k) => !(key === '' ? LOCK_ROOT_FIELDS : LOCK_PACKAGE_FIELDS).has(k));
     if (extra !== undefined) return { why: 'package-lock.json has a field the install does not accept', detail: `${key || '(root)'}: ${extra}` };
-    const spec = manifest(e, key || '(root)');
+    const spec = manifest(e, key || '(root)', key !== '');
     if (spec) return spec;
     if (key === '') continue;
     if (!lockKeyOk(key)) return { why: 'package-lock.json has an entry outside node_modules', detail: key };
+    const bundle = bundleRefusal(key, e, packages);
+    if (bundle) return bundle;
     if (e.name !== undefined && !(typeof e.name === 'string' && PACKAGE_NAME.test(e.name))) return { why: 'package-lock.json has a package with a name that is not a package name', detail: key };
     if (typeof e.version !== 'string' || !PLAIN_VERSION.test(e.version)) return { why: 'package-lock.json has a version that is not a plain version', detail: key };
-    // Every package, with no exception (a bundled one included: npm fetches `resolved` itself when no parent bundles it): an https URL on an
-    // allowed host, and an integrity hash.
+    // Every package: an https URL on an allowed host, and an integrity hash. The one exception is a bundled package (`inBundle`, checked above by
+    // `bundleRefusal`): it has neither, and npm takes it out of its parent's tarball, which has both.
+    if (e.inBundle === true) continue;
     let url: URL;
     try {
       url = new URL(String(e.resolved));

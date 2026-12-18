@@ -1082,22 +1082,23 @@ const depNames = (e: Record<string, unknown>, field: string): string[] => {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.keys(v) : [];
 };
 
-/** True when the parent `pe` bundles the package called `name`: it is in the list, or the parent says `true` and it is one of its own dependencies or optionalDependencies. */
+/** True when the parent `pe` bundles the package called `name`: it is in the list, or the parent says `true` and it is one of its own `dependencies` (not optionalDependencies: npm 10.9.9 fetches those from the registry). */
 function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
   const bd = pe.bundleDependencies;
   if (Array.isArray(bd)) return bd.includes(name);
-  return bd === true && (depNames(pe, 'dependencies').includes(name) || depNames(pe, 'optionalDependencies').includes(name));
+  return bd === true && depNames(pe, 'dependencies').includes(name);
 }
 
 /**
  * The two bundle keys a non-root lock entry may carry, only in the forms where real npm (10.9.9, read offline) takes the package out of its
  * parent's tarball and fetches nothing else.
- * - `bundleDependencies` is a list of package names, or `true` on an entry that has dependencies or optionalDependencies (`true` covers only
- *   those; with none, npm sends one registry request per `inBundle` child below it).
+ * - `bundleDependencies` is a list of package names, or `true` on an entry that has `dependencies` (`true` covers only those, not
+ *   optionalDependencies; with none, npm sends one registry request per `inBundle` child below it).
  * - `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the first package below its nearest ancestor that is not itself
- *   `inBundle` is one that ancestor bundles: named in its list, or with `true` one of its dependencies or optionalDependencies. Entries deeper
+ *   `inBundle` is one that ancestor bundles: named in its list, or with `true` one of its `dependencies`. Entries deeper
  *   under such a package are allowed. The ancestor is a package like any other, so it has an allowed https `resolved` and an integrity hash.
- * npm decides what is bundled from the parent's list (or a dependency edge from a bundled package), not from `inBundle`. A child the parent does
+ * npm decides what is bundled from the parent's list (or a dependency edge from a bundled package, which this check does not accept: it is
+ * stricter than npm there), not from `inBundle`. A child the parent does
  * not bundle is fetched from the registry by name and lockfile version with no hash from the lock (and `name` picks which package), so it is
  * refused here. A bundled child that is missing from the tarball is not fetched at all; it is simply absent.
  * Returns a refusal, or undefined.
@@ -1105,7 +1106,7 @@ function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
 function bundleRefusal(key: string, e: Record<string, unknown>, packages: Record<string, unknown>): { why: string; detail: string } | undefined {
   const bd = e.bundleDependencies;
   if (bd !== undefined && bd !== true && !(Array.isArray(bd) && bd.every((n) => typeof n === 'string' && PACKAGE_NAME.test(n)))) return { why: BUNDLE_FORM_NO, detail: key };
-  if (bd === true && depNames(e, 'dependencies').length + depNames(e, 'optionalDependencies').length === 0) return { why: BUNDLE_FORM_NO, detail: `${key}: true with no dependencies` };
+  if (bd === true && depNames(e, 'dependencies').length === 0) return { why: BUNDLE_FORM_NO, detail: `${key}: true with no dependencies` };
   if (e.inBundle === undefined) return undefined;
   if (e.inBundle !== true) return { why: BUNDLED_NO, detail: `${key}: inBundle is not true` };
   if (e.resolved !== undefined || e.integrity !== undefined) return { why: BUNDLED_NO, detail: `${key}: bundled but names its own source` };

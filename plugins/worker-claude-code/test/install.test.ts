@@ -372,10 +372,9 @@ describe('what is refused before anything is run', () => {
       [`${wasi}/node_modules/tslib`]: { version: '2.8.1', inBundle: true },
       // deeper still: under a bundled package the parent names, so it stays allowed
       [`${wasi}/node_modules/@emnapi/core/node_modules/deep`]: { version: '1.0.0', inBundle: true },
-      // a parent can say true instead of a list, when it has dependencies; the child is one of them (optional ones count too)
-      'node_modules/all': entry('all', { bundleDependencies: true, dependencies: { kid: '^1.0.0' }, optionalDependencies: { opt: '^1.0.0' } }),
+      // a parent can say true instead of a list, when it has dependencies; the child is one of them
+      'node_modules/all': entry('all', { bundleDependencies: true, dependencies: { kid: '^1.0.0' } }),
       'node_modules/all/node_modules/kid': { version: '1.0.0', inBundle: true },
-      'node_modules/all/node_modules/opt': { version: '1.0.0', inBundle: true },
     };
     expect(checkInstallFiles(PKG(), lock(packages), allowed)).toBeUndefined();
   });
@@ -423,19 +422,31 @@ describe('what is refused before anything is run', () => {
     })).toContain(BUNDLED);
   });
 
-  it('with bundleDependencies true, only the parent\'s own dependencies and optionalDependencies are covered', () => {
+  it('with bundleDependencies true, only the parent\'s own dependencies are covered (not optionalDependencies: npm 10.9.9 fetches those from the registry)', () => {
     const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), ...kid })).toContain(BUNDLED);
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
+    // optionalDependencies are not covered by true: npm fetches that child from the registry by name, with no hash from the lock
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain('bundled dependencies in a form');
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { b: '^1.0.0' } }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', name: 'b', inBundle: true } })).toContain(BUNDLED);
     // a name that only exists on Object.prototype is not a dependency
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), 'node_modules/parent/node_modules/constructor': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
   });
 
-  it('refuses bundleDependencies true on an entry with no dependencies (npm would send one request per child)', () => {
+  it('refuses a child only a bundled sibling depends on (npm bundles it, this check is stricter)', () => {
+    expect(refusedBundle({
+      'node_modules/parent': entry('parent', { bundleDependencies: ['a'] }),
+      'node_modules/parent/node_modules/a': { version: '1.0.0', inBundle: true, dependencies: { b: '^1.0.0' } },
+      'node_modules/parent/node_modules/b': { version: '1.0.0', inBundle: true },
+    })).toContain(BUNDLED);
+  });
+
+  it('refuses bundleDependencies true on an entry with no dependencies, optionalDependencies alone included (npm would send one request per child)', () => {
     const why = 'bundled dependencies in a form the install does not accept';
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true }) })).toContain(why);
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: {}, optionalDependencies: {} }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }) })).toContain(why);
     expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, peerDependencies: { a: '*' } }) })).toContain(why);
     expect(refusedBundle({
       'node_modules/parent': entry('parent', { bundleDependencies: true }),
@@ -712,8 +723,10 @@ describe('the default runner (a stand-in npm on PATH)', () => {
 
   /**
    * The stand-in writes the pid of what it started FIRST, then its environment, then waits for ever. The test waits for both files (a real
-   * wait, not a longer sleep) before it looks at anything, so a slow start of the stand-in cannot fail it. `lateSeconds` makes the stand-in
-   * start that much later; the timeout stays well above it, so the install is still stopped by the timeout and never earlier.
+   * wait, not a longer sleep) before it looks at anything. `lateSeconds` makes the stand-in start that much later. The timeout (2.5 s) is
+   * what bounds this: a stand-in that starts up to about that late still passes, and one slower than the timeout is killed before it writes
+   * its pid, so the test would fail on the wait. The timeout is the install's own and starts when npm is spawned, so it cannot be made to
+   * wait for the stand-in.
    */
   const timeoutCase = async (lateSeconds: number) => {
     const out = tmp();
@@ -737,7 +750,7 @@ describe('the default runner (a stand-in npm on PATH)', () => {
   };
 
   it('an install that goes past the timeout is stopped, with whatever it started, and its folder is removed', () => timeoutCase(0), 15000);
-  it('the same when the stand-in npm starts 600 ms late (the test waits for it, it does not race it)', () => timeoutCase(0.6), 15000);
+  it('the same when the stand-in npm starts 600 ms late (well inside the 2.5 s timeout)', () => timeoutCase(0.6), 15000);
 });
 
 describe('withInstallNote', () => {

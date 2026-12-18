@@ -60,6 +60,17 @@ The instruction rule below applies to plan and critique stages only. A build, te
 
 A few of those words are read in their other sense. A clean report is still a claim: "12 passed, 0 failed", "none failed", "not a single test failed", "passes without warnings" (not "3 failed", not "without running the migration"). "I can confirm all tests pass" is a report, and "once I fixed it" (past tense, after a change verb) is a past event, not a condition ("once I fix it" still skips).
 
+Some names in a file claim are not a file that is there now (from the first real-repo jobs, jasher-portfolio, 18 Dec 2026):
+
+- **A product name.** "a Next.js 16 app", "Node.js 22". A short written list (Next.js, Node.js, Vue.js, Three.js and a few more), matched letter for letter, so a file called `next.js` or `App.js` still needs a record.
+- **A site route.** One name after a single slash (`/404.html`, `/robots.txt`) is a page of the site. A path with a folder after the slash (`/etc/app/conf.json`) is a file.
+- **Something a step will make.** A path right after "emits", "generates", "produces", "outputs", or "will create / emit / generate / produce / write", or after "into" that follows "renders", "builds", "compiles", "bundles", "exports", "writes" in the same clause ("this emits `out/robots.txt`", "renders a root `not-found.tsx` into `out/404.html`"). Present and future only: "the generated `src/types.ts` exports Foo" is about a file that is there. "I looked into `src/a.ts`" is still a read claim.
+- **A kind of file, in a plan or critique.** A bare name after "a", "an", "any", "each" or "every", with one word between at most ("a root `not-found.tsx`"). A plan talks about what will be. On build, test and review stages the same words need a read, and so does a path with a folder, or a sentence that says it read the file.
+
+A file the sentence says is not there ("there is no `robots.txt`", "`src/b.ts` does not exist yet", "`a.ts` is missing", "without `a.ts`") cannot be backed by a read, because the read fails. It is backed by a search that worked (any Glob or Grep in the turn), or by a read of that path that worked or failed. With neither it warns "no record of a search or read that could show `<path>` is missing". It counts as missing only when every mention in the sentence says so, and not when the words between "no" and the path make it about something else ("no changes to `a.ts`").
+
+A path written with one `/.../` in the middle (`node_modules/next/dist/docs/.../robots.md`) matches a read of a path with that start and that end, and any folders, or none, between. Two gaps are not read as wildcards.
+
 Evidence is judged per turn. Each `stage.completed` is a fresh Claude session, so a test run in `test` never backs a sentence in `review`.
 
 ## What happens to a claim with no record
@@ -110,6 +121,8 @@ worker-claude-code  --stage.completed {result, evidence}-->  gate-evidence  --st
 - **A git object that is not a commit.** `git show <blob id>` prints the file as it is, and `git show <tag>` prints an annotated tag's message without indenting it. Neither can be told from a commit by the command alone, so a header-shaped line in that text would count. The model would have to write that line into the file or tag itself.
 - **A specifier that is also a file somewhere else.** A path skipped as a specifier is one whose first folder exists nowhere in the worktree, so it cannot name a repo file. It could still name a file outside the worktree, or a package file the stage never opened: "`lodash/chunk.js` exports chunk" passes when lodash is a dependency, read or not. The same holds for a package the stage added to `package.json` itself.
 - **What a file contains.** A file claim is backed by a read of that file, not by what the read returned. "`a.ts` exports foo" passes if `a.ts` was read, even when it does not export foo.
+- **An absence backed by any search.** A search that worked backs every "there is no X" in its turn, whatever it searched for. A search for `*.ts` does not show that `robots.txt` is missing, but the gate does not read the search pattern.
+- **A generic name in a plan.** "There is a `page.tsx` that already has the layout" on a plan reads as a kind of file, so a plan that states a fact about one file with an indefinite article and no folder passes unread.
 - **Other claims.** Anything not on the list above: "no other callers", "the PR is open", "the API returns 200", claims about git history, numbers, who wrote what.
 - **A command that hides the real work.** `node -e "..."` or `pnpm exec x` wrapping a script that fakes success is not a test run, but `pnpm test` that runs a script that exits 0 is. The gate trusts the exit status the tool reported.
 - **Sentences it skips on purpose.** A claim in a sentence that also contains `will`, `if`, `should` and so on is skipped, as is a "pass" sentence that also says `not`, `fail` or `without` (outside the clean-report phrases above). "The tests pass, and I will add more" slips through, and so does "The tests pass, and you can run them again".

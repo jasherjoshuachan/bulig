@@ -1517,3 +1517,76 @@ describe('review round 6: the instruction skip belongs to the stages that plan',
     expect(flagged('Run `npm test` and confirm all tests pass because the fixtures are shared.', 'plan')).toEqual([]);
   });
 });
+
+// The first real-repo jobs (jasher-portfolio, 18 Dec 2026) raised these warnings on sentences that claim no read. Each sentence is the
+// stage's own text; each record list is what that stage had. The controls under each rule are claims that must still warn.
+describe('jasher-portfolio jobs: names that are not files there now', () => {
+  const warn = (t: string, stage: string, recs: EvidenceRecord[] = []) => checkClaims(findClaims(t, stage), recs).map((f) => f.reason);
+
+  it('a product name that ends like a file is not a file (job 8d381344 plan, 7ebdf5bc plan, 8d381344 test)', () => {
+    const t = '**Context.** The site is a Next.js 16 app exported statically (`next.config.ts` → `output: "export"`), served from `out/`.';
+    expect(warn(t, 'plan', [read('/w/next.config.ts')])).toEqual([]);
+    expect(warn("The sandbox's network policy only allows `api.anthropic.com`, so any Next.js build that fetches fonts fails.", 'test')).toEqual([]);
+    expect(warn('It runs on Node.js 22 and `src/a.ts` exports run.', 'build', [read('src/a.ts')])).toEqual([]);
+    // Controls: a lower-case file with the same letters, and a capitalised file that is not on the list.
+    expect(warn('`next.js` exports the config.', 'build')).toEqual(['no record of reading next.js this turn']);
+    expect(warn('`App.js` exports the root component.', 'build')).toEqual(['no record of reading App.js this turn']);
+  });
+
+  it('a site route is not a file (job 07e45994 build, 8d381344 test)', () => {
+    expect(warn('- `tests/not-found.spec.ts`: a Playwright test navigating to `/404.html`, asserting the message is visible, exists.', 'build', [read('tests/not-found.spec.ts')])).toEqual([]);
+    expect(warn('**Scope:** `src/app/robots.ts` already exists and serves `/robots.txt`.', 'test', [read('src/app/robots.ts')])).toEqual([]);
+    // Control: a path with folders after the first slash is a file on disk.
+    expect(warn('`/etc/app/conf.json` contains the port.', 'test')).toEqual(['no record of reading /etc/app/conf.json this turn']);
+  });
+
+  it('something a step will make is not a file there now (job 8d381344 plan, 07e45994 plan)', () => {
+    expect(warn('At `npm run build` this emits `out/robots.txt`, compatible with `output: "export"`.', 'plan')).toEqual([]);
+    const t = '**Context.** The site (`next.config.ts`) uses `output: "export"`, so Next\'s App Router renders a root `not-found.tsx` into `out/404.html` at build.';
+    expect(warn(t, 'plan', [read('/w/next.config.ts')])).toEqual([]);
+    expect(warn('The build will create `dist/index.js`, which exports main.', 'build')).toEqual([]);
+    // Controls: a past participle used as an adjective names a file that is there, and "looked into" is a read claim.
+    expect(warn('The generated `src/types.ts` exports Foo.', 'build')).toEqual(['no record of reading src/types.ts this turn']);
+    expect(warn('I looked into `src/a.ts` and it exports Foo.', 'build')).toEqual(['no record of reading src/a.ts this turn']);
+  });
+
+  it('a kind of file in a plan is not one file, but the same words in a later stage still need a read', () => {
+    const t = 'Next renders a root `not-found.tsx` for unmatched routes, which already has the layout.';
+    expect(warn(t, 'plan')).toEqual([]);
+    expect(warn(t, 'critique')).toEqual([]);
+    expect(warn(t, 'test')).toEqual(['no record of reading not-found.tsx this turn']);
+    // Controls on a plan: a path with folders is one file, and a sentence that says it read the file is a read claim.
+    expect(warn('There is a root `src/app/not-found.tsx` that already has the layout.', 'plan')).toEqual(['no record of reading src/app/not-found.tsx this turn']);
+    expect(warn('I checked a root `not-found.tsx` and it already has the layout.', 'plan')).toEqual(['no record of reading not-found.tsx this turn']);
+  });
+
+  it('"there is no robots.txt" is backed by a search, or by a read of that path, not by nothing (job 8d381344 plan)', () => {
+    const t = '`layout.tsx` already sets `metadataBase` and per-page robots meta, but there is no `robots.txt` generated for crawlers, and no `/sitemap.xml` exists yet.';
+    const missing = 'no record of a search or read that could show robots.txt is missing';
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), { tool: 'Glob', kind: 'search', target: 'src/app/**/*.{ts,tsx}', ok: true }])).toEqual([]);
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx')])).toEqual([missing]);
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), read('/w/robots.txt', false)])).toEqual([]); // the read failed: that is what shows it is missing
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), { tool: 'Glob', kind: 'search', target: 'x', ok: false }])).toEqual([missing]);
+    expect(warn('`src/b.ts` does not exist yet.', 'plan', [{ tool: 'Grep', kind: 'search', target: 'b', ok: true }])).toEqual([]);
+    expect(warn('`src/b.ts` is missing.', 'plan')).toEqual(['no record of a search or read that could show src/b.ts is missing']);
+  });
+
+  it('a sentence that names a path as missing once and as present once is a read claim', () => {
+    const search = { tool: 'Glob', kind: 'search', target: '**', ok: true } as const;
+    expect(warn('There is no `src/a.ts` in tests, and `src/a.ts` exports Foo.', 'build', [search])).toEqual(['no record of reading src/a.ts this turn']);
+    // "no changes to a.ts" is not about the file being missing.
+    expect(warn('There are no changes to `src/a.ts`, which already contains the fix.', 'build', [search])).toEqual(['no record of reading src/a.ts this turn']);
+  });
+
+  it('a path written with /.../ matches a read of any path with that start and end (job 8d381344 test)', () => {
+    const t = "- I reviewed the generated-output claim against Next's own docs (`node_modules/next/dist/docs/.../robots.md`).";
+    const doc = '/w/node_modules/next/dist/docs/01-app/03-api-reference/robots.md';
+    expect(warn(t, 'test', [read(doc)])).toEqual([]);
+    expect(warn(t, 'test', [read('/w/node_modules/next/dist/docs/robots.md')])).toEqual([]); // the gap may hold no folders
+    expect(warn(t, 'test', [read('/w/node_modules/next/dist/docs/01-app/sitemap.md')])).toHaveLength(1);
+    expect(warn(t, 'test', [read('/w/node_modules/other/dist/docs/01-app/robots.md')])).toHaveLength(1);
+    expect(warn(t, 'test', [read('/w/xnode_modules/next/dist/docs/01-app/robots.md')])).toHaveLength(1);
+    // Two gaps are not read as wildcards: the path must be read as written.
+    expect(warn('I read `a/.../b/.../c.md`.', 'test', [read('/w/a/x/b/y/c.md')])).toHaveLength(1);
+  });
+});

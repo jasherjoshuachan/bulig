@@ -1590,3 +1590,33 @@ describe('jasher-portfolio jobs: names that are not files there now', () => {
     expect(warn('I read `a/.../b/.../c.md`.', 'test', [read('/w/a/x/b/y/c.md')])).toHaveLength(1);
   });
 });
+
+// PR #109 review round 1: sentences the first version of these rules let through.
+describe('jasher-portfolio rules: what must still warn', () => {
+  const warn = (t: string, stage: string, recs: EvidenceRecord[] = []) => checkClaims(findClaims(t, stage), recs).map((f) => f.reason);
+  const search = { tool: 'Grep', kind: 'search', target: 'x', ok: true } as const;
+
+  it('a path with [ ], ( ) or a $ in it is a file, not a site route', () => {
+    expect(warn('`app/[slug]/page.tsx` exports generateStaticParams.', 'review')).toHaveLength(1);
+    expect(warn('`app/(marketing)/layout.tsx` already has the header.', 'build')).toHaveLength(1);
+    expect(warn('I read `app/[locale]/page.tsx` and it exports metadata.', 'review')).toHaveLength(1);
+    expect(warn('It serves (/404.html) and `src/a.ts` exports run.', 'build', [read('src/a.ts')])).toEqual([]);
+  });
+
+  it('"is missing <something>" is about what the file holds', () => {
+    expect(warn('`src/api.ts` is missing the auth check.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
+    expect(warn('`package.json` is missing a `test` script.', 'review', [search])).toEqual(['no record of reading package.json this turn']);
+    expect(warn('`src/api.ts` is missing from the repo.', 'review', [search])).toEqual([]);
+    expect(warn('`src/api.ts` is missing, so I made it.', 'review', [search])).toEqual([]);
+  });
+
+  it('"into" counts only in "<verb> <path> into <path>", and never when the sentence says it read a file', () => {
+    expect(warn('I ran the build and looked into `src/config.ts`, which exports the base URL.', 'review')).toHaveLength(1);
+    expect(warn('The site builds and I looked into `src/config.ts`, which exports the base URL.', 'review')).toHaveLength(1);
+    expect(warn('I checked that the build emits `out/robots.txt`, which exists.', 'test')).toEqual(['no record of reading out/robots.txt this turn']);
+  });
+
+  it('component-like names are not on the product list', () => {
+    expect(warn('`Chart.js` exports the bar chart component.', 'build')).toHaveLength(1);
+  });
+});

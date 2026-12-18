@@ -329,27 +329,34 @@ const FILE_VERB =
 const READ_SAID = /\b(?:I|we)(?:'ve| have)?\s+(?:just\s+)?(?:read|opened|checked|inspected|reviewed|looked at|examined|verified)\b/i;
 /** Product names that end like a file: "a Next.js 16 app", "Node.js 22". Written out, and matched case for case, so `next.js` the file still counts. */
 const PRODUCT_NAMES = new Set([
-  'Next.js', 'Node.js', 'Nuxt.js', 'Vue.js', 'React.js', 'Express.js', 'Nest.js', 'Three.js', 'Chart.js', 'D3.js', 'Ember.js',
-  'Backbone.js', 'Alpine.js', 'Solid.js', 'Gatsby.js', 'Moment.js', 'Day.js', 'Anime.js', 'Meteor.js', 'Angular.js', 'Pixi.js',
-  'p5.js', 'Babylon.js',
+  'Next.js', 'Node.js', 'Nuxt.js', 'Vue.js', 'React.js', 'Express.js', 'Nest.js', 'Three.js', 'D3.js', 'Ember.js', 'Backbone.js',
+  'Alpine.js', 'Solid.js', 'Gatsby.js', 'Meteor.js', 'Angular.js', 'Pixi.js', 'p5.js', 'Babylon.js',
 ]);
-/** One name after a single slash, `/404.html` or `/robots.txt`: a page of the site, not a file on disk. */
+/**
+ * One name after a single slash, `/404.html` or `/robots.txt`: a page of the site, not a file on disk. Only when the slash starts the
+ * word: the path regex starts over after `]`, `)` or `$`, so in `app/[slug]/page.tsx` it sees `/page.tsx`, and that is a file.
+ */
 const ROUTE = /^\/[^/]+$/;
+const ROUTE_START = /(?:^|[\s`'"(])$/;
 /**
  * The words in front of a path that make it something a step will make, not a file there now: "this emits `out/robots.txt`",
  * "will create `src/a.ts`", "renders a root `not-found.tsx` into `out/404.html`". Present tense and future only: "the generated
  * `types.ts` exports Foo" talks about a file that is there.
  */
 const MADE_BEFORE =
-  /(?:\b(?:emits?|generates?|produces?|outputs|(?:will|would)\s+(?:create|emit|generate|produce|write|output))\s+(?:(?:a|an|the|its|their)\s+)?|\b(?:renders?|builds?|compiles?|bundles?|exports?|writes?|emits?|generates?)\b[^,;:!?\n]{0,80}?\binto\s+)[`'"]?$/i;
+  /(?:\b(?:emits?|generates?|produces?|outputs|(?:will|would)\s+(?:create|emit|generate|produce|write|output))\s+(?:(?:a|an|the|its|their)\s+)?|\b(?:renders?|compiles?|bundles?|emits?|generates?)\s+(?:(?:a|an|the|its|their|each|every)\s+)?(?:[\w-]+\s+)?[`'"]?[\w@./-]+[`'"]?\s+into\s+)[`'"]?$/i;
 /** "a root `not-found.tsx`", "an `index.ts`": a kind of file, not one file. Read so only on a plan or critique, which talk about what will be. */
 const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
 const PLANNING_STAGES = new Set(['plan', 'critique']);
 /** "there is no `robots.txt`", "without `a.ts`", "the missing `b.ts`": up to two words between, and none of them a word that makes it about something else ("no changes to `a.ts`"). */
 const ABSENT_BEFORE = /\b(?:no|without|missing)\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
 const NOT_ABSENT_WORD = /^(?:to|in|into|of|from|for|on|at|with|by|about|changes?|edits?|updates?|errors?|warnings?|issues?|problems?|mentions?|references?)$/i;
+/**
+ * "`a.ts` does not exist", "`a.ts` is missing." The phrase must end the clause, or go on with where it is missing from ("is missing from
+ * src", "is not there yet"): "`src/api.ts` is missing the auth check" is about what the file holds, so it needs a read.
+ */
 const ABSENT_AFTER =
-  /^[`'"]?\s*(?:(?:does|did)(?:n['\u2019]t|\s+not)\s+(?:yet\s+)?exist|(?:is|was|are|were)\s+(?:still\s+)?(?:missing|absent|not\s+there|not\s+present)|(?:is|was)n['\u2019]t\s+(?:there|present))/i;
+  /^[`'"]?\s*(?:(?:does|did)(?:n['\u2019]t|\s+not)\s+(?:yet\s+)?exist|(?:is|was|are|were)\s+(?:still\s+)?(?:missing|absent|not\s+there|not\s+present)|(?:is|was)n['\u2019]t\s+(?:there|present))(?=\s*(?:$|[.,;:!?)]|(?:from|in|under|here|there|yet|today|now|anywhere)\b))/i;
 
 /** The text of the clause in front of `at`: back to the last comma, semicolon or colon, at most 120 characters. */
 const clauseBefore = (s: string, at: number): string => {
@@ -357,13 +364,18 @@ const clauseBefore = (s: string, at: number): string => {
   return before.slice(before.search(/[^,;:]*$/));
 };
 
-/** Is this mention of a path not a claim about a file there now? A product name, a site route, something a step will make, or a kind of file in a plan. */
+/**
+ * Is this mention of a path not a claim about a file there now? A product name, a site route, something a step will make, or a kind of
+ * file in a plan. The last two never apply when the sentence says it read, opened or checked a file.
+ */
 function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boolean): boolean {
   const p = m[0];
-  if (PRODUCT_NAMES.has(p) || ROUTE.test(p)) return true;
-  const before = clauseBefore(s, m.index ?? 0);
+  const at = m.index ?? 0;
+  if (PRODUCT_NAMES.has(p) || (ROUTE.test(p) && ROUTE_START.test(s.slice(0, at)))) return true;
+  if (saysRead) return false;
+  const before = clauseBefore(s, at);
   if (MADE_BEFORE.test(before)) return true;
-  return !saysRead && PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
+  return PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
 }
 
 /** Does the sentence say this mention of a path is not there? */
@@ -731,8 +743,8 @@ const printedByGitDiff = (command: string) => {
 };
 
 const samePath = (have: string, want: string) => have === want || have.endsWith(`/${want}`) || elidedMatch(have, want);
-/** A path with a `/.../` (or `/…/`) in the middle, as a stage writes a long path: the folders before it, any folders, then the rest. One gap only. */
-const ELIDED = /\/(?:\.\.\.|\u2026)\//;
+/** A path with a `/.../` in the middle, as a stage writes a long path: the folders before it, any folders, then the rest. One gap only. */
+const ELIDED = /\/\.\.\.\//;
 function elidedMatch(have: string, want: string): boolean {
   const gap = ELIDED.exec(want);
   if (!gap || ELIDED.test(want.slice(gap.index + gap[0].length))) return false;

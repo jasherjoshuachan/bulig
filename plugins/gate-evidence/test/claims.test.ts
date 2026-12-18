@@ -213,12 +213,12 @@ describe('findClaims', () => {
 
 describe('what counts as a test or build command', () => {
   it('knows real runners and package scripts', () => {
-    for (const c of ['pnpm test', 'pnpm -r test', 'pnpm --filter @bulig/cli test', 'npm run test', 'npx vitest run', 'cd x && pnpm vitest run a.test.ts', 'FOO=1 pytest -q', 'python -m pytest', 'bash scripts/verify.sh', 'node --test']) {
+    for (const c of ['pnpm test', 'pnpm -r test', 'pnpm --filter @bulig/cli test', 'npm run test', 'npx vitest run', 'cd x && pnpm vitest run a.test.ts', 'FOO=1 pytest -q', 'python -m pytest', 'bash scripts/verify.sh', 'node --test', 'npm run test:a11y', 'pnpm test:unit', 'yarn test:e2e:ci', 'npx playwright test tests/a11y.spec.ts', 'pnpm exec playwright test', 'npm exec playwright test --reporter=list', 'yarn playwright test', 'playwright test']) {
       expect(isTestCommand(c), c).toBe(true);
     }
   });
   it('does not take a command that only mentions a runner', () => {
-    for (const c of ['echo pnpm test', 'cat test.md', 'grep -r "vitest" .', 'ls tests', 'pnpm add test-utils', 'git log --grep test', 'echo "pnpm test"; ls']) {
+    for (const c of ['echo pnpm test', 'cat test.md', 'grep -r "vitest" .', 'ls tests', 'pnpm add test-utils', 'git log --grep test', 'echo "pnpm test"; ls', 'npm run testing', 'npm run test-utils', 'npx playwright install chromium', 'npx playwright --version', 'pnpm exec playwright install', 'npm run typecheck', 'echo npm run test:a11y']) {
       expect(isTestCommand(c), c).toBe(false);
     }
   });
@@ -236,6 +236,17 @@ describe('checkClaims', () => {
     expect(checkClaims(claims('Tests pass.'), [])[0]!.reason).toBe('no record of a test run this turn');
     expect(checkClaims(claims('Tests pass.'), [run('pnpm test', false)])[0]!.reason).toBe('the only test run this turn failed');
     expect(checkClaims(claims('Tests pass.'), [run('echo pnpm test'), read('a.ts')])).toHaveLength(1);
+  });
+
+  // Soak jobs on jasher-portfolio, 19 Dec 2026: its tests are Playwright specs run as `npm run test:<name>` or `npx playwright test`.
+  it('a Playwright run or a test:<name> script backs VERDICT: PASS on a test stage', () => {
+    const verdict = claims('Ran the spec.\nVERDICT: PASS', 'test');
+    expect(checkClaims(verdict, [run('npx playwright test tests/robots.spec.ts')])).toEqual([]);
+    expect(checkClaims(verdict, [run('npm run test:robots')])).toEqual([]);
+    expect(checkClaims(verdict, [run('set -o pipefail; npm run test:a11y 2>&1 | tail -20')])).toEqual([]);
+    expect(checkClaims(verdict, [run('npx playwright test', false)])[0]!.reason).toBe('the only test run this turn failed');
+    expect(checkClaims(verdict, [run('npx playwright test 2>&1 | tail -20')])).toHaveLength(1); // tail's status, not the runner's
+    expect(checkClaims(verdict, [run('npx playwright install chromium'), run('npm run typecheck')])[0]!.reason).toBe('no record of a test run this turn');
   });
 
   it('a build claim needs a build, typecheck or lint run that worked', () => {

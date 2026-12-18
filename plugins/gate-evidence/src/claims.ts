@@ -524,10 +524,19 @@ function segments(command: string): string[] {
 const PACKAGE_RUNNER = /^(?:pnpm|npm|yarn|bun)\s+(.*)$/;
 const words = (s: string) => s.split(/\s+/);
 
+/** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
+const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
 const isTestSegment = (seg: string): boolean => {
   const pkg = PACKAGE_RUNNER.exec(seg);
-  if (pkg) return words(pkg[1]!).some((w) => /^(?:test|vitest|jest)$/.test(w));
-  return /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) || /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) || isVerify(seg);
+  if (pkg) {
+    const w = words(pkg[1]!);
+    return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x)) || w.some((x, i) => x === 'playwright' && w[i + 1] === 'test');
+  }
+  return (
+    /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest|playwright\s+test)\b/.test(seg) ||
+    /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) ||
+    isVerify(seg)
+  );
 };
 
 /** Does this shell command run the project's tests? */

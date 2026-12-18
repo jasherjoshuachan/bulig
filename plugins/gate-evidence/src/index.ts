@@ -1,11 +1,12 @@
 import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
-import { checkClaims, clean, evidenceLines, evidenceSummary, findClaims, parseChangedPaths, parseRecords, parseRepoFacts, type EvidenceRecord, type Finding } from './claims.ts';
+import { checkClaims, clean, evidenceLines, evidenceLog, evidenceSummary, findClaims, parseChangedPaths, parseRecords, parseRepoFacts, type EvidenceRecord, type Finding } from './claims.ts';
 
 export {
   CLAIM_PATTERNS,
   SKIP_WORDS,
   checkClaims,
   evidenceLines,
+  evidenceLog,
   evidenceSummary,
   findClaims,
   isBuildCommand,
@@ -86,9 +87,9 @@ export default definePlugin({
       const summary = evidenceSummary(records);
 
       if (findings.length && mode === 'enforce') {
-        return ctx.emit('stage.failed', { stage, error: `evidence gate: ${clean(shown.join('; '), 400)}`, blocked: true, unverified: shown, evidenceSummary: summary }, e.jobId);
+        return ctx.emit('stage.failed', { stage, error: `evidence gate: ${clean(shown.join('; '), 400)}`, blocked: true, unverified: shown, evidenceSummary: summary, evidenceLog: evidenceLog(records) }, e.jobId);
       }
-      ctx.emit('stage.checked', { ...pass, checked: true, mode, evidenceSummary: summary, evidenceLines: evidenceLines(records), unverified: shown }, e.jobId);
+      ctx.emit('stage.checked', { ...pass, checked: true, mode, evidenceSummary: summary, evidenceLines: evidenceLines(records), evidenceLog: evidenceLog(records), unverified: shown }, e.jobId);
     });
   },
 });

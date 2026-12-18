@@ -7,6 +7,7 @@ import {
   checkClaims,
   clean,
   evidenceLines,
+  evidenceLog,
   evidenceSummary,
   findClaims,
   isBuildCommand,
@@ -312,6 +313,19 @@ describe('what is shown', () => {
     expect(lines.at(-1)).toMatch(/^\.\.\. and \d+ more$/);
     expect(evidenceSummary([])).toBe('Evidence this turn: no tool calls recorded');
     expect(evidenceSummary(recs)).toBe('Evidence this turn: 22 read, 1 commands run (1 failed or without a result)');
+  });
+
+  it('logs every record in order, repeats kept, nothing cut', () => {
+    const long = `npx playwright test ${'x'.repeat(400)}`;
+    const recs = [read('a.ts'), read('a.ts'), run('pnpm test', false), ...Array.from({ length: 20 }, (_, n) => read(`f${n}.ts`)), run(long), { tool: 'Grep', kind: 'other' as const, target: 'q', ok: false }];
+    const log = evidenceLog(recs);
+    expect(log).toHaveLength(recs.length);
+    expect(log.slice(0, 3)).toEqual(['read a.ts', 'read a.ts', 'ran pnpm test (failed)']);
+    expect(log.at(-2)).toMatch(/^ran npx playwright test x+… \(ok\)$/);
+    expect(log.at(-2)!.length).toBeLessThanOrEqual('ran '.length + 300 + ' (ok)'.length);
+    expect(log.at(-1)).toBe('used Grep (no result)');
+    expect(log.some((l) => l.startsWith('...'))).toBe(false);
+    expect(evidenceLog([])).toEqual([]);
   });
 
   it('parseRecords keeps only well-formed records', () => {

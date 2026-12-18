@@ -19,7 +19,7 @@ This plugin reads the stage text, finds claims, and looks for a record of that r
 
 | Claim in the text | Backed only by |
 |---|---|
-| tests pass: "all tests pass", "the suite is green", "12 passed", `verify.sh` passes, or `VERDICT: PASS` on the test stage | a successful `Bash` run that starts with a test runner (`pnpm test`, `npm run test`, `vitest`, `jest`, `pytest`, `go test`, `cargo test`, `node --test`, `scripts/verify.sh`) |
+| tests pass: "all tests pass", "the suite is green", "12 passed", `verify.sh` passes, or `VERDICT: PASS` on the test stage | a successful `Bash` run that starts with a test runner (`pnpm test`, `npm run test`, a package script named `test:<name>` such as `npm run test:a11y`, `vitest`, `jest`, `playwright test` (not with `--list` or `--help`, which run no spec), `pytest`, `go test`, `cargo test`, `node --test`, `scripts/verify.sh`) |
 | build is clean: "the typecheck passes", "lint is clean", "compiles without errors", "no type errors" | a successful run of `build`, `typecheck`, `lint`, `check`, `tsc`, `eslint`, `cargo build`, `go build` or `scripts/verify.sh` |
 | a file says something: "`src/a.ts` exports X", "`b.json` contains Y", "I read `c.md`" | a successful `Read` or `Edit` of that file in this run, or a successful `git diff` or `git show` whose output printed a `diff --git a/<path> b/<path>` header for it, when that path is also in the kernel's `changedPaths` (`git diff --stat` prints none, so it does not count) |
 | a change was made: "I fixed", "I added", "I edited README.md", "has been implemented" | a successful `Edit` or `Write` in this run |

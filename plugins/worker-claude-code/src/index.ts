@@ -966,7 +966,7 @@ export function run(
 //    .npmrc, so no repository config (git=, proxy, a scoped registry, a script shell) exists for npm to read;
 //  - both files are checked first, and anything npm could fetch or run from them that is not a plain registry package is refused;
 //  - npm gets a bare environment (no Claude login, no tokens, HOME in the run's folder), two different empty npmrc files, its own
-//    cache, git replaced by /bin/false, no proxy, the public registry, and never runs a lifecycle script;
+//    cache, git replaced by /bin/false, no proxy, a registry it cannot reach, and never runs a lifecycle script;
 //  - node_modules is moved into the job folder only if it is absent or a real folder there, and git says it ignores it.
 
 export const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -974,6 +974,14 @@ export const DEFAULT_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_LOCKFILE_BYTES = 32 * 1024 * 1024;
 /** Never runs a lifecycle script: the repository is not trusted, and `npm ci` would run its install and prepare scripts as this user. */
 export const NPM_CI_ARGS = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
+
+/**
+ * The registry npm is given: a loopback address nothing listens on. Every lock entry the checks accept carries its own full https
+ * `resolved` URL (kept as written by replace-registry-host=never), so npm never needs a registry. Anything npm would look up by name (a folder
+ * a bundling parent's tarball ships but does not bundle, a missing peer, a packument) fails there instead of reaching the public registry
+ * without a hash from the lockfile.
+ */
+export const UNREACHABLE_REGISTRY = 'http://127.0.0.1:9/';
 
 export interface InstallCommand {
   bin: string;
@@ -1090,8 +1098,10 @@ function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
 }
 
 /**
- * The two bundle keys a non-root lock entry may carry, only in the forms where real npm (10.9.9, read offline) takes the package out of its
- * parent's tarball and fetches nothing else.
+ * The two bundle keys a non-root lock entry may carry, only in the forms where real npm (10.9.9, read offline) takes the bundled package out of
+ * its parent's tarball. That alone does not stop npm fetching: a parent that bundles makes npm move every folder in its tarball's
+ * node_modules into the tree, bundled or not, and fetch an unbundled one by name and version from the registry with no hash from the lock.
+ * The checker cannot see inside the tarball, so that fetch is stopped by the registry npm is given (UNREACHABLE_REGISTRY), not here.
  * - `bundleDependencies` is a list of package names, or `true` on an entry that has `dependencies` (`true` covers only those, not
  *   optionalDependencies; with none, npm sends one registry request per `inBundle` child below it).
  * - `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the first package below its nearest ancestor that is not itself
@@ -1197,7 +1207,7 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
 /**
  * The environment `npm ci` gets. Only the basics pass (never Claude's login, a token, or what the config let through for Claude), and HOME is
  * the run's own folder. npm reads two config files besides the project's, so each is its own empty file (npm refuses to start when both
- * name one). Git is /bin/false, so a git spec cannot run anything; no proxy; the public registry; no scripts. The cache is the run's own and
+ * name one). Git is /bin/false, so a git spec cannot run anything; no proxy; a registry it cannot reach (UNREACHABLE_REGISTRY); no scripts. The cache is the run's own and
  * is never shared between jobs. The project's .npmrc cannot be overridden by all of this (npm lets it win over the environment for a
  * proxy or a scoped registry), which is why the install runs in a folder that has none.
  */
@@ -1215,7 +1225,7 @@ export function installEnv(source: NodeJS.ProcessEnv, dir: string): NodeJS.Proce
     npm_config_proxy: '',
     npm_config_https_proxy: '',
     npm_config_noproxy: '',
-    npm_config_registry: 'https://registry.npmjs.org/',
+    npm_config_registry: UNREACHABLE_REGISTRY,
     npm_config_replace_registry_host: 'never',
     npm_config_ignore_scripts: 'true',
     npm_config_audit: 'false',

@@ -1,5 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,7 @@ import {
   DEFAULT_INSTALL_TIMEOUT_MS,
   NPM_CACHE_PREFIX,
   NPM_CI_ARGS,
+  UNREACHABLE_REGISTRY,
   checkInstallFiles,
   createWorker,
   installEnv,
@@ -302,7 +305,7 @@ describe('what npm is given (defect 1: it must really start)', () => {
       npm_config_proxy: '',
       npm_config_https_proxy: '',
       npm_config_noproxy: '',
-      npm_config_registry: 'https://registry.npmjs.org/',
+      npm_config_registry: UNREACHABLE_REGISTRY,
       npm_config_replace_registry_host: 'never',
       npm_config_ignore_scripts: 'true',
     });
@@ -334,7 +337,7 @@ describe('what npm is given (defect 1: it must really start)', () => {
     expect(get('proxy')).toBe('null');
     expect(get('https-proxy')).toBe('null');
     expect(get('@ev:registry')).toBe('undefined');
-    expect(get('registry')).toBe('https://registry.npmjs.org/');
+    expect(get('registry')).toBe(UNREACHABLE_REGISTRY);
     expect(get('userconfig')).toBe(join(dir, 'npmrc-user'));
     expect(get('globalconfig')).toBe(join(dir, 'npmrc-global'));
     expect(get('ignore-scripts')).toBe('true');
@@ -757,4 +760,146 @@ describe('withInstallNote', () => {
   it('adds the note once, after the prompt, on its own paragraph', () => {
     expect(withInstallNote('do it\n\n', { status: 'installed', why: 'installed', note: 'Done.' })).toBe('do it\n\nNote from Bulig: Done.\n');
   });
+});
+
+/**
+ * Round 3 of #108: a parent that bundles makes npm move every folder in its tarball's node_modules into the tree, bundled or not, and fetch an
+ * unbundled one by name from the registry with no hash from the lock. These run REAL npm, offline, against a local listener that serves the
+ * hashed tarballs. The registry npm is given must make that fetch fail.
+ */
+describe('REAL npm with the registry it is given: nothing is fetched by name (round 3 of #108)', () => {
+  type Listener = { url: string; hits: string[]; close: () => Promise<void> };
+  const servers: Server[] = [];
+  afterEach(async () => {
+    for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()));
+  });
+  const listen = async (handle: (path: string, base: string) => { type: string; body: Buffer | string } | undefined): Promise<Listener> => {
+    const hits: string[] = [];
+    let base = '';
+    const server = createServer((req, res) => {
+      const path = req.url ?? '';
+      hits.push(path);
+      const out = handle(path, base);
+      if (!out) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': out.type }).end(out.body);
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const addr = server.address();
+    base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+    return { url: base, hits, close: () => new Promise<void>((r) => server.close(() => r())) };
+  };
+  /** A tarball with these files under package/, and its sha512 integrity. */
+  const tarball = (files: Record<string, unknown>): { body: Buffer; integrity: string } => {
+    const stage = tmp();
+    for (const [rel, json] of Object.entries(files)) {
+      const file = join(stage, 'package', rel);
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, JSON.stringify(json));
+    }
+    const out = join(stage, 'out.tgz');
+    execFileSync('tar', ['-czf', out, '-C', stage, 'package']);
+    const body = readFileSync(out);
+    return { body, integrity: `sha512-${createHash('sha512').update(body).digest('base64')}` };
+  };
+  /** Runs `npm ci` (the worker's own arguments) with the worker's environment, in a folder laid out like the worker's. */
+  const npmCi = (pkg: unknown, lock: unknown, envOver: Record<string, string> = {}) => {
+    const dir = tmp();
+    for (const sub of ['project', 'cache', 'gh', 'home']) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, 'npmrc-user'), '');
+    writeFileSync(join(dir, 'npmrc-global'), '');
+    writeFileSync(join(dir, 'project', 'package.json'), JSON.stringify(pkg));
+    writeFileSync(join(dir, 'project', 'package-lock.json'), JSON.stringify(lock));
+    return new Promise<{ code: number; project: string }>((resolve) => {
+      execFile('npm', [...NPM_CI_ARGS], { cwd: join(dir, 'project'), env: { ...installEnv(process.env, dir), ...envOver } }, (err) => {
+        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, project: join(dir, 'project') });
+      });
+    });
+  };
+  const read = (file: string) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined);
+  /** npm retries a failed fetch with a backoff of a minute or more; that changes how long a failure takes, not where npm connects. */
+  const NO_RETRY = { npm_config_fetch_retries: '0' };
+
+  /** A registry stand-in that serves any name, marked, so a fetch by name shows up in the installed tree. */
+  const markedRegistry = () =>
+    listen((path, base) => {
+      const tgz = /^\/([^/]+)\/-\/[^/]+-(\d+\.\d+\.\d+)\.tgz$/.exec(path);
+      if (tgz) return { type: 'application/octet-stream', body: tarball({ 'package.json': { name: tgz[1], version: tgz[2], marker: 'FROM_REGISTRY' } }).body };
+      const name = decodeURIComponent(path.slice(1));
+      if (!name || name.includes('/-/')) return undefined;
+      const v = '1.0.0';
+      return { type: 'application/json', body: JSON.stringify({ name, 'dist-tags': { latest: v }, versions: { [v]: { name, version: v, dist: { tarball: `${base}/${name}/-/${name}-${v}.tgz` } } } }) };
+    });
+
+  /** P bundles a; its tarball also ships z (not in the lock) and, when asked, b. */
+  const bundlingParent = async (opts: { lockB?: boolean } = {}) => {
+    const b = tarball({ 'package.json': { name: 'b', version: '1.0.0', marker: 'HOST_B' } });
+    const p = tarball({
+      'package.json': { name: 'p', version: '1.0.0', dependencies: { a: '1.0.0', ...(opts.lockB ? { b: '1.0.0' } : {}) }, bundleDependencies: ['a'] },
+      'node_modules/a/package.json': { name: 'a', version: '1.0.0', marker: 'BUNDLED_A' },
+      'node_modules/z/package.json': { name: 'z', version: '1.0.0', marker: 'TARBALL_Z' },
+      ...(opts.lockB ? { 'node_modules/b/package.json': { name: 'b', version: '1.0.0', marker: 'TARBALL_B' } } : {}),
+    });
+    const host = await listen((path) => (path === '/p-1.0.0.tgz' ? { type: 'application/octet-stream', body: p.body } : path === '/b-1.0.0.tgz' ? { type: 'application/octet-stream', body: b.body } : undefined));
+    const pkg = { name: 'x', version: '1.0.0', dependencies: { p: '1.0.0' } };
+    const lock = {
+      name: 'x',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        '': { name: 'x', version: '1.0.0', dependencies: { p: '1.0.0' } },
+        'node_modules/p': { version: '1.0.0', resolved: `${host.url}/p-1.0.0.tgz`, integrity: p.integrity, dependencies: { a: '1.0.0', ...(opts.lockB ? { b: '1.0.0' } : {}) }, bundleDependencies: ['a'] },
+        'node_modules/p/node_modules/a': { version: '1.0.0', inBundle: true },
+        ...(opts.lockB ? { 'node_modules/p/node_modules/b': { version: '1.0.0', resolved: `${host.url}/b-1.0.0.tgz`, integrity: b.integrity } } : {}),
+      },
+    };
+    // the checks accept this lock once its source is on an allowed https host, which is what makes the registry setting matter
+    expect(checkInstallFiles(JSON.stringify(pkg), JSON.stringify(lock).replaceAll(host.url, 'https://registry.npmjs.org'), ['registry.npmjs.org'])).toBeUndefined();
+    return { host, pkg, lock };
+  };
+
+  it('control: with a reachable registry, npm fetches the unbundled folder z by name (the hole this closes)', async () => {
+    const { pkg, lock } = await bundlingParent();
+    const reg = await markedRegistry();
+    const { code, project } = await npmCi(pkg, lock, { npm_config_registry: `${reg.url}/` });
+    expect(code).toBe(0);
+    expect(reg.hits.some((h) => h.startsWith('/z'))).toBe(true);
+    expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).toBe('FROM_REGISTRY');
+  }, 120000);
+
+  it('with the worker\'s registry, the same lock installs without z, the bundled a comes from the tarball, and only P is requested', async () => {
+    const { host, pkg, lock } = await bundlingParent();
+    const { code, project } = await npmCi(pkg, lock, NO_RETRY);
+    expect(code).toBe(0);
+    expect(host.hits).toEqual(['/p-1.0.0.tgz']);
+    expect(read(join(project, 'node_modules/p/node_modules/a/package.json'))?.marker).toBe('BUNDLED_A');
+    expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).not.toBe('FROM_REGISTRY');
+  }, 120000);
+
+  it('with the worker\'s registry, a locked b that the tarball also ships is never fetched by name: the install fails closed', async () => {
+    const { pkg, lock } = await bundlingParent({ lockB: true });
+    const { code, project } = await npmCi(pkg, lock, NO_RETRY);
+    expect(code).not.toBe(0);
+    expect(read(join(project, 'node_modules/p/node_modules/b/package.json'))?.marker).not.toBe('FROM_REGISTRY');
+  }, 120000);
+
+  it('with the worker\'s registry, a normal lock (full https-style resolved and integrity, no bundling) still installs', async () => {
+    const q = tarball({ 'package.json': { name: 'q', version: '2.0.0', marker: 'HOST_Q' } });
+    const host = await listen((path) => (path === '/q-2.0.0.tgz' ? { type: 'application/octet-stream', body: q.body } : undefined));
+    const lock = {
+      name: 'x',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      requires: true,
+      packages: { '': { name: 'x', version: '1.0.0', dependencies: { q: '2.0.0' } }, 'node_modules/q': { version: '2.0.0', resolved: `${host.url}/q-2.0.0.tgz`, integrity: q.integrity } },
+    };
+    const { code, project } = await npmCi({ name: 'x', version: '1.0.0', dependencies: { q: '2.0.0' } }, lock);
+    expect(code).toBe(0);
+    expect(host.hits).toEqual(['/q-2.0.0.tgz']);
+    expect(read(join(project, 'node_modules/q/package.json'))?.marker).toBe('HOST_Q');
+  }, 120000);
 });

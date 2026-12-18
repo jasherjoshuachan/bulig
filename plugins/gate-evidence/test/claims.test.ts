@@ -1567,8 +1567,9 @@ describe('jasher-portfolio jobs: names that are not files there now', () => {
     expect(warn(t, 'plan', [read('/w/src/app/layout.tsx')])).toEqual([missing]);
     expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), read('/w/robots.txt', false)])).toEqual([]); // the read failed: that is what shows it is missing
     expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), { tool: 'Glob', kind: 'search', target: 'x', ok: false }])).toEqual([missing]);
-    expect(warn('`src/b.ts` does not exist yet.', 'plan', [{ tool: 'Grep', kind: 'search', target: 'b', ok: true }])).toEqual([]);
-    expect(warn('`src/b.ts` is missing.', 'plan')).toEqual(['no record of a search or read that could show src/b.ts is missing']);
+    // "`X` does not exist yet" and "`X` is missing" are not the absence shape: they need a read of the file, a search is not enough.
+    expect(warn('`src/b.ts` does not exist yet.', 'plan', [{ tool: 'Grep', kind: 'search', target: 'b', ok: true }])).toEqual(['no record of reading src/b.ts this turn']);
+    expect(warn('`src/b.ts` is missing.', 'plan')).toEqual(['no record of reading src/b.ts this turn']);
   });
 
   it('a sentence that names a path as missing once and as present once is a read claim', () => {
@@ -1606,8 +1607,9 @@ describe('jasher-portfolio rules: what must still warn', () => {
   it('"is missing <something>" is about what the file holds', () => {
     expect(warn('`src/api.ts` is missing the auth check.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
     expect(warn('`package.json` is missing a `test` script.', 'review', [search])).toEqual(['no record of reading package.json this turn']);
-    // Absence counts only on a plan or critique, and "is missing from ..." is not one of its shapes.
+    // "is missing" is never the absence shape. This one passes only because "will" makes the whole sentence a plan step, not a claim.
     expect(warn('`src/api.ts` is missing, so I will make it.', 'plan', [search])).toEqual([]);
+    expect(warn('`src/api.ts` is missing, so I make it next.', 'plan', [search])).toEqual(['no record of reading src/api.ts this turn']);
     expect(warn('`src/api.ts` is missing, so I made it.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
     expect(warn('`src/api.ts` is missing from the middleware chain.', 'plan', [search])).toEqual(['no record of reading src/api.ts this turn']);
   });
@@ -1641,8 +1643,8 @@ describe('jasher-portfolio rules: only describing words make a path missing', ()
   });
 });
 
-// PR #109 review round 3: absence is two whole shapes on a plan or critique, nothing looser.
-describe('jasher-portfolio rules: absence is two shapes on a plan or critique', () => {
+// PR #109 review rounds 3 and 4: absence is one whole shape on a plan or critique, nothing looser.
+describe('jasher-portfolio rules: absence is one shape on a plan or critique', () => {
   const warn = (t: string, stage: string) => checkClaims(findClaims(t, stage), [{ tool: 'Grep', kind: 'search', target: 'x', ok: true }]).map((f) => f.reason);
   it.each([
     ['No `src/auth.ts` changes are needed, it already exports login.', 'src/auth.ts'],
@@ -1652,12 +1654,24 @@ describe('jasher-portfolio rules: absence is two shapes on a plan or critique', 
   ])('%s', (t, path) => {
     for (const stage of ['plan', 'build', 'review']) expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
   });
-  it('the two shapes count on a plan or critique, and on no other stage', () => {
-    const shapes = ['There are still no root `robots.txt` files, so nothing exists for crawlers.', '`src/b.ts` does not exist yet.', '`src/b.ts` is missing.'];
-    for (const t of shapes) {
-      expect(warn(t, 'plan')).toEqual([]);
-      expect(warn(t, 'critique')).toEqual([]);
-      expect(warn(t, 'test')).toHaveLength(1);
+  it('the shape counts on a plan or critique, and on no other stage', () => {
+    const t = 'There are still no root `robots.txt` files, so nothing exists for crawlers.';
+    expect(warn(t, 'plan')).toEqual([]);
+    expect(warn(t, 'critique')).toEqual([]);
+    expect(warn(t, 'test')).toHaveLength(1);
+  });
+  it('"`X` does not exist" and "`X` is missing" are claims about the file, even on a plan or critique', () => {
+    for (const t of ['`src/b.ts` does not exist yet.', '`src/b.ts` is missing.']) {
+      for (const stage of ['plan', 'critique', 'test']) expect(warn(t, stage)).toEqual(['no record of reading src/b.ts this turn']);
     }
+  });
+  // Round 4: the subject of these sentences is something inside the file, so they need a read of it.
+  it.each([
+    ['critique', 'The auth check in `src/routes/admin.ts` is missing.', 'src/routes/admin.ts'],
+    ['plan', 'The `lint` script in `package.json` is missing, so CI never lints.', 'package.json'],
+    ['critique', 'The default export of `src/index.ts` does not exist yet.', 'src/index.ts'],
+    ['critique', 'Nothing in `src/a.ts` is missing.', 'src/a.ts'],
+  ])('%s: %s', (stage, t, path) => {
+    expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
   });
 });

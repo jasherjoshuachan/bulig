@@ -349,18 +349,15 @@ const MADE_BEFORE =
 const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
 const PLANNING_STAGES = new Set(['plan', 'critique']);
 /**
- * A plan or critique saying a file is not there yet, in one of two whole shapes, and nothing else. Every other word near the path makes it
- * a sentence about the file, read like any other ("No `a.ts` changes are needed", "without touching `a.ts`", "`a.ts` is missing the auth
- * check"):
- * - "there is no `robots.txt`", "there are still no root `robots.txt` files": "there is / are / was / were no", at most two words from a
- *   short list that describes a file, the path, then the end of the clause or one of a few words (file, yet, in, for, generated ...);
- * - "`a.ts` does not exist", "`a.ts` is missing.", "`a.ts` is not there yet": then the end of the clause or yet, here, today, anywhere.
+ * A plan or critique saying a file is not there yet, in one whole shape, and nothing else. Every other word near the path makes it a
+ * sentence about the file, read like any other ("No `a.ts` changes are needed", "without touching `a.ts`", "`a.ts` is missing",
+ * "`a.ts` does not exist yet"): "there is no `robots.txt`", "there are still no root `robots.txt` files": "there is / are / was / were
+ * no", at most two words from a short list that describes a file, the path, then the end of the clause or one of a few words (file, yet,
+ * in, for, generated ...).
  */
 const THERE_IS_NO = /\bthere\s+(?:is|are|was|were)\s+(?:still\s+)?no\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
 const ABSENT_WORD = /^(?:the|a|an|any|such|root|custom|existing|separate|dedicated|local|top-level|static|generated)$/i;
 const THERE_IS_NO_AFTER = /^[`'"]?(?=\s*(?:$|[.,;:!?)]|(?:file|files|yet|in|for|generated|here|anywhere|at|under|today)\b))/i;
-const ABSENT_AFTER =
-  /^[`'"]?\s*(?:(?:does|did)(?:n['\u2019]t|\s+not)\s+(?:yet\s+)?exist|(?:is|was|are|were)\s+(?:still\s+)?(?:missing|absent|not\s+there|not\s+present)|(?:is|was)n['\u2019]t\s+(?:there|present))(?=\s*(?:$|[.,;:!?)]|(?:yet|here|today|anywhere)\b))/i;
 
 /** The text of the clause in front of `at`: back to the last comma, semicolon or colon, at most 120 characters. */
 const clauseBefore = (s: string, at: number): string => {
@@ -382,14 +379,13 @@ function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boole
   return PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
 }
 
-/** Does this plan or critique sentence say this mention of a path is not there yet? See THERE_IS_NO and ABSENT_AFTER. */
+/** Does this plan or critique sentence say this mention of a path is not there yet? See THERE_IS_NO. */
 function saysAbsent(s: string, m: RegExpMatchArray, stage: string): boolean {
   if (!PLANNING_STAGES.has(stage)) return false;
   const at = m.index ?? 0;
   const after = s.slice(at + m[0].length, at + m[0].length + 80);
   const before = THERE_IS_NO.exec(clauseBefore(s, at));
-  if (before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w)) && THERE_IS_NO_AFTER.test(after)) return true;
-  return ABSENT_AFTER.test(after);
+  return !!before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w)) && THERE_IS_NO_AFTER.test(after);
 }
 
 /** A sentence about a file that does not exist yet is a plan. */

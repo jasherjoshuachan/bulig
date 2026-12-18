@@ -526,14 +526,18 @@ const words = (s: string) => s.split(/\s+/);
 
 /** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
 const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
+/** `playwright test --list` or `--help` prints and exits 0 without running a spec. */
+const PLAYWRIGHT_NO_RUN = /(?:^|\s)(?:--list|--help|-h)(?=\s|=|$)/;
 const isTestSegment = (seg: string): boolean => {
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
-    return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x)) || w.some((x, i) => x === 'playwright' && w[i + 1] === 'test');
+    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) return !PLAYWRIGHT_NO_RUN.test(seg);
+    return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x));
   }
+  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return !PLAYWRIGHT_NO_RUN.test(seg);
   return (
-    /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest|playwright\s+test)\b/.test(seg) ||
+    /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) ||
     /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) ||
     isVerify(seg)
   );

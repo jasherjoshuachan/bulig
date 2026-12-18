@@ -98,6 +98,10 @@ export const EDIT_TOOLS = [
   'Bash(node *)',
   'Bash(npx vitest *)',
   'Bash(npx jest *)',
+  // Playwright specs (jasher-portfolio, 19 Dec 2026). Only `test`: `npx playwright install` would download a browser, and the host is
+  // not on the allowlist anyway; the worker's browser is installed on the machine (see the selfhost runbook skill).
+  'Bash(npx playwright test)',
+  'Bash(npx playwright test *)',
   'Bash(pytest *)',
   'Bash(python -m pytest *)',
   'Bash(bash scripts/verify.sh)',

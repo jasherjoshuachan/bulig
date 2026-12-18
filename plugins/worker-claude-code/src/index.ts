@@ -977,9 +977,9 @@ export const NPM_CI_ARGS = ['ci', '--ignore-scripts', '--no-audit', '--no-fund']
 
 /**
  * The registry npm is given: a loopback address nothing listens on. Every lock entry the checks accept carries its own full https
- * `resolved` URL (kept as written by replace-registry-host=never), so npm never needs a registry. Anything npm would look up by name (a folder
- * a bundling parent's tarball ships but does not bundle, a missing peer, a packument) fails there instead of reaching the public registry
- * without a hash from the lockfile.
+ * `resolved` URL (kept as written by replace-registry-host=never), so npm never needs a registry. Anything npm would look up by name (a missing
+ * peer, a packument, a folder from a tarball npm unpacks) fails there instead of reaching the public registry without a hash from the
+ * lockfile. This is a second layer: it does not stop a full URL, so a parent that bundles is refused unless npm skips it (`bundleRefusal`).
  */
 export const UNREACHABLE_REGISTRY = 'http://127.0.0.1:9/';
 
@@ -1083,6 +1083,7 @@ function lockKeyOk(key: string): boolean {
 
 const BUNDLED_NO = 'package-lock.json has a bundled package the install does not accept';
 const BUNDLE_FORM_NO = 'package-lock.json has bundled dependencies in a form the install does not accept';
+const BUNDLE_PLATFORM_NO = 'package-lock.json has a package that bundles dependencies and would be installed on this machine';
 
 /** The own keys of `e[field]` when it is a plain object (a dependency list), else none. */
 const depNames = (e: Record<string, unknown>, field: string): string[] => {
@@ -1097,13 +1098,25 @@ function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
   return bd === true && depNames(pe, 'dependencies').includes(name);
 }
 
+/** The platform npm checks a lock entry's `os` and `cpu` against: this process's, since the worker runs npm on the same machine. */
+export interface InstallPlatform {
+  os: string;
+  cpu: string;
+}
+const HOST_PLATFORM: InstallPlatform = { os: process.platform, cpu: process.arch };
+
+/** True when `list` is a non-empty list of plain names (no `!` negation, no `any`) that does not name `value`: npm's platform check fails for it. */
+const excludes = (list: unknown, value: string): boolean =>
+  Array.isArray(list) && list.length > 0 && list.every((v) => typeof v === 'string' && v !== '' && v !== 'any' && !v.startsWith('!')) && !list.includes(value);
+
 /**
- * The two bundle keys a non-root lock entry may carry, only in the forms where real npm (10.9.9, read offline) takes the bundled package out of
- * its parent's tarball. That alone does not stop npm fetching: a parent that bundles makes npm move every folder in its tarball's
- * node_modules into the tree, bundled or not, and fetch an unbundled one by name and version from the registry with no hash from the lock.
- * The checker cannot see inside the tarball, so that fetch is stopped by the registry npm is given (UNREACHABLE_REGISTRY), not here.
- * - `bundleDependencies` is a list of package names, or `true` on an entry that has `dependencies` (`true` covers only those, not
- *   optionalDependencies; with none, npm sends one registry request per `inBundle` child below it).
+ * The two bundle keys a non-root lock entry may carry.
+ * - `bundleDependencies` only on an entry npm skips on this machine without fetching it: `optional: true`, and an `os` or `cpu` list that
+ *   leaves out this platform (Tailwind's `@tailwindcss/oxide-wasm32-wasi` says `cpu: ["wasm32"]`). A parent that bundles is otherwise
+ *   unpacked, and its tarball decides what else npm installs: every folder in its node_modules is moved into the tree, bundled or not, and a
+ *   lockfile it ships gives those folders their own `resolved` URLs, any host, no hash. The checker cannot see inside the tarball, so any
+ *   bundling parent npm would install here is refused. The form must also be a list of package names, or `true` on an entry that has
+ *   `dependencies`.
  * - `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the first package below its nearest ancestor that is not itself
  *   `inBundle` is one that ancestor bundles: named in its list, or with `true` one of its `dependencies`. Entries deeper
  *   under such a package are allowed. The ancestor is a package like any other, so it has an allowed https `resolved` and an integrity hash.
@@ -1113,10 +1126,11 @@ function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
  * refused here. A bundled child that is missing from the tarball is not fetched at all; it is simply absent.
  * Returns a refusal, or undefined.
  */
-function bundleRefusal(key: string, e: Record<string, unknown>, packages: Record<string, unknown>): { why: string; detail: string } | undefined {
+function bundleRefusal(key: string, e: Record<string, unknown>, packages: Record<string, unknown>, host: InstallPlatform): { why: string; detail: string } | undefined {
   const bd = e.bundleDependencies;
   if (bd !== undefined && bd !== true && !(Array.isArray(bd) && bd.every((n) => typeof n === 'string' && PACKAGE_NAME.test(n)))) return { why: BUNDLE_FORM_NO, detail: key };
   if (bd === true && depNames(e, 'dependencies').length === 0) return { why: BUNDLE_FORM_NO, detail: `${key}: true with no dependencies` };
+  if (bd !== undefined && !(e.optional === true && (excludes(e.os, host.os) || excludes(e.cpu, host.cpu)))) return { why: BUNDLE_PLATFORM_NO, detail: `${key}: npm would install it on ${host.os}/${host.cpu}` };
   if (e.inBundle === undefined) return undefined;
   if (e.inBundle !== true) return { why: BUNDLED_NO, detail: `${key}: inBundle is not true` };
   if (e.resolved !== undefined || e.integrity !== undefined) return { why: BUNDLED_NO, detail: `${key}: bundled but names its own source` };
@@ -1151,7 +1165,7 @@ export interface InstallRefusal {
  * node_modules, a lockfile older than version 2 (version 1 keeps its tree in a `dependencies` section that is not checked here).
  * Undefined when both are fine.
  */
-export function checkInstallFiles(packageJson: string, lockfile: string, allowed: readonly string[]): InstallRefusal | undefined {
+export function checkInstallFiles(packageJson: string, lockfile: string, allowed: readonly string[], host: InstallPlatform = HOST_PLATFORM): InstallRefusal | undefined {
   let pkg: unknown;
   let lock: unknown;
   try {
@@ -1183,7 +1197,7 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
     if (spec) return spec;
     if (key === '') continue;
     if (!lockKeyOk(key)) return { why: 'package-lock.json has an entry outside node_modules', detail: key };
-    const bundle = bundleRefusal(key, e, packages);
+    const bundle = bundleRefusal(key, e, packages, host);
     if (bundle) return bundle;
     if (e.name !== undefined && !(typeof e.name === 'string' && PACKAGE_NAME.test(e.name))) return { why: 'package-lock.json has a package with a name that is not a package name', detail: key };
     if (typeof e.version !== 'string' || !PLAIN_VERSION.test(e.version)) return { why: 'package-lock.json has a version that is not a plain version', detail: key };

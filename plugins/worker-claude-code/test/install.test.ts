@@ -45,6 +45,8 @@ const waitFor = async (cond: () => boolean, ms = 8000) => {
 };
 
 const INTEGRITY = `sha512-${'A'.repeat(86)}==`;
+/** What a package that bundles must say to be accepted: optional, and built for a cpu no machine running the worker has, so npm skips it. */
+const SKIPPED = { optional: true, cpu: ['wasm32'] };
 /** A lock entry the checks accept. */
 const entry = (name = 'left-pad', over: Record<string, unknown> = {}) => ({ version: '1.3.0', resolved: `https://registry.npmjs.org/${name}/-/${name}-1.3.0.tgz`, integrity: INTEGRITY, ...over });
 /** A package-lock.json (version 3) with these entries on top of the root one. */
@@ -376,13 +378,13 @@ describe('what is refused before anything is run', () => {
       // deeper still: under a bundled package the parent names, so it stays allowed
       [`${wasi}/node_modules/@emnapi/core/node_modules/deep`]: { version: '1.0.0', inBundle: true },
       // a parent can say true instead of a list, when it has dependencies; the child is one of them
-      'node_modules/all': entry('all', { bundleDependencies: true, dependencies: { kid: '^1.0.0' } }),
+      'node_modules/all': entry('all', { ...SKIPPED, bundleDependencies: true, dependencies: { kid: '^1.0.0' } }),
       'node_modules/all/node_modules/kid': { version: '1.0.0', inBundle: true },
     };
     expect(checkInstallFiles(PKG(), lock(packages), allowed)).toBeUndefined();
   });
 
-  const bundler = entry('parent', { bundleDependencies: ['kid'] });
+  const bundler = entry('parent', { ...SKIPPED, bundleDependencies: ['kid'] });
   const refusedBundle = (packages: Record<string, unknown>) => checkInstallFiles(PKG(), lock(packages), allowed)?.why;
   const BUNDLED = 'a bundled package the install does not accept';
 
@@ -398,11 +400,11 @@ describe('what is refused before anything is run', () => {
     expect(refusedBundle({ 'node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
     // an ancestor that does not declare bundling, and one whose list is empty or false
     expect(refusedBundle({ 'node_modules/parent': entry('parent'), 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: [] }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: [] }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
     // the only ancestor that bundles is itself inBundle (and the one above it does not)
     expect(refusedBundle({
       'node_modules/top': entry('top'),
-      'node_modules/top/node_modules/mid': { version: '1.0.0', inBundle: true, bundleDependencies: true, dependencies: { kid: '1.0.0' } },
+      'node_modules/top/node_modules/mid': { version: '1.0.0', inBundle: true, ...SKIPPED, bundleDependencies: true, dependencies: { kid: '1.0.0' } },
       'node_modules/top/node_modules/mid/node_modules/kid': { version: '1.0.0', inBundle: true },
     })).toContain(BUNDLED);
     // the entry above is not in the lock at all
@@ -415,31 +417,31 @@ describe('what is refused before anything is run', () => {
   it('refuses a child the parent does not name (npm would fetch it by name from the registry, with no hash from the lock)', () => {
     const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
     // the list names another package
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['other'] }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['other'] }), ...kid })).toContain(BUNDLED);
     // the same, with an `edge` (a dependency) from the parent to the child: the list still decides
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['other'], dependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['other'], dependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
     // a deeper entry is judged by the first package below the bundler, which here is not named
     expect(refusedBundle({
-      'node_modules/parent': entry('parent', { bundleDependencies: ['other'] }),
+      'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['other'] }),
       'node_modules/parent/node_modules/kid/node_modules/deep': { version: '1.0.0', inBundle: true },
     })).toContain(BUNDLED);
   });
 
   it('with bundleDependencies true, only the parent\'s own dependencies are covered (not optionalDependencies: npm 10.9.9 fetches those from the registry)', () => {
     const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), ...kid })).toContain(BUNDLED);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: { other: '1.0.0' } }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
     // optionalDependencies are not covered by true: npm fetches that child from the registry by name, with no hash from the lock
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain('bundled dependencies in a form');
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { b: '^1.0.0' } }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', name: 'b', inBundle: true } })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain('bundled dependencies in a form');
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: { other: '1.0.0' }, optionalDependencies: { b: '^1.0.0' } }), 'node_modules/parent/node_modules/kid': { version: '1.0.0', name: 'b', inBundle: true } })).toContain(BUNDLED);
     // a name that only exists on Object.prototype is not a dependency
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), 'node_modules/parent/node_modules/constructor': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: { other: '1.0.0' } }), 'node_modules/parent/node_modules/constructor': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
   });
 
   it('refuses a child only a bundled sibling depends on (npm bundles it, this check is stricter)', () => {
     expect(refusedBundle({
-      'node_modules/parent': entry('parent', { bundleDependencies: ['a'] }),
+      'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['a'] }),
       'node_modules/parent/node_modules/a': { version: '1.0.0', inBundle: true, dependencies: { b: '^1.0.0' } },
       'node_modules/parent/node_modules/b': { version: '1.0.0', inBundle: true },
     })).toContain(BUNDLED);
@@ -447,25 +449,52 @@ describe('what is refused before anything is run', () => {
 
   it('refuses bundleDependencies true on an entry with no dependencies, optionalDependencies alone included (npm would send one request per child)', () => {
     const why = 'bundled dependencies in a form the install does not accept';
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true }) })).toContain(why);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: {}, optionalDependencies: {} }) })).toContain(why);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }) })).toContain(why);
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, peerDependencies: { a: '*' } }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, dependencies: {}, optionalDependencies: {} }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true, peerDependencies: { a: '*' } }) })).toContain(why);
     expect(refusedBundle({
-      'node_modules/parent': entry('parent', { bundleDependencies: true }),
+      'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: true }),
       ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`node_modules/parent/node_modules/k${i}`, { version: '1.0.0', inBundle: true }])),
     })).toContain(why);
   });
 
   it('a bundling parent still needs its own https source and integrity, like any package', () => {
     const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], resolved: 'http://registry.npmjs.org/parent.tgz' }), ...kid })).toContain('not allowed');
-    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], integrity: undefined }), ...kid })).toContain('no integrity hash');
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['kid'], resolved: 'http://registry.npmjs.org/parent.tgz' }), ...kid })).toContain('not allowed');
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: ['kid'], integrity: undefined }), ...kid })).toContain('no integrity hash');
+  });
+
+  it('accepts a package that bundles only when npm skips it on this machine: optional, and an os or cpu list of plain names without this platform', () => {
+    const PLATFORM = 'would be installed on this machine';
+    const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
+    const at = (over: Record<string, unknown>, host = { os: 'linux', cpu: 'arm64' }) =>
+      checkInstallFiles(PKG(), lock({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], ...over }), ...kid }), allowed, host)?.why;
+    // skipped: optional, and cpu or os leaves this machine out
+    expect(at({ optional: true, cpu: ['wasm32'] })).toBeUndefined();
+    expect(at({ optional: true, os: ['win32'] })).toBeUndefined();
+    expect(at({ optional: true, os: ['linux'], cpu: ['x64'] })).toBeUndefined();
+    expect(at({ optional: true, cpu: ['x64', 'ia32'] }, { os: 'darwin', cpu: 'arm64' })).toBeUndefined();
+    // installed here: no platform list, or one that names this machine
+    expect(at({ optional: true })).toContain(PLATFORM);
+    expect(at({ optional: true, cpu: ['arm64'] })).toContain(PLATFORM);
+    expect(at({ optional: true, cpu: ['arm64', 'wasm32'] })).toContain(PLATFORM);
+    expect(at({ optional: true, os: ['linux'] })).toContain(PLATFORM);
+    // not optional (npm would stop with a platform error, or install it if the lock lies), dev or devOptional alone are not enough
+    expect(at({ cpu: ['wasm32'] })).toContain(PLATFORM);
+    expect(at({ optional: 'true', cpu: ['wasm32'] })).toContain(PLATFORM);
+    expect(at({ devOptional: true, cpu: ['wasm32'] })).toContain(PLATFORM);
+    expect(at({ dev: true, cpu: ['wasm32'] })).toContain(PLATFORM);
+    // lists npm reads differently are refused, not interpreted: negation, any, empty, a string, a non-string
+    for (const cpu of [['!arm64'], ['!x64'], ['any'], [], 'wasm32', [7], ['']]) expect(at({ optional: true, cpu }), JSON.stringify(cpu)).toContain(PLATFORM);
+    // the real machine is the default
+    const here = { optional: true, cpu: [process.arch] };
+    expect(checkInstallFiles(PKG(), lock({ 'node_modules/parent': entry('parent', { bundleDependencies: ['kid'], ...here }), ...kid }), allowed)?.why).toContain(PLATFORM);
   });
 
   it('refuses bundleDependencies that is a string, an object, a list with a non-name, or on the root entry', () => {
     for (const bad of ['kid', { kid: '1.0.0' }, ['kid', 5], ['../x'], false, null]) {
-      expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: bad }) }), JSON.stringify(bad)).toContain('bundled dependencies in a form the install does not accept');
+      expect(refusedBundle({ 'node_modules/parent': entry('parent', { ...SKIPPED, bundleDependencies: bad }) }), JSON.stringify(bad)).toContain('bundled dependencies in a form the install does not accept');
     }
     const root = (over: Record<string, unknown>) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0', ...over }, 'node_modules/kid': { version: '1.0.0', inBundle: true } } });
     expect(checkInstallFiles(JSON.stringify({ name: 'x' }), root({ bundleDependencies: ['kid'] }), allowed)?.why).toContain('field the install does not accept');
@@ -498,7 +527,7 @@ describe('what is refused before anything is run', () => {
     ['hasShrinkwrap on an otherwise valid entry (npm follows the shrinkwrap inside the tarball)', PKG(), lock({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }), 'field the install does not accept'],
     ['an unknown field on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { somethingNew: 1 }) }), 'field the install does not accept'],
     ['extraneous on an entry', PKG(), lock({ 'node_modules/foo': entry('foo', { extraneous: true }) }), 'field the install does not accept'],
-    ['bundleDependencies on an entry as a string', PKG(), lock({ 'node_modules/foo': entry('foo', { bundleDependencies: 'bar' }) }), 'bundled dependencies in a form'],
+    ['bundleDependencies on an entry as a string', PKG(), lock({ 'node_modules/foo': entry('foo', { ...SKIPPED, bundleDependencies: 'bar' }) }), 'bundled dependencies in a form'],
     ['an unknown field on the root entry', JSON.stringify({ name: 'x' }), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'x', workspaces: ['a'] } } }), 'field the install does not accept'],
     ['an entry name that is a path', PKG(), lock({ 'node_modules/foo': entry('foo', { name: '../../x' }) }), 'not a package name'],
     ['bundleDependencies in package.json', PKG({ bundleDependencies: ['a'] }), lock({ 'node_modules/a': entry('a') }), 'bundles dependencies'],
@@ -573,7 +602,7 @@ describe('attacks from a hostile repository (each reproduced against the first v
     const payloads: Record<string, string> = {
       'inBundle with file: (and nothing bundles it)': lockOf({ 'node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
       'inBundle with http (and nothing bundles it)': lockOf({ 'node_modules/foo': entry('foo', { version: '1.0.0', resolved: 'http://127.0.0.1:9/foo-1.0.0.tgz', inBundle: true }) }),
-      'inBundle with file: under a parent that bundles': lockOf({ 'node_modules/p': entry('p', { bundleDependencies: ['foo'] }), 'node_modules/p/node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
+      'inBundle with file: under a parent that bundles': lockOf({ 'node_modules/p': entry('p', { ...SKIPPED, bundleDependencies: ['foo'] }), 'node_modules/p/node_modules/foo': { version: '1.0.0', resolved: `file:${host}`, inBundle: true } }),
       hasShrinkwrap: lockOf({ 'node_modules/foo': entry('foo', { hasShrinkwrap: true }) }),
     };
     for (const [name, lockfile] of Object.entries(payloads)) {
@@ -763,12 +792,12 @@ describe('withInstallNote', () => {
 });
 
 /**
- * Round 3 of #108: a parent that bundles makes npm move every folder in its tarball's node_modules into the tree, bundled or not, and fetch an
- * unbundled one by name from the registry with no hash from the lock. These run REAL npm, offline, against a local listener that serves the
- * hashed tarballs. The registry npm is given must make that fetch fail.
+ * Rounds 3 and 4 of #108, with REAL npm offline against local listeners. A package that bundles is unpacked by npm, and its tarball then
+ * decides what else is installed: every folder in its node_modules goes into the tree, and a lockfile it ships gives them their own URLs.
+ * So the checker accepts a package that bundles only when npm skips it on this machine, and the registry npm is given is a second layer.
  */
-describe('REAL npm with the registry it is given: nothing is fetched by name (round 3 of #108)', () => {
-  type Listener = { url: string; hits: string[]; close: () => Promise<void> };
+describe('REAL npm: a package that bundles is accepted only when npm never fetches it (rounds 3 and 4 of #108)', () => {
+  type Listener = { url: string; hits: string[] };
   const servers: Server[] = [];
   afterEach(async () => {
     for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()));
@@ -790,9 +819,9 @@ describe('REAL npm with the registry it is given: nothing is fetched by name (ro
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     const addr = server.address();
     base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
-    return { url: base, hits, close: () => new Promise<void>((r) => server.close(() => r())) };
+    return { url: base, hits };
   };
-  /** A tarball with these files under package/, and its sha512 integrity. */
+  /** A tarball with these JSON files under package/, and its sha512 integrity. */
   const tarball = (files: Record<string, unknown>): { body: Buffer; integrity: string } => {
     const stage = tmp();
     for (const [rel, json] of Object.entries(files)) {
@@ -805,8 +834,10 @@ describe('REAL npm with the registry it is given: nothing is fetched by name (ro
     const body = readFileSync(out);
     return { body, integrity: `sha512-${createHash('sha512').update(body).digest('base64')}` };
   };
+  /** npm retries a failed fetch with a backoff of a minute or more; that changes how long a failure takes, not where npm connects. */
+  const NO_RETRY = { npm_config_fetch_retries: '0' };
   /** Runs `npm ci` (the worker's own arguments) with the worker's environment, in a folder laid out like the worker's. */
-  const npmCi = (pkg: unknown, lock: unknown, envOver: Record<string, string> = {}) => {
+  const npmCi = (pkg: unknown, lock: unknown, envOver: Record<string, string> = NO_RETRY) => {
     const dir = tmp();
     for (const sub of ['project', 'cache', 'gh', 'home']) mkdirSync(join(dir, sub));
     writeFileSync(join(dir, 'npmrc-user'), '');
@@ -820,76 +851,119 @@ describe('REAL npm with the registry it is given: nothing is fetched by name (ro
     });
   };
   const read = (file: string) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined);
-  /** npm retries a failed fetch with a backoff of a minute or more; that changes how long a failure takes, not where npm connects. */
-  const NO_RETRY = { npm_config_fetch_retries: '0' };
+  const OCTET = 'application/octet-stream';
 
-  /** A registry stand-in that serves any name, marked, so a fetch by name shows up in the installed tree. */
-  const markedRegistry = () =>
+  /** A stand-in for any host: it serves any name, marked, so a fetch by name or by URL shows up in the installed tree. */
+  const markedHost = (marker: string) =>
     listen((path, base) => {
-      const tgz = /^\/([^/]+)\/-\/[^/]+-(\d+\.\d+\.\d+)\.tgz$/.exec(path);
-      if (tgz) return { type: 'application/octet-stream', body: tarball({ 'package.json': { name: tgz[1], version: tgz[2], marker: 'FROM_REGISTRY' } }).body };
+      if (path.endsWith('.tgz')) {
+        const name = /^\/([^/]+)\//.exec(path)?.[1] ?? 'z';
+        return { type: OCTET, body: tarball({ 'package.json': { name, version: '1.0.0', marker } }).body };
+      }
       const name = decodeURIComponent(path.slice(1));
-      if (!name || name.includes('/-/')) return undefined;
-      const v = '1.0.0';
-      return { type: 'application/json', body: JSON.stringify({ name, 'dist-tags': { latest: v }, versions: { [v]: { name, version: v, dist: { tarball: `${base}/${name}/-/${name}-${v}.tgz` } } } }) };
+      if (!name) return undefined;
+      return { type: 'application/json', body: JSON.stringify({ name, 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': { name, version: '1.0.0', dist: { tarball: `${base}/${name}/-/${name}-1.0.0.tgz` } } } }) };
     });
 
-  /** P bundles a; its tarball also ships z (not in the lock) and, when asked, b. */
-  const bundlingParent = async (opts: { lockB?: boolean } = {}) => {
-    const b = tarball({ 'package.json': { name: 'b', version: '1.0.0', marker: 'HOST_B' } });
+  /**
+   * P bundles a. Its tarball also ships z, which P does not bundle and the lock does not list, and, with `evil`, three lockfiles that give z
+   * a URL on that host with no hash. `skipped` makes P optional and built for wasm32, as Tailwind's oxide-wasm32-wasi is; `required`
+   * then lists it in the root's dependencies anyway, so the lock's optional flag is a lie.
+   */
+  const bundlingParent = async (opts: { skipped?: boolean; required?: boolean; evil?: string } = {}) => {
+    const z = { version: '1.0.0', resolved: `${opts.evil}/z/-/z-1.0.0.tgz` };
     const p = tarball({
-      'package.json': { name: 'p', version: '1.0.0', dependencies: { a: '1.0.0', ...(opts.lockB ? { b: '1.0.0' } : {}) }, bundleDependencies: ['a'] },
+      'package.json': { name: 'p', version: '1.0.0', dependencies: { a: '1.0.0' }, bundleDependencies: ['a'], ...(opts.skipped ? { cpu: ['wasm32'] } : {}) },
       'node_modules/a/package.json': { name: 'a', version: '1.0.0', marker: 'BUNDLED_A' },
       'node_modules/z/package.json': { name: 'z', version: '1.0.0', marker: 'TARBALL_Z' },
-      ...(opts.lockB ? { 'node_modules/b/package.json': { name: 'b', version: '1.0.0', marker: 'TARBALL_B' } } : {}),
+      ...(opts.evil
+        ? {
+            'package-lock.json': { name: 'p', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'p', version: '1.0.0' }, 'node_modules/z': z } },
+            'npm-shrinkwrap.json': { name: 'p', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'p', version: '1.0.0' }, 'node_modules/z': z } },
+            'node_modules/.package-lock.json': { name: 'p', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { 'node_modules/z': z } },
+          }
+        : {}),
     });
-    const host = await listen((path) => (path === '/p-1.0.0.tgz' ? { type: 'application/octet-stream', body: p.body } : path === '/b-1.0.0.tgz' ? { type: 'application/octet-stream', body: b.body } : undefined));
-    const pkg = { name: 'x', version: '1.0.0', dependencies: { p: '1.0.0' } };
+    const host = await listen((path) => (path === '/p-1.0.0.tgz' ? { type: OCTET, body: p.body } : undefined));
+    const field = opts.skipped && !opts.required ? 'optionalDependencies' : 'dependencies';
+    const pkg = { name: 'x', version: '1.0.0', [field]: { p: '1.0.0' } };
     const lock = {
       name: 'x',
       version: '1.0.0',
       lockfileVersion: 3,
       requires: true,
       packages: {
-        '': { name: 'x', version: '1.0.0', dependencies: { p: '1.0.0' } },
-        'node_modules/p': { version: '1.0.0', resolved: `${host.url}/p-1.0.0.tgz`, integrity: p.integrity, dependencies: { a: '1.0.0', ...(opts.lockB ? { b: '1.0.0' } : {}) }, bundleDependencies: ['a'] },
-        'node_modules/p/node_modules/a': { version: '1.0.0', inBundle: true },
-        ...(opts.lockB ? { 'node_modules/p/node_modules/b': { version: '1.0.0', resolved: `${host.url}/b-1.0.0.tgz`, integrity: b.integrity } } : {}),
+        '': { name: 'x', version: '1.0.0', [field]: { p: '1.0.0' } },
+        'node_modules/p': {
+          version: '1.0.0',
+          resolved: `${host.url}/p-1.0.0.tgz`,
+          integrity: p.integrity,
+          dependencies: { a: '1.0.0' },
+          bundleDependencies: ['a'],
+          ...(opts.skipped ? { optional: true, cpu: ['wasm32'] } : {}),
+        },
+        'node_modules/p/node_modules/a': { version: '1.0.0', inBundle: true, ...(opts.skipped ? { optional: true } : {}) },
       },
     };
-    // the checks accept this lock once its source is on an allowed https host, which is what makes the registry setting matter
-    expect(checkInstallFiles(JSON.stringify(pkg), JSON.stringify(lock).replaceAll(host.url, 'https://registry.npmjs.org'), ['registry.npmjs.org'])).toBeUndefined();
-    return { host, pkg, lock };
+    // what the checker says about this lock once its source is on an allowed https host
+    const verdict = checkInstallFiles(JSON.stringify(pkg), JSON.stringify(lock).replaceAll(host.url, 'https://registry.npmjs.org'), ['registry.npmjs.org'])?.why;
+    return { host, pkg, lock, verdict };
   };
+  const PLATFORM = 'would be installed on this machine';
 
-  it('control: with a reachable registry, npm fetches the unbundled folder z by name (the hole this closes)', async () => {
-    const { pkg, lock } = await bundlingParent();
-    const reg = await markedRegistry();
+  it('control (round 3): a bundling parent npm installs pulls an unbundled folder by name from a reachable registry; the checker refuses it', async () => {
+    const reg = await markedHost('FROM_REGISTRY');
+    const { pkg, lock, verdict } = await bundlingParent();
+    expect(verdict).toContain(PLATFORM);
     const { code, project } = await npmCi(pkg, lock, { npm_config_registry: `${reg.url}/` });
     expect(code).toBe(0);
     expect(reg.hits.some((h) => h.startsWith('/z'))).toBe(true);
     expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).toBe('FROM_REGISTRY');
   }, 120000);
 
-  it('with the worker\'s registry, the same lock installs without z, the bundled a comes from the tarball, and only P is requested', async () => {
+  it('control (round 4): its tarball can ship a lockfile that sends npm to any host with no hash, past the worker\'s registry; the checker refuses it', async () => {
+    const evil = await markedHost('FROM_EVIL_HOST');
+    const { pkg, lock, verdict } = await bundlingParent({ evil: evil.url });
+    expect(verdict).toContain(PLATFORM);
+    const { code, project } = await npmCi(pkg, lock);
+    expect(code).toBe(0);
+    expect(evil.hits.length).toBeGreaterThan(0);
+    expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).toBe('FROM_EVIL_HOST');
+  }, 120000);
+
+  it('accepted: the same parent, optional and built for wasm32, is skipped: nothing is requested from any host and nothing of it is installed', async () => {
+    const evil = await markedHost('FROM_EVIL_HOST');
+    const { host, pkg, lock, verdict } = await bundlingParent({ skipped: true, evil: evil.url });
+    expect(verdict).toBeUndefined();
+    const { code, project } = await npmCi(pkg, lock);
+    expect(code).toBe(0);
+    expect(host.hits).toEqual([]);
+    expect(evil.hits).toEqual([]);
+    expect(existsSync(join(project, 'node_modules/p'))).toBe(false);
+  }, 120000);
+
+  it('accepted but lying: the lock says optional while the root requires it; npm still fetches nothing from any host', async () => {
+    const evil = await markedHost('FROM_EVIL_HOST');
+    const { host, pkg, lock, verdict } = await bundlingParent({ skipped: true, required: true, evil: evil.url });
+    expect(verdict).toBeUndefined();
+    const { project } = await npmCi(pkg, lock);
+    expect(host.hits).toEqual([]);
+    expect(evil.hits).toEqual([]);
+    expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).toBeUndefined();
+  }, 120000);
+
+  it('second layer: with the worker\'s registry, an unbundled folder from an unpacked tarball is not fetched by name', async () => {
     const { host, pkg, lock } = await bundlingParent();
-    const { code, project } = await npmCi(pkg, lock, NO_RETRY);
+    const { code, project } = await npmCi(pkg, lock);
     expect(code).toBe(0);
     expect(host.hits).toEqual(['/p-1.0.0.tgz']);
     expect(read(join(project, 'node_modules/p/node_modules/a/package.json'))?.marker).toBe('BUNDLED_A');
     expect(read(join(project, 'node_modules/p/node_modules/z/package.json'))?.marker).not.toBe('FROM_REGISTRY');
   }, 120000);
 
-  it('with the worker\'s registry, a locked b that the tarball also ships is never fetched by name: the install fails closed', async () => {
-    const { pkg, lock } = await bundlingParent({ lockB: true });
-    const { code, project } = await npmCi(pkg, lock, NO_RETRY);
-    expect(code).not.toBe(0);
-    expect(read(join(project, 'node_modules/p/node_modules/b/package.json'))?.marker).not.toBe('FROM_REGISTRY');
-  }, 120000);
-
-  it('with the worker\'s registry, a normal lock (full https-style resolved and integrity, no bundling) still installs', async () => {
+  it('with the worker\'s registry, a normal lock (full resolved and integrity, no bundling) still installs', async () => {
     const q = tarball({ 'package.json': { name: 'q', version: '2.0.0', marker: 'HOST_Q' } });
-    const host = await listen((path) => (path === '/q-2.0.0.tgz' ? { type: 'application/octet-stream', body: q.body } : undefined));
+    const host = await listen((path) => (path === '/q-2.0.0.tgz' ? { type: OCTET, body: q.body } : undefined));
     const lock = {
       name: 'x',
       version: '1.0.0',

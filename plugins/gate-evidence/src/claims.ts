@@ -30,6 +30,11 @@ export interface Claim {
   bare?: string[];
   /** For a file claim: the bare paths that sit, quoted, in an `import ... from`, `export ... from`, `import(...)` or `require(...)` in the sentence. */
   imported?: string[];
+  /**
+   * For a file claim: the paths the sentence says are not there, every time it names them ("there is no `robots.txt`",
+   * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
+   */
+  absent?: string[];
 }
 
 /**
@@ -322,6 +327,67 @@ const FILE_VERB =
   /\b(?:contains?|defines?|exports?|imports?|declares?|implements?|already\s+(?:has|uses|contains)|currently\s+(?:has|uses|contains|exports|defines)|is\s+(?:present|missing|empty)|exists?|does(?:n't| not)\s+(?:contain|have|exist))\b/i;
 /** "I read src/a.ts". */
 const READ_SAID = /\b(?:I|we)(?:'ve| have)?\s+(?:just\s+)?(?:read|opened|checked|inspected|reviewed|looked at|examined|verified)\b/i;
+/** Product names that end like a file: "a Next.js 16 app", "Node.js 22". Written out, and matched case for case, so `next.js` the file still counts. */
+const PRODUCT_NAMES = new Set([
+  'Next.js', 'Node.js', 'Nuxt.js', 'Vue.js', 'React.js', 'Express.js', 'Nest.js', 'Three.js', 'D3.js', 'Ember.js', 'Backbone.js',
+  'Alpine.js', 'Solid.js', 'Gatsby.js', 'Meteor.js', 'Angular.js', 'Pixi.js', 'p5.js', 'Babylon.js',
+]);
+/**
+ * One name after a single slash, `/404.html` or `/robots.txt`: a page of the site, not a file on disk. Only when the slash starts the
+ * word: the path regex starts over after `]`, `)` or `$`, so in `app/[slug]/page.tsx` it sees `/page.tsx`, and that is a file.
+ */
+const ROUTE = /^\/[^/]+$/;
+const ROUTE_START = /(?:^|[\s`'"(])$/;
+/**
+ * The words in front of a path that make it something a step will make, not a file there now: "this emits `out/robots.txt`",
+ * "will create `src/a.ts`", "renders a root `not-found.tsx` into `out/404.html`". Present tense and future only: "the generated
+ * `types.ts` exports Foo" talks about a file that is there.
+ */
+const MADE_BEFORE =
+  /(?:\b(?:emits?|generates?|produces?|outputs|(?:will|would)\s+(?:create|emit|generate|produce|write|output))\s+(?:(?:a|an|the|its|their)\s+)?|\b(?:renders?|compiles?|bundles?|emits?|generates?)\s+(?:(?:a|an|the|its|their|each|every)\s+)?(?:[\w-]+\s+)?[`'"]?[\w@./-]+[`'"]?\s+into\s+)[`'"]?$/i;
+/** "a root `not-found.tsx`", "an `index.ts`": a kind of file, not one file. Read so only on a plan or critique, which talk about what will be. */
+const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
+const PLANNING_STAGES = new Set(['plan', 'critique']);
+/**
+ * A plan or critique saying a file is not there yet, in one whole shape, and nothing else. Every other word near the path makes it a
+ * sentence about the file, read like any other ("No `a.ts` changes are needed", "without touching `a.ts`", "`a.ts` is missing",
+ * "`a.ts` does not exist yet"): "there is no `robots.txt`", "there are still no root `robots.txt` files": "there is / are / was / were
+ * no", at most two words from a short list that describes a file, the path, then the end of the clause or one of a few words (file, yet,
+ * in, for, generated ...).
+ */
+const THERE_IS_NO = /\bthere\s+(?:is|are|was|were)\s+(?:still\s+)?no\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
+const ABSENT_WORD = /^(?:the|a|an|any|such|root|custom|existing|separate|dedicated|local|top-level|static|generated)$/i;
+const THERE_IS_NO_AFTER = /^[`'"]?(?=\s*(?:$|[.,;:!?)]|(?:file|files|yet|in|for|generated|here|anywhere|at|under|today)\b))/i;
+
+/** The text of the clause in front of `at`: back to the last comma, semicolon or colon, at most 120 characters. */
+const clauseBefore = (s: string, at: number): string => {
+  const before = s.slice(Math.max(0, at - 120), at);
+  return before.slice(before.search(/[^,;:]*$/));
+};
+
+/**
+ * Is this mention of a path not a claim about a file there now? A product name, a site route, something a step will make, or a kind of
+ * file in a plan. The last two never apply when the sentence says it read, opened or checked a file.
+ */
+function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boolean): boolean {
+  const p = m[0];
+  const at = m.index ?? 0;
+  if (PRODUCT_NAMES.has(p) || (ROUTE.test(p) && ROUTE_START.test(s.slice(0, at)))) return true;
+  if (saysRead) return false;
+  const before = clauseBefore(s, at);
+  if (MADE_BEFORE.test(before)) return true;
+  return PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
+}
+
+/** Does this plan or critique sentence say this mention of a path is not there yet? See THERE_IS_NO. */
+function saysAbsent(s: string, m: RegExpMatchArray, stage: string): boolean {
+  if (!PLANNING_STAGES.has(stage)) return false;
+  const at = m.index ?? 0;
+  const after = s.slice(at + m[0].length, at + m[0].length + 80);
+  const before = THERE_IS_NO.exec(clauseBefore(s, at));
+  return !!before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w)) && THERE_IS_NO_AFTER.test(after);
+}
+
 /** A sentence about a file that does not exist yet is a plan. */
 const NEW_FILE = /\b(?:new|create[sd]?|creating|add(?:s|ed|ing)?|introduc\w+|from scratch|write|writing)\b/i;
 
@@ -429,13 +495,16 @@ export function findClaims(text: string, stage: string): Claim[] {
     if (claimsChange(s, CHANGE_PATTERNS)) found.push({ kind: 'changed', text: show, paths: [] });
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
-      const raw = [...s.matchAll(PATH)].map((m) => m[0]).filter((p) => !/^https?:/i.test(p) && (saysRead || !PLACEHOLDER_PATH.test(p)));
+      const mentions = [...s.matchAll(PATH)].filter((m) => !/^https?:/i.test(m[0]) && (saysRead || !PLACEHOLDER_PATH.test(m[0])) && !notAFile(s, m, stage, saysRead));
+      const raw = mentions.map((m) => m[0]);
       const paths = [...new Set(raw.map(stripPath))].slice(0, 5);
       if (paths.length) {
         // A path counts as bare only if no mention of it had a ./ in front (stripPath drops that, so look at the raw text).
         const bare = saysRead ? [] : paths.filter((p) => raw.every((r) => stripPath(r) !== p || !/^[./]/.test(r)));
         const quoted = new Set([...s.matchAll(SPECIFIER)].map((m) => m[2] ?? m[4] ?? m[6] ?? ''));
-        found.push({ kind: 'file', text: show, paths, bare, imported: bare.filter((p) => quoted.has(p)) });
+        // Absent only if every mention says so: "a.ts does not exist, so I read a.ts" is still a read claim.
+        const absent = paths.filter((p) => mentions.every((m) => stripPath(m[0]) !== p || saysAbsent(s, m, stage)));
+        found.push({ kind: 'file', text: show, paths, bare, imported: bare.filter((p) => quoted.has(p)), ...(absent.length ? { absent } : {}) });
       }
     }
   }
@@ -675,7 +744,20 @@ const printedByGitDiff = (command: string) => {
   return segs.some(gitDiff) && segs.every((seg) => gitDiff(seg) || FILTER.test(seg));
 };
 
-const samePath = (have: string, want: string) => have === want || have.endsWith(`/${want}`);
+const samePath = (have: string, want: string) => have === want || have.endsWith(`/${want}`) || elidedMatch(have, want);
+/** A path with a `/.../` in the middle, as a stage writes a long path: the folders before it, any folders, then the rest. One gap only. */
+const ELIDED = /\/\.\.\.\//;
+function elidedMatch(have: string, want: string): boolean {
+  const gap = ELIDED.exec(want);
+  if (!gap || ELIDED.test(want.slice(gap.index + gap[0].length))) return false;
+  const head = want.slice(0, gap.index);
+  const tail = want.slice(gap.index + gap[0].length);
+  if (!head || !tail) return false;
+  const inner = have.indexOf(`/${head}/`);
+  const at = have.startsWith(`${head}/`) ? 0 : inner < 0 ? -1 : inner + 1;
+  // The gap may hold no folders, but head and tail may not overlap: `a/b/.../b/c.md` does not match `a/b/c.md`.
+  return at >= 0 && have.endsWith(`/${tail}`) && at + head.length <= have.length - tail.length - 1;
+}
 
 /**
  * A path that has a header line inside it: `diff --git ` or ` b/` (the split between the two halves of a header). A repo
@@ -772,6 +854,13 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
       case 'file':
         for (const path of claim.paths) {
           if (isModuleRef(path, claim, repo)) continue;
+          if (claim.absent?.includes(path)) {
+            const want = normal(path);
+            if (!records.some((r) => (r.kind === 'search' && r.ok) || (r.kind === 'read' && samePath(normal(r.target), want)))) {
+              out.push({ claim: { ...claim, paths: [path] }, reason: `no record of a search or read that could show ${clean(path, 80)} is missing` });
+            }
+            continue;
+          }
           if (!records.some((r) => touches(r, path, changed))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
         }
         break;

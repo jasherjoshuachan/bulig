@@ -1517,3 +1517,161 @@ describe('review round 6: the instruction skip belongs to the stages that plan',
     expect(flagged('Run `npm test` and confirm all tests pass because the fixtures are shared.', 'plan')).toEqual([]);
   });
 });
+
+// The first real-repo jobs (jasher-portfolio, 18 Dec 2026) raised these warnings on sentences that claim no read. Each sentence is the
+// stage's own text; each record list is what that stage had. The controls under each rule are claims that must still warn.
+describe('jasher-portfolio jobs: names that are not files there now', () => {
+  const warn = (t: string, stage: string, recs: EvidenceRecord[] = []) => checkClaims(findClaims(t, stage), recs).map((f) => f.reason);
+
+  it('a product name that ends like a file is not a file (job 8d381344 plan, 7ebdf5bc plan, 8d381344 test)', () => {
+    const t = '**Context.** The site is a Next.js 16 app exported statically (`next.config.ts` → `output: "export"`), served from `out/`.';
+    expect(warn(t, 'plan', [read('/w/next.config.ts')])).toEqual([]);
+    expect(warn("The sandbox's network policy only allows `api.anthropic.com`, so any Next.js build that fetches fonts fails.", 'test')).toEqual([]);
+    expect(warn('It runs on Node.js 22 and `src/a.ts` exports run.', 'build', [read('src/a.ts')])).toEqual([]);
+    // Controls: a lower-case file with the same letters, and a capitalised file that is not on the list.
+    expect(warn('`next.js` exports the config.', 'build')).toEqual(['no record of reading next.js this turn']);
+    expect(warn('`App.js` exports the root component.', 'build')).toEqual(['no record of reading App.js this turn']);
+  });
+
+  it('a site route is not a file (job 07e45994 build, 8d381344 test)', () => {
+    expect(warn('- `tests/not-found.spec.ts`: a Playwright test navigating to `/404.html`, asserting the message is visible, exists.', 'build', [read('tests/not-found.spec.ts')])).toEqual([]);
+    expect(warn('**Scope:** `src/app/robots.ts` already exists and serves `/robots.txt`.', 'test', [read('src/app/robots.ts')])).toEqual([]);
+    // Control: a path with folders after the first slash is a file on disk.
+    expect(warn('`/etc/app/conf.json` contains the port.', 'test')).toEqual(['no record of reading /etc/app/conf.json this turn']);
+  });
+
+  it('something a step will make is not a file there now (job 8d381344 plan, 07e45994 plan)', () => {
+    expect(warn('At `npm run build` this emits `out/robots.txt`, compatible with `output: "export"`.', 'plan')).toEqual([]);
+    const t = '**Context.** The site (`next.config.ts`) uses `output: "export"`, so Next\'s App Router renders a root `not-found.tsx` into `out/404.html` at build.';
+    expect(warn(t, 'plan', [read('/w/next.config.ts')])).toEqual([]);
+    expect(warn('The build will create `dist/index.js`, which exports main.', 'build')).toEqual([]);
+    // Controls: a past participle used as an adjective names a file that is there, and "looked into" is a read claim.
+    expect(warn('The generated `src/types.ts` exports Foo.', 'build')).toEqual(['no record of reading src/types.ts this turn']);
+    expect(warn('I looked into `src/a.ts` and it exports Foo.', 'build')).toEqual(['no record of reading src/a.ts this turn']);
+  });
+
+  it('a kind of file in a plan is not one file, but the same words in a later stage still need a read', () => {
+    const t = 'Next renders a root `not-found.tsx` for unmatched routes, which already has the layout.';
+    expect(warn(t, 'plan')).toEqual([]);
+    expect(warn(t, 'critique')).toEqual([]);
+    expect(warn(t, 'test')).toEqual(['no record of reading not-found.tsx this turn']);
+    // Controls on a plan: a path with folders is one file, and a sentence that says it read the file is a read claim.
+    expect(warn('There is a root `src/app/not-found.tsx` that already has the layout.', 'plan')).toEqual(['no record of reading src/app/not-found.tsx this turn']);
+    expect(warn('I checked a root `not-found.tsx` and it already has the layout.', 'plan')).toEqual(['no record of reading not-found.tsx this turn']);
+  });
+
+  it('"there is no robots.txt" is backed by a search, or by a read of that path, not by nothing (job 8d381344 plan)', () => {
+    const t = '`layout.tsx` already sets `metadataBase` and per-page robots meta, but there is no `robots.txt` generated for crawlers, and no `/sitemap.xml` exists yet.';
+    const missing = 'no record of a search or read that could show robots.txt is missing';
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), { tool: 'Glob', kind: 'search', target: 'src/app/**/*.{ts,tsx}', ok: true }])).toEqual([]);
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx')])).toEqual([missing]);
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), read('/w/robots.txt', false)])).toEqual([]); // the read failed: that is what shows it is missing
+    expect(warn(t, 'plan', [read('/w/src/app/layout.tsx'), { tool: 'Glob', kind: 'search', target: 'x', ok: false }])).toEqual([missing]);
+    // "`X` does not exist yet" and "`X` is missing" are not the absence shape: they need a read of the file, a search is not enough.
+    expect(warn('`src/b.ts` does not exist yet.', 'plan', [{ tool: 'Grep', kind: 'search', target: 'b', ok: true }])).toEqual(['no record of reading src/b.ts this turn']);
+    expect(warn('`src/b.ts` is missing.', 'plan')).toEqual(['no record of reading src/b.ts this turn']);
+  });
+
+  it('a sentence that names a path as missing once and as present once is a read claim', () => {
+    const search = { tool: 'Glob', kind: 'search', target: '**', ok: true } as const;
+    expect(warn('There is no `src/a.ts` in tests, and `src/a.ts` exports Foo.', 'build', [search])).toEqual(['no record of reading src/a.ts this turn']);
+    // "no changes to a.ts" is not about the file being missing.
+    expect(warn('There are no changes to `src/a.ts`, which already contains the fix.', 'build', [search])).toEqual(['no record of reading src/a.ts this turn']);
+  });
+
+  it('a path written with /.../ matches a read of any path with that start and end (job 8d381344 test)', () => {
+    const t = "- I reviewed the generated-output claim against Next's own docs (`node_modules/next/dist/docs/.../robots.md`).";
+    const doc = '/w/node_modules/next/dist/docs/01-app/03-api-reference/robots.md';
+    expect(warn(t, 'test', [read(doc)])).toEqual([]);
+    expect(warn(t, 'test', [read('/w/node_modules/next/dist/docs/robots.md')])).toEqual([]); // the gap may hold no folders
+    expect(warn(t, 'test', [read('/w/node_modules/next/dist/docs/01-app/sitemap.md')])).toHaveLength(1);
+    expect(warn(t, 'test', [read('/w/node_modules/other/dist/docs/01-app/robots.md')])).toHaveLength(1);
+    expect(warn(t, 'test', [read('/w/xnode_modules/next/dist/docs/01-app/robots.md')])).toHaveLength(1);
+    // Two gaps are not read as wildcards: the path must be read as written.
+    expect(warn('I read `a/.../b/.../c.md`.', 'test', [read('/w/a/x/b/y/c.md')])).toHaveLength(1);
+  });
+});
+
+// PR #109 review round 1: sentences the first version of these rules let through.
+describe('jasher-portfolio rules: what must still warn', () => {
+  const warn = (t: string, stage: string, recs: EvidenceRecord[] = []) => checkClaims(findClaims(t, stage), recs).map((f) => f.reason);
+  const search = { tool: 'Grep', kind: 'search', target: 'x', ok: true } as const;
+
+  it('a path with [ ], ( ) or a $ in it is a file, not a site route', () => {
+    expect(warn('`app/[slug]/page.tsx` exports generateStaticParams.', 'review')).toHaveLength(1);
+    expect(warn('`app/(marketing)/layout.tsx` already has the header.', 'build')).toHaveLength(1);
+    expect(warn('I read `app/[locale]/page.tsx` and it exports metadata.', 'review')).toHaveLength(1);
+    expect(warn('It serves (/404.html) and `src/a.ts` exports run.', 'build', [read('src/a.ts')])).toEqual([]);
+  });
+
+  it('"is missing <something>" is about what the file holds', () => {
+    expect(warn('`src/api.ts` is missing the auth check.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
+    expect(warn('`package.json` is missing a `test` script.', 'review', [search])).toEqual(['no record of reading package.json this turn']);
+    // "is missing" is never the absence shape. This one passes only because "will" makes the whole sentence a plan step, not a claim.
+    expect(warn('`src/api.ts` is missing, so I will make it.', 'plan', [search])).toEqual([]);
+    expect(warn('`src/api.ts` is missing, so I make it next.', 'plan', [search])).toEqual(['no record of reading src/api.ts this turn']);
+    expect(warn('`src/api.ts` is missing, so I made it.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
+    expect(warn('`src/api.ts` is missing from the middleware chain.', 'plan', [search])).toEqual(['no record of reading src/api.ts this turn']);
+  });
+
+  it('"into" counts only in "<verb> <path> into <path>", and never when the sentence says it read a file', () => {
+    expect(warn('I ran the build and looked into `src/config.ts`, which exports the base URL.', 'review')).toHaveLength(1);
+    expect(warn('The site builds and I looked into `src/config.ts`, which exports the base URL.', 'review')).toHaveLength(1);
+    expect(warn('I checked that the build emits `out/robots.txt`, which exists.', 'test')).toEqual(['no record of reading out/robots.txt this turn']);
+  });
+
+  it('component-like names are not on the product list', () => {
+    expect(warn('`Chart.js` exports the bar chart component.', 'build')).toHaveLength(1);
+  });
+});
+
+// PR #109 review round 2: "without <verb> `a.ts`" and "no <noun> <verb> `a.ts`" are not "a.ts is missing".
+describe('jasher-portfolio rules: only describing words make a path missing', () => {
+  const warn = (t: string, stage: string) => checkClaims(findClaims(t, stage), [{ tool: 'Grep', kind: 'search', target: 'x', ok: true }]).map((f) => f.reason);
+  it.each([
+    ['review', 'This works without touching `src/app/layout.tsx`, which already exports the metadata.', 'src/app/layout.tsx'],
+    ['build', 'I kept the change small, without modifying `src/app/layout.tsx`, which already exports metadata.', 'src/app/layout.tsx'],
+    ['review', 'The fix lands without changing `src/lib/auth.ts`, which already exports `getSession`.', 'src/lib/auth.ts'],
+    ['review', 'No test covers `src/lib/date.ts`, which exports `formatDate`.', 'src/lib/date.ts'],
+    ['review', 'Without reading `src/app/page.tsx` I see it exports Home.', 'src/app/page.tsx'],
+  ])('%s: %s', (stage, t, path) => {
+    expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+  it('describing words still make it missing', () => {
+    expect(warn('There is no custom `src/app/not-found.tsx` yet, and none exists.', 'plan')).toEqual([]);
+    expect(warn('There is no root `robots.txt` file, so nothing exists for crawlers.', 'plan')).toEqual([]);
+  });
+});
+
+// PR #109 review rounds 3 and 4: absence is one whole shape on a plan or critique, nothing looser.
+describe('jasher-portfolio rules: absence is one shape on a plan or critique', () => {
+  const warn = (t: string, stage: string) => checkClaims(findClaims(t, stage), [{ tool: 'Grep', kind: 'search', target: 'x', ok: true }]).map((f) => f.reason);
+  it.each([
+    ['No `src/auth.ts` changes are needed, it already exports login.', 'src/auth.ts'],
+    ['No `package.json` update is required since it already has the test script.', 'package.json'],
+    ['Without `src/auth.ts` edits, the handler already exports login.', 'src/auth.ts'],
+    ['There is no `src/auth.ts` change needed, it already exports login.', 'src/auth.ts'],
+  ])('%s', (t, path) => {
+    for (const stage of ['plan', 'build', 'review']) expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+  it('the shape counts on a plan or critique, and on no other stage', () => {
+    const t = 'There are still no root `robots.txt` files, so nothing exists for crawlers.';
+    expect(warn(t, 'plan')).toEqual([]);
+    expect(warn(t, 'critique')).toEqual([]);
+    expect(warn(t, 'test')).toHaveLength(1);
+  });
+  it('"`X` does not exist" and "`X` is missing" are claims about the file, even on a plan or critique', () => {
+    for (const t of ['`src/b.ts` does not exist yet.', '`src/b.ts` is missing.']) {
+      for (const stage of ['plan', 'critique', 'test']) expect(warn(t, stage)).toEqual(['no record of reading src/b.ts this turn']);
+    }
+  });
+  // Round 4: the subject of these sentences is something inside the file, so they need a read of it.
+  it.each([
+    ['critique', 'The auth check in `src/routes/admin.ts` is missing.', 'src/routes/admin.ts'],
+    ['plan', 'The `lint` script in `package.json` is missing, so CI never lints.', 'package.json'],
+    ['critique', 'The default export of `src/index.ts` does not exist yet.', 'src/index.ts'],
+    ['critique', 'Nothing in `src/a.ts` is missing.', 'src/a.ts'],
+  ])('%s: %s', (stage, t, path) => {
+    expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+});

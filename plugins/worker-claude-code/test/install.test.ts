@@ -358,18 +358,24 @@ describe('what is refused before anything is run', () => {
     expect(checkInstallFiles(PKG({ overrides: { a: { '.': '1.0.0', c: '$c' } } }), lock(packages), allowed)).toBeUndefined();
   });
 
-  it('accepts a Tailwind-shaped lock: a parent that bundles (https resolved and integrity) and children that are inBundle with no source, deeper ones too', () => {
+  it('accepts a Tailwind-shaped lock: a parent that bundles (https resolved and integrity) and children it names that are inBundle with no source, deeper ones too', () => {
+    const wasi = 'node_modules/@tailwindcss/oxide-wasm32-wasi';
     const packages = {
-      'node_modules/@tailwindcss/oxide-wasm32-wasi': entry('oxide-wasm32-wasi', { cpu: ['wasm32'], optional: true, bundleDependencies: ['@emnapi/core', '@napi-rs/wasm-runtime', 'tslib'] }),
-      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/core': { version: '1.8.1', dev: true, inBundle: true, license: 'MIT', dependencies: { '@emnapi/wasi-threads': '1.1.0', tslib: '^2.4.0' } },
-      // a package the parent's own list does not name: it still counts, through the parent that bundles
-      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/wasi-threads': { version: '1.1.0', inBundle: true },
-      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/tslib': { version: '2.8.1', inBundle: true },
-      // deeper still: its nearest ancestor is itself inBundle, so the walk goes on to the parent that bundles
-      'node_modules/@tailwindcss/oxide-wasm32-wasi/node_modules/@emnapi/core/node_modules/deep': { version: '1.0.0', inBundle: true },
-      // a parent can say true instead of a list
-      'node_modules/all': entry('all', { bundleDependencies: true }),
+      [wasi]: entry('oxide-wasm32-wasi', {
+        cpu: ['wasm32'],
+        optional: true,
+        dependencies: { '@emnapi/core': '^1.8.1', 'wasm-util': '^0.10.1', tslib: '^2.8.1' },
+        bundleDependencies: ['@emnapi/core', '@emnapi/wasi-threads', 'tslib'],
+      }),
+      [`${wasi}/node_modules/@emnapi/core`]: { version: '1.8.1', dev: true, inBundle: true, license: 'MIT', dependencies: { '@emnapi/wasi-threads': '1.1.0', tslib: '^2.4.0' } },
+      [`${wasi}/node_modules/@emnapi/wasi-threads`]: { version: '1.1.0', inBundle: true },
+      [`${wasi}/node_modules/tslib`]: { version: '2.8.1', inBundle: true },
+      // deeper still: under a bundled package the parent names, so it stays allowed
+      [`${wasi}/node_modules/@emnapi/core/node_modules/deep`]: { version: '1.0.0', inBundle: true },
+      // a parent can say true instead of a list, when it has dependencies; the child is one of them (optional ones count too)
+      'node_modules/all': entry('all', { bundleDependencies: true, dependencies: { kid: '^1.0.0' }, optionalDependencies: { opt: '^1.0.0' } }),
       'node_modules/all/node_modules/kid': { version: '1.0.0', inBundle: true },
+      'node_modules/all/node_modules/opt': { version: '1.0.0', inBundle: true },
     };
     expect(checkInstallFiles(PKG(), lock(packages), allowed)).toBeUndefined();
   });
@@ -394,7 +400,7 @@ describe('what is refused before anything is run', () => {
     // the only ancestor that bundles is itself inBundle (and the one above it does not)
     expect(refusedBundle({
       'node_modules/top': entry('top'),
-      'node_modules/top/node_modules/mid': { version: '1.0.0', inBundle: true, bundleDependencies: true },
+      'node_modules/top/node_modules/mid': { version: '1.0.0', inBundle: true, bundleDependencies: true, dependencies: { kid: '1.0.0' } },
       'node_modules/top/node_modules/mid/node_modules/kid': { version: '1.0.0', inBundle: true },
     })).toContain(BUNDLED);
     // the entry above is not in the lock at all
@@ -402,6 +408,39 @@ describe('what is refused before anything is run', () => {
     // inBundle must be true, not just present
     expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: 'yes' } })).toContain(BUNDLED);
     expect(refusedBundle({ 'node_modules/parent': bundler, 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: false } })).toContain(BUNDLED);
+  });
+
+  it('refuses a child the parent does not name (npm would fetch it by name from the registry, with no hash from the lock)', () => {
+    const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
+    // the list names another package
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['other'] }), ...kid })).toContain(BUNDLED);
+    // the same, with an `edge` (a dependency) from the parent to the child: the list still decides
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: ['other'], dependencies: { kid: '^1.0.0' } }), ...kid })).toContain(BUNDLED);
+    // a deeper entry is judged by the first package below the bundler, which here is not named
+    expect(refusedBundle({
+      'node_modules/parent': entry('parent', { bundleDependencies: ['other'] }),
+      'node_modules/parent/node_modules/kid/node_modules/deep': { version: '1.0.0', inBundle: true },
+    })).toContain(BUNDLED);
+  });
+
+  it('with bundleDependencies true, only the parent\'s own dependencies and optionalDependencies are covered', () => {
+    const kid = { 'node_modules/parent/node_modules/kid': { version: '1.0.0', inBundle: true } };
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), ...kid })).toContain(BUNDLED);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, optionalDependencies: { kid: '^1.0.0' } }), ...kid })).toBeUndefined();
+    // a name that only exists on Object.prototype is not a dependency
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: { other: '1.0.0' } }), 'node_modules/parent/node_modules/constructor': { version: '1.0.0', inBundle: true } })).toContain(BUNDLED);
+  });
+
+  it('refuses bundleDependencies true on an entry with no dependencies (npm would send one request per child)', () => {
+    const why = 'bundled dependencies in a form the install does not accept';
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, dependencies: {}, optionalDependencies: {} }) })).toContain(why);
+    expect(refusedBundle({ 'node_modules/parent': entry('parent', { bundleDependencies: true, peerDependencies: { a: '*' } }) })).toContain(why);
+    expect(refusedBundle({
+      'node_modules/parent': entry('parent', { bundleDependencies: true }),
+      ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`node_modules/parent/node_modules/k${i}`, { version: '1.0.0', inBundle: true }])),
+    })).toContain(why);
   });
 
   it('a bundling parent still needs its own https source and integrity, like any package', () => {
@@ -671,19 +710,34 @@ describe('the default runner (a stand-in npm on PATH)', () => {
     expect(outcome.status).toBe('failed');
   });
 
-  it('an install that goes past the timeout is stopped, with whatever it started, and its folder is removed', async () => {
+  /**
+   * The stand-in writes the pid of what it started FIRST, then its environment, then waits for ever. The test waits for both files (a real
+   * wait, not a longer sleep) before it looks at anything, so a slow start of the stand-in cannot fail it. `lateSeconds` makes the stand-in
+   * start that much later; the timeout stays well above it, so the install is still stopped by the timeout and never earlier.
+   */
+  const timeoutCase = async (lateSeconds: number) => {
     const out = tmp();
-    const env = fakeNpm(`env > ${out}/env; sleep 30 & echo $! > ${out}/child; wait`);
+    const env = fakeNpm(`${lateSeconds ? `sleep ${lateSeconds}; ` : ''}sleep 30 & echo $! > ${out}/child.tmp; mv ${out}/child.tmp ${out}/child; env > ${out}/env.tmp; mv ${out}/env.tmp ${out}/env; wait`);
     const started = Date.now();
-    const outcome = await installPackages(folder(), { env, timeoutMs: 400 });
+    const outcome = await installPackages(folder(), { env, timeoutMs: 2500 });
     expect(Date.now() - started).toBeLessThan(8000);
     expect(outcome).toMatchObject({ status: 'failed', why: 'it timed out' });
+    await waitFor(() => existsSync(join(out, 'child')) && existsSync(join(out, 'env')), 3000);
     const child = Number(readFileSync(join(out, 'child'), 'utf8'));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(() => process.kill(child, 0)).toThrow(); // the sleep it started is gone
+    await waitFor(() => {
+      try {
+        process.kill(child, 0);
+        return false;
+      } catch {
+        return true; // the sleep it started is gone
+      }
+    }, 3000);
     const cache = /npm_config_cache=(.*)/.exec(readFileSync(join(out, 'env'), 'utf8'))![1]!;
     expect(existsSync(cache)).toBe(false);
-  }, 15000);
+  };
+
+  it('an install that goes past the timeout is stopped, with whatever it started, and its folder is removed', () => timeoutCase(0), 15000);
+  it('the same when the stand-in npm starts 600 ms late (the test waits for it, it does not race it)', () => timeoutCase(0.6), 15000);
 });
 
 describe('withInstallNote', () => {

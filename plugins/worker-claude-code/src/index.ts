@@ -1073,34 +1073,54 @@ function lockKeyOk(key: string): boolean {
   });
 }
 
-/** True when a lock entry says it bundles packages: `bundleDependencies` is `true` or a non-empty list. */
-const declaresBundling = (e: Record<string, unknown>): boolean => e.bundleDependencies === true || (Array.isArray(e.bundleDependencies) && e.bundleDependencies.length > 0);
+const BUNDLED_NO = 'package-lock.json has a bundled package the install does not accept';
+const BUNDLE_FORM_NO = 'package-lock.json has bundled dependencies in a form the install does not accept';
+
+/** The own keys of `e[field]` when it is a plain object (a dependency list), else none. */
+const depNames = (e: Record<string, unknown>, field: string): string[] => {
+  const v = e[field];
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.keys(v) : [];
+};
+
+/** True when the parent `pe` bundles the package called `name`: it is in the list, or the parent says `true` and it is one of its own dependencies or optionalDependencies. */
+function bundlesByName(pe: Record<string, unknown>, name: string): boolean {
+  const bd = pe.bundleDependencies;
+  if (Array.isArray(bd)) return bd.includes(name);
+  return bd === true && (depNames(pe, 'dependencies').includes(name) || depNames(pe, 'optionalDependencies').includes(name));
+}
 
 /**
- * The two bundle keys a non-root lock entry may carry, and only in the forms real npm was seen to handle without a fetch from anywhere else:
- * `bundleDependencies` is `true` or a list of package names; `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the
- * nearest ancestor entry (walking up the `node_modules/` segments of its key) that is not itself `inBundle` declares bundling. That ancestor is
- * a package like any other, so it has an allowed https `resolved` and an integrity hash, and npm extracts the child from its tarball. The
- * ancestor's list is not searched for the child's name, because a deeper bundled package is not named in it. Returns a detail, or undefined.
+ * The two bundle keys a non-root lock entry may carry, only in the forms where real npm (10.9.9, read offline) takes the package out of its
+ * parent's tarball and fetches nothing else.
+ * - `bundleDependencies` is a list of package names, or `true` on an entry that has dependencies or optionalDependencies (`true` covers only
+ *   those; with none, npm sends one registry request per `inBundle` child below it).
+ * - `inBundle` is `true`, the entry has no `resolved` and no `integrity`, and the first package below its nearest ancestor that is not itself
+ *   `inBundle` is one that ancestor bundles: named in its list, or with `true` one of its dependencies or optionalDependencies. Entries deeper
+ *   under such a package are allowed. The ancestor is a package like any other, so it has an allowed https `resolved` and an integrity hash.
+ * npm decides what is bundled from the parent's list (or a dependency edge from a bundled package), not from `inBundle`. A child the parent does
+ * not bundle is fetched from the registry by name and lockfile version with no hash from the lock (and `name` picks which package), so it is
+ * refused here. A bundled child that is missing from the tarball is not fetched at all; it is simply absent.
+ * Returns a refusal, or undefined.
  */
 function bundleRefusal(key: string, e: Record<string, unknown>, packages: Record<string, unknown>): { why: string; detail: string } | undefined {
   const bd = e.bundleDependencies;
-  if (bd !== undefined && bd !== true && !(Array.isArray(bd) && bd.every((n) => typeof n === 'string' && PACKAGE_NAME.test(n)))) {
-    return { why: 'package-lock.json has bundled dependencies in a form the install does not accept', detail: key };
-  }
+  if (bd !== undefined && bd !== true && !(Array.isArray(bd) && bd.every((n) => typeof n === 'string' && PACKAGE_NAME.test(n)))) return { why: BUNDLE_FORM_NO, detail: key };
+  if (bd === true && depNames(e, 'dependencies').length + depNames(e, 'optionalDependencies').length === 0) return { why: BUNDLE_FORM_NO, detail: `${key}: true with no dependencies` };
   if (e.inBundle === undefined) return undefined;
-  if (e.inBundle !== true) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: inBundle is not true` };
-  if (e.resolved !== undefined || e.integrity !== undefined) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: bundled but names its own source` };
+  if (e.inBundle !== true) return { why: BUNDLED_NO, detail: `${key}: inBundle is not true` };
+  if (e.resolved !== undefined || e.integrity !== undefined) return { why: BUNDLED_NO, detail: `${key}: bundled but names its own source` };
+  const SEP = '/node_modules/';
   let at = key;
   for (;;) {
-    const cut = at.lastIndexOf('/node_modules/');
-    if (cut === -1) return { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: no package bundles it` };
+    const cut = at.lastIndexOf(SEP);
+    if (cut === -1) return { why: BUNDLED_NO, detail: `${key}: no package bundles it` };
     at = at.slice(0, cut);
     const parent = packages[at];
     if (typeof parent !== 'object' || parent === null || Array.isArray(parent)) continue;
     const pe = parent as Record<string, unknown>;
     if (pe.inBundle === true) continue;
-    return declaresBundling(pe) ? undefined : { why: 'package-lock.json has a bundled package the install does not accept', detail: `${key}: the package above it does not bundle` };
+    const first = key.slice(at.length + SEP.length).split(SEP)[0]!;
+    return bundlesByName(pe, first) ? undefined : { why: BUNDLED_NO, detail: `${key}: the package above it does not bundle ${first}` };
   }
 }
 
@@ -1157,7 +1177,8 @@ export function checkInstallFiles(packageJson: string, lockfile: string, allowed
     if (e.name !== undefined && !(typeof e.name === 'string' && PACKAGE_NAME.test(e.name))) return { why: 'package-lock.json has a package with a name that is not a package name', detail: key };
     if (typeof e.version !== 'string' || !PLAIN_VERSION.test(e.version)) return { why: 'package-lock.json has a version that is not a plain version', detail: key };
     // Every package: an https URL on an allowed host, and an integrity hash. The one exception is a bundled package (`inBundle`, checked above by
-    // `bundleRefusal`): it has neither, and npm takes it out of its parent's tarball, which has both.
+    // `bundleRefusal`): it has neither, because npm takes it out of the tarball of the parent that bundles it (which has both) and fetches
+    // nothing else for it.
     if (e.inBundle === true) continue;
     let url: URL;
     try {

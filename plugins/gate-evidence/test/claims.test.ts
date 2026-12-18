@@ -1606,8 +1606,10 @@ describe('jasher-portfolio rules: what must still warn', () => {
   it('"is missing <something>" is about what the file holds', () => {
     expect(warn('`src/api.ts` is missing the auth check.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
     expect(warn('`package.json` is missing a `test` script.', 'review', [search])).toEqual(['no record of reading package.json this turn']);
-    expect(warn('`src/api.ts` is missing from the repo.', 'review', [search])).toEqual([]);
-    expect(warn('`src/api.ts` is missing, so I made it.', 'review', [search])).toEqual([]);
+    // Absence counts only on a plan or critique, and "is missing from ..." is not one of its shapes.
+    expect(warn('`src/api.ts` is missing, so I will make it.', 'plan', [search])).toEqual([]);
+    expect(warn('`src/api.ts` is missing, so I made it.', 'review', [search])).toEqual(['no record of reading src/api.ts this turn']);
+    expect(warn('`src/api.ts` is missing from the middleware chain.', 'plan', [search])).toEqual(['no record of reading src/api.ts this turn']);
   });
 
   it('"into" counts only in "<verb> <path> into <path>", and never when the sentence says it read a file', () => {
@@ -1636,5 +1638,26 @@ describe('jasher-portfolio rules: only describing words make a path missing', ()
   it('describing words still make it missing', () => {
     expect(warn('There is no custom `src/app/not-found.tsx` yet, and none exists.', 'plan')).toEqual([]);
     expect(warn('There is no root `robots.txt` file, so nothing exists for crawlers.', 'plan')).toEqual([]);
+  });
+});
+
+// PR #109 review round 3: absence is two whole shapes on a plan or critique, nothing looser.
+describe('jasher-portfolio rules: absence is two shapes on a plan or critique', () => {
+  const warn = (t: string, stage: string) => checkClaims(findClaims(t, stage), [{ tool: 'Grep', kind: 'search', target: 'x', ok: true }]).map((f) => f.reason);
+  it.each([
+    ['No `src/auth.ts` changes are needed, it already exports login.', 'src/auth.ts'],
+    ['No `package.json` update is required since it already has the test script.', 'package.json'],
+    ['Without `src/auth.ts` edits, the handler already exports login.', 'src/auth.ts'],
+    ['There is no `src/auth.ts` change needed, it already exports login.', 'src/auth.ts'],
+  ])('%s', (t, path) => {
+    for (const stage of ['plan', 'build', 'review']) expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+  it('the two shapes count on a plan or critique, and on no other stage', () => {
+    const shapes = ['There are still no root `robots.txt` files, so nothing exists for crawlers.', '`src/b.ts` does not exist yet.', '`src/b.ts` is missing.'];
+    for (const t of shapes) {
+      expect(warn(t, 'plan')).toEqual([]);
+      expect(warn(t, 'critique')).toEqual([]);
+      expect(warn(t, 'test')).toHaveLength(1);
+    }
   });
 });

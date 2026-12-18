@@ -349,18 +349,18 @@ const MADE_BEFORE =
 const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
 const PLANNING_STAGES = new Set(['plan', 'critique']);
 /**
- * "there is no `robots.txt`", "without `a.ts`", "the missing `b.ts`": up to two words between, each from a short list of words that
- * describe the file ("no root `robots.txt`", "no custom `not-found.tsx`"). Any other word makes it about something else: "without
- * touching `a.ts`", "no test covers `a.ts`", "no changes to `a.ts`".
+ * A plan or critique saying a file is not there yet, in one of two whole shapes, and nothing else. Every other word near the path makes it
+ * a sentence about the file, read like any other ("No `a.ts` changes are needed", "without touching `a.ts`", "`a.ts` is missing the auth
+ * check"):
+ * - "there is no `robots.txt`", "there are still no root `robots.txt` files": "there is / are / was / were no", at most two words from a
+ *   short list that describes a file, the path, then the end of the clause or one of a few words (file, yet, in, for, generated ...);
+ * - "`a.ts` does not exist", "`a.ts` is missing.", "`a.ts` is not there yet": then the end of the clause or yet, here, today, anywhere.
  */
-const ABSENT_BEFORE = /\b(?:no|without|missing)\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
-const ABSENT_WORD = /^(?:the|a|an|any|such|root|custom|existing|separate|dedicated|local|top-level|static|generated|file|files)$/i;
-/**
- * "`a.ts` does not exist", "`a.ts` is missing." The phrase must end the clause, or go on with where it is missing from ("is missing from
- * src", "is not there yet"): "`src/api.ts` is missing the auth check" is about what the file holds, so it needs a read.
- */
+const THERE_IS_NO = /\bthere\s+(?:is|are|was|were)\s+(?:still\s+)?no\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
+const ABSENT_WORD = /^(?:the|a|an|any|such|root|custom|existing|separate|dedicated|local|top-level|static|generated)$/i;
+const THERE_IS_NO_AFTER = /^[`'"]?(?=\s*(?:$|[.,;:!?)]|(?:file|files|yet|in|for|generated|here|anywhere|at|under|today)\b))/i;
 const ABSENT_AFTER =
-  /^[`'"]?\s*(?:(?:does|did)(?:n['\u2019]t|\s+not)\s+(?:yet\s+)?exist|(?:is|was|are|were)\s+(?:still\s+)?(?:missing|absent|not\s+there|not\s+present)|(?:is|was)n['\u2019]t\s+(?:there|present))(?=\s*(?:$|[.,;:!?)]|(?:from|in|under|here|there|yet|today|now|anywhere)\b))/i;
+  /^[`'"]?\s*(?:(?:does|did)(?:n['\u2019]t|\s+not)\s+(?:yet\s+)?exist|(?:is|was|are|were)\s+(?:still\s+)?(?:missing|absent|not\s+there|not\s+present)|(?:is|was)n['\u2019]t\s+(?:there|present))(?=\s*(?:$|[.,;:!?)]|(?:yet|here|today|anywhere)\b))/i;
 
 /** The text of the clause in front of `at`: back to the last comma, semicolon or colon, at most 120 characters. */
 const clauseBefore = (s: string, at: number): string => {
@@ -382,12 +382,14 @@ function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boole
   return PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
 }
 
-/** Does the sentence say this mention of a path is not there? */
-function saysAbsent(s: string, m: RegExpMatchArray): boolean {
+/** Does this plan or critique sentence say this mention of a path is not there yet? See THERE_IS_NO and ABSENT_AFTER. */
+function saysAbsent(s: string, m: RegExpMatchArray, stage: string): boolean {
+  if (!PLANNING_STAGES.has(stage)) return false;
   const at = m.index ?? 0;
-  const before = ABSENT_BEFORE.exec(clauseBefore(s, at));
-  if (before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w))) return true;
-  return ABSENT_AFTER.test(s.slice(at + m[0].length, at + m[0].length + 80));
+  const after = s.slice(at + m[0].length, at + m[0].length + 80);
+  const before = THERE_IS_NO.exec(clauseBefore(s, at));
+  if (before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w)) && THERE_IS_NO_AFTER.test(after)) return true;
+  return ABSENT_AFTER.test(after);
 }
 
 /** A sentence about a file that does not exist yet is a plan. */
@@ -505,7 +507,7 @@ export function findClaims(text: string, stage: string): Claim[] {
         const bare = saysRead ? [] : paths.filter((p) => raw.every((r) => stripPath(r) !== p || !/^[./]/.test(r)));
         const quoted = new Set([...s.matchAll(SPECIFIER)].map((m) => m[2] ?? m[4] ?? m[6] ?? ''));
         // Absent only if every mention says so: "a.ts does not exist, so I read a.ts" is still a read claim.
-        const absent = paths.filter((p) => mentions.every((m) => stripPath(m[0]) !== p || saysAbsent(s, m)));
+        const absent = paths.filter((p) => mentions.every((m) => stripPath(m[0]) !== p || saysAbsent(s, m, stage)));
         found.push({ kind: 'file', text: show, paths, bare, imported: bare.filter((p) => quoted.has(p)), ...(absent.length ? { absent } : {}) });
       }
     }

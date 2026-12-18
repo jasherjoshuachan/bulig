@@ -122,6 +122,10 @@ describe('buildArgs', () => {
     expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(pnpm *)']));
     expect(EDIT_TOOLS.some((t) => t.includes('push'))).toBe(false);
     expect(EDIT_TOOLS).not.toContain('Bash(*)');
+    // Playwright may run specs, never install or anything else.
+    expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Bash(npx playwright test)', 'Bash(npx playwright test *)']));
+    expect(EDIT_TOOLS.filter((t) => t.includes('playwright'))).toEqual(['Bash(npx playwright test)', 'Bash(npx playwright test *)']);
+    expect(READONLY_TOOLS.some((t) => t.includes('playwright'))).toBe(false);
   });
 
   it('edit stages deny push, gh and curl outright', () => {

@@ -1620,3 +1620,21 @@ describe('jasher-portfolio rules: what must still warn', () => {
     expect(warn('`Chart.js` exports the bar chart component.', 'build')).toHaveLength(1);
   });
 });
+
+// PR #109 review round 2: "without <verb> `a.ts`" and "no <noun> <verb> `a.ts`" are not "a.ts is missing".
+describe('jasher-portfolio rules: only describing words make a path missing', () => {
+  const warn = (t: string, stage: string) => checkClaims(findClaims(t, stage), [{ tool: 'Grep', kind: 'search', target: 'x', ok: true }]).map((f) => f.reason);
+  it.each([
+    ['review', 'This works without touching `src/app/layout.tsx`, which already exports the metadata.', 'src/app/layout.tsx'],
+    ['build', 'I kept the change small, without modifying `src/app/layout.tsx`, which already exports metadata.', 'src/app/layout.tsx'],
+    ['review', 'The fix lands without changing `src/lib/auth.ts`, which already exports `getSession`.', 'src/lib/auth.ts'],
+    ['review', 'No test covers `src/lib/date.ts`, which exports `formatDate`.', 'src/lib/date.ts'],
+    ['review', 'Without reading `src/app/page.tsx` I see it exports Home.', 'src/app/page.tsx'],
+  ])('%s: %s', (stage, t, path) => {
+    expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+  it('describing words still make it missing', () => {
+    expect(warn('There is no custom `src/app/not-found.tsx` yet, and none exists.', 'plan')).toEqual([]);
+    expect(warn('There is no root `robots.txt` file, so nothing exists for crawlers.', 'plan')).toEqual([]);
+  });
+});

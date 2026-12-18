@@ -348,9 +348,13 @@ const MADE_BEFORE =
 /** "a root `not-found.tsx`", "an `index.ts`": a kind of file, not one file. Read so only on a plan or critique, which talk about what will be. */
 const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
 const PLANNING_STAGES = new Set(['plan', 'critique']);
-/** "there is no `robots.txt`", "without `a.ts`", "the missing `b.ts`": up to two words between, and none of them a word that makes it about something else ("no changes to `a.ts`"). */
+/**
+ * "there is no `robots.txt`", "without `a.ts`", "the missing `b.ts`": up to two words between, each from a short list of words that
+ * describe the file ("no root `robots.txt`", "no custom `not-found.tsx`"). Any other word makes it about something else: "without
+ * touching `a.ts`", "no test covers `a.ts`", "no changes to `a.ts`".
+ */
 const ABSENT_BEFORE = /\b(?:no|without|missing)\s+((?:[\w-]+\s+){0,2})[`'"]?$/i;
-const NOT_ABSENT_WORD = /^(?:to|in|into|of|from|for|on|at|with|by|about|changes?|edits?|updates?|errors?|warnings?|issues?|problems?|mentions?|references?)$/i;
+const ABSENT_WORD = /^(?:the|a|an|any|such|root|custom|existing|separate|dedicated|local|top-level|static|generated|file|files)$/i;
 /**
  * "`a.ts` does not exist", "`a.ts` is missing." The phrase must end the clause, or go on with where it is missing from ("is missing from
  * src", "is not there yet"): "`src/api.ts` is missing the auth check" is about what the file holds, so it needs a read.
@@ -382,7 +386,7 @@ function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boole
 function saysAbsent(s: string, m: RegExpMatchArray): boolean {
   const at = m.index ?? 0;
   const before = ABSENT_BEFORE.exec(clauseBefore(s, at));
-  if (before && !before[1]!.split(/\s+/).filter(Boolean).some((w) => NOT_ABSENT_WORD.test(w))) return true;
+  if (before && before[1]!.split(/\s+/).filter(Boolean).every((w) => ABSENT_WORD.test(w))) return true;
   return ABSENT_AFTER.test(s.slice(at + m[0].length, at + m[0].length + 80));
 }
 

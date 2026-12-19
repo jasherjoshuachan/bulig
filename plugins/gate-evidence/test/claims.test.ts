@@ -1728,7 +1728,7 @@ describe('plan paths: a command argument, and a folder the worktree does not hav
     expect(warn(RUN, 'plan')).toEqual([]);
     expect(warn(RUN, 'critique')).toEqual([]);
     expect(warn(RUN, 'plan', [], repo)).toEqual([]);
-    for (const runner of ['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh', 'git']) {
+    for (const runner of ['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh']) {
       expect(warn(`- Running: \`${runner} run tests/a.spec.ts\` (no generic \`test\` script exists).`, 'plan')).toEqual([]);
     }
   });
@@ -1740,6 +1740,13 @@ describe('plan paths: a command argument, and a folder the worktree does not hav
     expect(warn('- Running: `cat tests/scroll-to-top.spec.ts` (no generic `test` script exists).', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
     expect(warn('I read `tests/scroll-to-top.spec.ts` before running `npx playwright test tests/scroll-to-top.spec.ts`.', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
     expect(warn('I checked `npx playwright test tests/scroll-to-top.spec.ts`, which exists.', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
+  });
+
+  it('rule A never covers a span that can read the file through the runner (review of PR #113)', () => {
+    for (const span of ['bash -c "cat src/a.ts"', 'sh -c cat src/a.ts', 'git show HEAD:src/a.ts', 'git diff src/a.ts', `node -e "require('./src/a.ts')"`, 'node -p src/a.ts', 'node --eval src/a.ts', 'python -c src/a.ts', 'npx playwright test src/a.ts | cat', 'npm test > src/a.ts', 'npx tsx src/a.ts && cat src/a.ts']) {
+      expect(warn(`\`${span}\` exports Foo.`, 'plan').length, span).toBeGreaterThan(0);
+    }
+    expect(warn('`npx playwright test --project chromium tests/a.spec.ts` exports Foo.', 'plan')).toEqual([]);
   });
 
   it('rule A never makes a run record count as a read', () => {
@@ -1779,7 +1786,7 @@ describe('plan paths: a command argument, and a folder the worktree does not hav
     }
     // A name over 214 characters (the finding clips it), and non-ASCII folders: path matching is ASCII, so `données/a.json` is found
     // cut short as `es/a.json`, and the cut name must not count as absent.
-    for (const p of [`${long}/a.json`, 'données/a.json', 'café/a.json', '𝒳es/a.json']) {
+    for (const p of [`${long}/a.json`, 'données/a.json', 'café/a.json', '𝒳es/a.json', '😀es/c.json', 'a~b/c.json', 'foo+bar/c.json', 'foo=bar/c.json', 'foo!bar/c.json']) {
       expect(warn(`- Static export: \`${p}\` already has it.`, 'plan', [], repo)).toHaveLength(1);
     }
   });

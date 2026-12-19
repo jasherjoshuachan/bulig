@@ -360,15 +360,19 @@ const PLANNING_STAGES = new Set(['plan', 'critique']);
  * Plan job e73e93e1, 19 Dec 2026 (jasher-portfolio soak): "- Running: `npx playwright test tests/scroll-to-top.spec.ts` (no generic `test`
  * script exists)." got "no record of reading tests/scroll-to-top.spec.ts". That names a file to run, not a file read. Only on a plan or
  * critique that does not say it read a file, and only these runners: `cat src/a.ts` is not one, and is still no read (17 Dec 2026), and
- * a run record never counts as reading a file. A path outside the span, or a span of just the path, is read as before.
+ * a run record never counts as reading a file. A path outside the span, or a span of just the path, is read as before. A span that can
+ * read a file through the runner is no command to run either (review of PR #113): an inline program (`bash -c`, `node -e`, `python -c`,
+ * `-p`, `--eval`, `--print`), a quote, a pipe, redirect, chain or substitution, or a `:` (`git show HEAD:src/a.ts`). git is no runner.
  */
 const RUNNER_SPAN = /`([^`\n]*)`/g;
-const RUNNERS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh', 'git']);
+const RUNNERS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh']);
+const READS_THROUGH = /['"|;&<>$:\\]|(?:^|\s)(?:-[a-z]*[cep][a-z]*|--eval|--print|--command)(?=\s|=|$)/i;
 function inRunnerCommand(s: string, at: number): boolean {
   for (const span of s.matchAll(RUNNER_SPAN)) {
     const start = (span.index ?? 0) + 1;
     if (at < start || at >= start + span[1]!.length) continue;
-    return RUNNERS.has(span[1]!.trimStart().split(/\s+/)[0] ?? '');
+    const cmd = span[1]!.trim();
+    return RUNNERS.has(cmd.split(/\s+/)[0] ?? '') && !READS_THROUGH.test(cmd);
   }
   return false;
 }
@@ -859,13 +863,14 @@ export function isFutureFolder(path: string, claim: Claim, repo: RepoFacts | und
 }
 
 /**
- * Does `path` sit in `text` at least once, and never straight after a letter, digit or mark? Path matching is ASCII, so `données/a.json`
- * is found as `es/a.json`: that cut name says nothing about the real folder. A path clipped out of the text fails too.
+ * Does `path` sit in `text` at least once, and every time at the start or right after whitespace, a quote or an opening bracket? The path
+ * pattern starts a match after any other character, so `données/a.json`, `a~b/c.json` and `foo+bar/c.json` are found as `es/a.json`,
+ * `b/c.json` and `bar/c.json` (review of PR #113): a cut name says nothing about the real folder. A path clipped out of the text fails too.
  */
 function wholeEveryTime(text: string, path: string): boolean {
   let seen = false;
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
-    if (/[\p{L}\p{N}\p{M}_]$/u.test(text.slice(0, at))) return false;
+    if (at > 0 && !/[\s`'"([{<]/.test(text[at - 1]!)) return false;
     seen = true;
   }
   return seen;

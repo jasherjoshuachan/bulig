@@ -56,6 +56,10 @@ describe.each(ADAPTERS.filter((a) => !a.skip).slice(0, 1))('a remote worker, $na
     // The server's worker runs this path: npm's cache is the run's own folder, the one the sandbox may write, never under HOME.
     expect(env.npm_config_cache).toMatch(/\/bulig-npm-[^/]+$/);
     expect(env.npm_config_cache!.startsWith(env.HOME!)).toBe(false);
-    expect((env as unknown as { __ALLOW_WRITE: string[] }).__ALLOW_WRITE).toEqual([env.npm_config_cache]);
+    // And the stage tools' config folder (XDG_CONFIG_HOME) is the run's own too, writable, never under HOME; Next.js telemetry is off.
+    expect(env.XDG_CONFIG_HOME).toMatch(/\/bulig-xdg-config-[^/]+$/);
+    expect(env.XDG_CONFIG_HOME!.startsWith(env.HOME!)).toBe(false);
+    expect(env.NEXT_TELEMETRY_DISABLED).toBe('1');
+    expect((env as unknown as { __ALLOW_WRITE: string[] }).__ALLOW_WRITE).toEqual([env.npm_config_cache, env.XDG_CONFIG_HOME]);
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the claude CLI. It records how it was called and prints canned JSON.
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const mark = (text) => process.env.FAKE_CLAUDE_MARK && appendFileSync(process.env.FAKE_CLAUDE_MARK, text + '\n');
@@ -19,7 +19,10 @@ if (process.env.FAKE_CLAUDE_ENV_DUMP) {
   const npmEntries = process.env.npm_config_cache ? readdirSync(process.env.npm_config_cache) : null;
   const at = args.indexOf('--settings');
   const allowWrite = at === -1 ? null : (JSON.parse(args[at + 1]).sandbox?.filesystem?.allowWrite ?? null);
-  writeFileSync(process.env.FAKE_CLAUDE_ENV_DUMP, JSON.stringify({ ...process.env, __GH_DIR_ENTRIES: ghEntries, __NPM_DIR_ENTRIES: npmEntries, __ALLOW_WRITE: allowWrite }));
+  // The stage tools' config folder (XDG_CONFIG_HOME) as this process was given it.
+  // A folder the operator named need not exist: null then.
+  const xdgEntries = process.env.XDG_CONFIG_HOME && existsSync(process.env.XDG_CONFIG_HOME) ? readdirSync(process.env.XDG_CONFIG_HOME) : null;
+  writeFileSync(process.env.FAKE_CLAUDE_ENV_DUMP, JSON.stringify({ ...process.env, __GH_DIR_ENTRIES: ghEntries, __NPM_DIR_ENTRIES: npmEntries, __XDG_DIR_ENTRIES: xdgEntries, __ALLOW_WRITE: allowWrite }));
 }
 
 // What a sandboxed command can do to the run's own folders: leave something the worker cannot simply remove (review of #71).
@@ -43,6 +46,14 @@ if (prompt.includes('FAKE:planfile')) {
   const dir = join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude'), 'plans');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'plan.md'), 'PLAN-MARKER\n');
+}
+
+// What Next.js telemetry does under `next build` (19 Dec 2026): a child process (as a Bash command would start) writes its config the
+// way the `conf` package does, under XDG_CONFIG_HOME or else $HOME/.config. It records what happened in FAKE_CLAUDE_NEXTCONF and
+// carries on to a normal result either way, so the test reads the outcome from that file.
+if (prompt.includes('FAKE:nextconf')) {
+  const code = `const fs=require('fs'),path=require('path'),os=require('os');const base=process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config');const dir=path.join(base,'nextjs-nodejs');try{fs.mkdirSync(dir,{recursive:true});const f=path.join(dir,'config.json.1');fs.writeFileSync(f,'{}');fs.renameSync(f,path.join(dir,'config.json'));process.stdout.write(JSON.stringify({ok:true,dir}))}catch(e){process.stdout.write(JSON.stringify({ok:false,dir,code:e.code}))}`;
+  writeFileSync(process.env.FAKE_CLAUDE_NEXTCONF, execFileSync(process.execPath, ['-e', code], { encoding: 'utf8' }));
 }
 
 if (prompt.includes('FAKE:straggler')) {

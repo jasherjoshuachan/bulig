@@ -31,6 +31,8 @@ import worker, {
   withRunWritable,
   removeRunDir,
   CLAUDE_CONFIG_PREFIX,
+  XDG_CONFIG_PREFIX,
+  withStageConfig,
   logsInFromEnv,
   repoFactsOf,
   readWorktreeFile,
@@ -246,6 +248,92 @@ describe("npm's cache inside the sandbox (job 9628d02c)", () => {
   it('withNpmCache names the cache for npm and drops any other spelling of it', () => {
     const env = withNpmCache({ PATH: '/bin', HOME: '/h', NPM_CONFIG_CACHE: '/h/.npm', Npm_Config_Cache: '/elsewhere' }, '/tmp/bulig-npm-abc');
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', npm_config_cache: '/tmp/bulig-npm-abc' });
+  });
+});
+
+describe("a config folder for the stage's own tools (Next.js telemetry under playwright, 19 Dec 2026)", () => {
+  /** One run of the fake claude through run(), with the env it saw and the sandbox's allowWrite. */
+  async function once(env: NodeJS.ProcessEnv, prompt = 'plain') {
+    const dump = join(tmp(), 'env.json');
+    const out = await run(
+      FAKE,
+      buildArgs({ stage: 'build', prompt, model: 'm', mode: 'edit', cwd: tmp() }),
+      tmp(),
+      10_000,
+      { PATH: process.env.PATH, FAKE_CLAUDE_ENV_DUMP: dump, ...env },
+      new Set<ChildProcess>(),
+      () => () => {},
+      () => {},
+    );
+    return { out, env: JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown> };
+  }
+
+  it('withStageConfig names the folder and turns Next.js telemetry off; with no folder it only turns telemetry off', () => {
+    expect(withStageConfig({ HOME: '/h' }, '/tmp/bulig-xdg-config-abc')).toEqual({ HOME: '/h', XDG_CONFIG_HOME: '/tmp/bulig-xdg-config-abc', NEXT_TELEMETRY_DISABLED: '1' });
+    expect(withStageConfig({ HOME: '/h', XDG_CONFIG_HOME: '/op' }, '')).toEqual({ HOME: '/h', XDG_CONFIG_HOME: '/op', NEXT_TELEMETRY_DISABLED: '1' });
+  });
+
+  it('every run gets XDG_CONFIG_HOME in a fresh empty folder of its own, writable in the sandbox, outside HOME, removed afterwards', async () => {
+    const home = tmp();
+    const seen: string[] = [];
+    for (let n = 0; n < 2; n++) {
+      const { out, env } = await once({ HOME: home });
+      expect(out.ok).toBe(true);
+      const xdg = env.XDG_CONFIG_HOME as string;
+      expect(xdg.startsWith(join(realpathSync(tmpdir()), XDG_CONFIG_PREFIX))).toBe(true); // the real path, next to the npm folder
+      expect(xdg.startsWith(home)).toBe(false);
+      expect(env.__XDG_DIR_ENTRIES).toEqual([]); // there and empty while the child ran
+      expect(env.__ALLOW_WRITE).toEqual([env.npm_config_cache, xdg]); // the two folders the sandbox may write on top of its own
+      expect(env.NEXT_TELEMETRY_DISABLED).toBe('1');
+      expect(existsSync(xdg)).toBe(false); // gone once the run ended
+      seen.push(xdg);
+    }
+    expect(seen[0]).not.toBe(seen[1]); // one per run, never shared between jobs
+  });
+
+  it('HOME and XDG_CACHE_HOME are left as they were (Playwright finds its browser under them), and none is set when there was none', async () => {
+    const home = tmp();
+    expect((await once({ HOME: home })).env).not.toHaveProperty('XDG_CACHE_HOME');
+    const { env } = await once({ HOME: home, XDG_CACHE_HOME: join(home, '.cache') });
+    expect(env.HOME).toBe(home);
+    expect(env.XDG_CACHE_HOME).toBe(join(home, '.cache'));
+  });
+
+  it("Claude Code's own folder does not move: the run's CLAUDE_CONFIG_DIR with a token, none without", async () => {
+    const home = tmp();
+    const withToken = (await once({ HOME: home, CLAUDE_CODE_OAUTH_TOKEN: 'tok' })).env;
+    expect((withToken.CLAUDE_CONFIG_DIR as string).startsWith(join(realpathSync(tmpdir()), CLAUDE_CONFIG_PREFIX))).toBe(true);
+    expect(withToken.CLAUDE_CONFIG_DIR).not.toBe(withToken.XDG_CONFIG_HOME);
+    expect((await once({ HOME: home })).env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+  });
+
+  it('an XDG_CONFIG_HOME the operator passed on purpose (passEnv) is kept, and no folder is made or opened up for it', async () => {
+    const mine = tmp();
+    const { env } = await once({ HOME: tmp(), XDG_CONFIG_HOME: mine });
+    expect(env.XDG_CONFIG_HOME).toBe(mine);
+    expect(env.__ALLOW_WRITE).toEqual([env.npm_config_cache]);
+    expect(env.NEXT_TELEMETRY_DISABLED).toBe('1');
+  });
+
+  it('end to end: with HOME read-only, a command the stage starts can write $XDG_CONFIG_HOME/nextjs-nodejs/ as Next.js does', async () => {
+    const home = tmp();
+    chmodSync(home, 0o500);
+    try {
+      const result = join(tmp(), 'nextconf.json');
+      const { out, env } = await once({ HOME: home, FAKE_CLAUDE_NEXTCONF: result }, 'FAKE:nextconf');
+      expect(out.ok).toBe(true);
+      expect(JSON.parse(readFileSync(result, 'utf8'))).toEqual({ ok: true, dir: join(env.XDG_CONFIG_HOME as string, 'nextjs-nodejs') });
+      expect(existsSync(join(home, '.config'))).toBe(false); // nothing went to HOME
+
+      // The control: the same command with its config under the read-only HOME fails, as the stage did before.
+      if (process.getuid?.() !== 0) {
+        const before = join(tmp(), 'before.json');
+        await once({ HOME: home, XDG_CONFIG_HOME: join(home, '.config'), FAKE_CLAUDE_NEXTCONF: before }, 'FAKE:nextconf');
+        expect(JSON.parse(readFileSync(before, 'utf8'))).toMatchObject({ ok: false });
+      }
+    } finally {
+      chmodSync(home, 0o700);
+    }
   });
 });
 
@@ -1015,12 +1103,34 @@ describe('worker-claude-code plugin', () => {
         expect(cache.startsWith(String(saved.HOME))).toBe(false);
         expect(env).not.toHaveProperty('NPM_CONFIG_CACHE');
         expect(env.__NPM_DIR_ENTRIES).toEqual([]); // there and empty while the child ran
-        expect(env.__ALLOW_WRITE).toEqual([cache]); // the one folder the sandbox may write on top of its own
+        expect(env.__ALLOW_WRITE).toEqual([cache, env.XDG_CONFIG_HOME]); // npm's cache and the tools' config folder, nothing else
         expect(env.TMPDIR).toBe(saved.TMPDIR); // TMPDIR is left alone
         expect(existsSync(cache)).toBe(false); // gone once the run ended
         seenDirs.push(cache);
       }
       expect(seenDirs[0]).not.toBe(seenDirs[1]); // one per run, never shared between jobs
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  });
+
+  it("through the plugin: a host's XDG_CONFIG_HOME not named in passEnv is replaced by the run's own folder, and XDG_CACHE_HOME is not added", async () => {
+    const saved = { ...process.env };
+    process.env.XDG_CONFIG_HOME = join(String(saved.HOME), '.config');
+    process.env.XDG_CACHE_HOME = join(String(saved.HOME), '.cache');
+    try {
+      const dump = join(tmp(), 'env.json');
+      process.env.FAKE_CLAUDE_ENV_DUMP = dump;
+      const { fire, seen } = await setup({ passEnv: ['FAKE_CLAUDE_ENV_DUMP'] });
+      fire(req());
+      await waitFor(() => seen.length > 0);
+      expect(seen[0]!.type).toBe('stage.completed');
+      const env = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>;
+      expect((env.XDG_CONFIG_HOME as string).startsWith(join(realpathSync(tmpdir()), XDG_CONFIG_PREFIX))).toBe(true);
+      expect(env.NEXT_TELEMETRY_DISABLED).toBe('1');
+      expect(env).not.toHaveProperty('XDG_CACHE_HOME');
+      expect(env.HOME).toBe(saved.HOME);
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

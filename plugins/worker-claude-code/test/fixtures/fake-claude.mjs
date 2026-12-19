@@ -104,6 +104,12 @@ if (prompt.includes('FAKE:straggler')) {
   g('commit', '-qm', 'work');
   g('update-ref', 'refs/remotes/origin/main', 'HEAD');
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'moved', session_id: 's-move', total_cost_usd: 0 }));
+} else if (prompt.includes('FAKE:failsecret')) {
+  // A failed command that printed a short secret it was handed (FAKE_PW), as `printenv` would: the worker must blank it in `out`.
+  const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'Bash', input: { command: 'npm publish' } }] } });
+  line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: `npm error 401 password ${process.env.FAKE_PW} rejected`, is_error: true }] } });
+  line({ type: 'result', subtype: 'success', is_error: false, result: 'failed once', session_id: 's-fail', total_cost_usd: 0 });
 } else if (prompt.includes('FAKE:stream')) {
   // The shape of `--output-format stream-json --verbose`: one JSON object per line, tool calls and results, then the result.
   const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');

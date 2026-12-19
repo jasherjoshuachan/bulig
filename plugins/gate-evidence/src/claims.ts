@@ -844,15 +844,36 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
  * site (`out/404.html`)." got "no record of reading out/404.html"; `out/` is ignored build output and absent from the fresh worktree.
  * Only when the claim is `planned` (not a sentence that says it read a file), the facts came from the worker, and the path is relative
  * with a folder part whose first name is in no folder or symlink of the worktree (compared lowercased, like isModuleRef). The worker
- * lists no `node_modules` or `.git` folders even when they exist, so those two never count as absent. With no facts, nothing changes.
+ * lists no `node_modules` or `.git` folders even when they exist, so those two never count as absent. It also lists only names an npm
+ * package could have (worker-claude-code factName), so `.github`, `__tests__`, `_data`, `Components` or a non-ASCII folder may exist
+ * without being listed: a first name the worker could not list never counts as absent either. With no facts, nothing changes.
  */
 export function isFutureFolder(path: string, claim: Claim, repo: RepoFacts | undefined): boolean {
   if (!repo || !claim.planned) return false;
   const parts = path.split('/');
   if (parts.length < 2 || parts.some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
-  const first = parts[0]!.toLowerCase();
-  return first !== 'node_modules' && first !== '.git' && !repo.dirs.some((d) => d.toLowerCase() === first);
+  const first = parts[0]!;
+  if (first.length > LISTABLE_NAME_MAX || !LISTABLE_NAME.test(first)) return false;
+  if (first === 'node_modules' || repo.dirs.some((d) => d.toLowerCase() === first)) return false;
+  return wholeEveryTime(claim.text, path);
 }
+
+/**
+ * Does `path` sit in `text` at least once, and never straight after a letter, digit or mark? Path matching is ASCII, so `données/a.json`
+ * is found as `es/a.json`: that cut name says nothing about the real folder. A path clipped out of the text fails too.
+ */
+function wholeEveryTime(text: string, path: string): boolean {
+  let seen = false;
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    if (/[\p{L}\p{N}\p{M}_]$/u.test(text.slice(0, at))) return false;
+    seen = true;
+  }
+  return seen;
+}
+
+/** The folder names the worker can put in RepoFacts.dirs. Kept equal to worker-claude-code's NPM_NAME and nameLength by hand. */
+const LISTABLE_NAME = /^@?[a-z0-9~-][a-z0-9._~-]*$/;
+const LISTABLE_NAME_MAX = 214;
 
 /**
  * Is `path` the file of a successful read or edit record, or printed by a successful git diff of a file the kernel lists as changed?

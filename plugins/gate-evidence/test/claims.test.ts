@@ -1752,7 +1752,6 @@ describe('plan paths: a command argument, and a folder the worktree does not hav
     expect(warn(EXPORT, 'plan', [], repo)).toEqual([]);
     expect(warn(EXPORT, 'critique', [], repo)).toEqual([]);
     expect(warn(EXPORT, 'plan', [], { dirs: ['src', 'OUTPUT'] })).toEqual([]); // `output` is not `out`
-    expect(warn('- Static export: this is a static site (`OUT/404.html`).', 'plan', [], { dirs: ['src', 'tests'] })).toEqual([]);
   });
 
   it('rule B controls: no facts, the folder is there (any case), other stages, a read said, no folder part', () => {
@@ -1770,6 +1769,18 @@ describe('plan paths: a command argument, and a folder the worktree does not hav
   it('rule B never covers an absolute or climbing path, or the two folders the worker does not list', () => {
     for (const p of ['/etc/app/conf.json', '../other/a.json', 'node_modules/foo/a.js', '.git/config.json']) {
       expect(warn(`- Static export: this is a static site (\`${p}\`).`, 'plan', [], repo)).toEqual([`no record of reading ${p} this turn`]);
+    }
+  });
+
+  it('rule B never covers a first folder the worker cannot list, since it may exist unlisted (review of PR #113)', () => {
+    const long = 'a'.repeat(215);
+    for (const p of ['.github/workflows/ci.yml', '.claude/settings.json', '__tests__/util.ts', '_data/site.json', 'Components/Button.tsx', 'OUT/404.html']) {
+      expect(warn(`- Static export: \`${p}\` already has it.`, 'plan', [], repo)).toEqual([`no record of reading ${p} this turn`]);
+    }
+    // A name over 214 characters (the finding clips it), and non-ASCII folders: path matching is ASCII, so `données/a.json` is found
+    // cut short as `es/a.json`, and the cut name must not count as absent.
+    for (const p of [`${long}/a.json`, 'données/a.json', 'café/a.json', '𝒳es/a.json']) {
+      expect(warn(`- Static export: \`${p}\` already has it.`, 'plan', [], repo)).toHaveLength(1);
     }
   });
 

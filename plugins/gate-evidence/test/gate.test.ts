@@ -67,6 +67,25 @@ describe('a claim with evidence', () => {
     expect(r.after('stage.failed')).toEqual([]);
   });
 
+  it('stores the full log beside the short list, past the 12-line cut', async () => {
+    const recs = [...Array.from({ length: 20 }, (_, n) => run(`npx playwright test t${n}`, false)), run('npx playwright test tests/x.spec.ts')];
+    const r = await rig();
+    await r.say('test', 'Ran the suite. All tests pass.\nVERDICT: PASS', recs);
+    const c = r.after('stage.checked')[0]!;
+    expect(c.evidenceLines).toHaveLength(13);
+    expect(c.evidenceLines.at(-1)).toBe('... and 9 more');
+    expect(c.evidenceLog).toHaveLength(21);
+    expect(c.evidenceLog.at(-1)).toBe('ran npx playwright test tests/x.spec.ts (ok)');
+  });
+
+  it('stores the full log on a blocked stage too', async () => {
+    const r = await rig({ mode: 'enforce' });
+    await r.say('test', 'Ran the suite. All tests pass.\nVERDICT: PASS', [run('npx playwright test', false)]);
+    const f = r.after('stage.failed')[0]!;
+    expect(f.blocked).toBe(true);
+    expect(f.evidenceLog).toEqual(['ran npx playwright test (failed)']);
+  });
+
   it('carries what the pipeline reads from stage.completed', async () => {
     const r = await rig();
     await r.say('plan', 'Plan.', []);

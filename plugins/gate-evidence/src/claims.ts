@@ -942,6 +942,20 @@ export function evidenceLines(records: readonly EvidenceRecord[], max = 12): str
   return lines.length > max ? [...lines.slice(0, max), `... and ${lines.length - max} more`] : lines;
 }
 
+/** Longest target kept in the full log: the worker's own MAX_TARGET, so nothing it sent is cut twice. */
+const LOG_TARGET = 300;
+
+/**
+ * Every record, in the order it happened, repeats kept: the stored record a person reads to judge a warning true or false.
+ * evidenceLines is the short list for the card and the PR; this one is never cut, beyond the worker's own 300 records.
+ */
+export function evidenceLog(records: readonly EvidenceRecord[]): string[] {
+  return records.map((r) => {
+    const what = r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, LOG_TARGET);
+    return `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+  });
+}
+
 /** One line of counts. "nothing" is a real answer and the person should see it. */
 export function evidenceSummary(records: readonly EvidenceRecord[]): string {
   if (records.length === 0) return 'Evidence this turn: no tool calls recorded';

@@ -1717,81 +1717,74 @@ describe('jasher-portfolio rules: absence is one shape on a plan or critique', (
   });
 });
 
-// Soak jobs on jasher-portfolio, 19 Dec 2026: two plan-stage shapes that are not a claim about a file there now.
-describe('plan paths: a command argument, and a folder the worktree does not have', () => {
+// Soak job 5ce41380 on jasher-portfolio, 19 Dec 2026, and three reviews of PR #113.
+describe('plan paths: a build-output folder the worktree does not have', () => {
   const warn = (t: string, stage: string, recs: EvidenceRecord[] = [], repo?: RepoFacts) => checkClaims(findClaims(t, stage), recs, repo).map((f) => f.reason);
-  const RUN = '- Running: `npx playwright test tests/scroll-to-top.spec.ts` (no generic `test` script exists).';
   const EXPORT = '- Static export: this is a static site (`out/404.html`).';
-  const repo: RepoFacts = { dirs: ['src', 'tests'] };
+  const repo: RepoFacts = { dirs: ['src', 'tests', 'scripts'] };
+  const flags = (t: string, stage = 'plan', r: RepoFacts | undefined = repo) => warn(t, stage, [], r).length > 0;
 
-  it('rule A: a path that is an argument of an inline-code command is not a file claim (job e73e93e1 plan)', () => {
-    expect(warn(RUN, 'plan')).toEqual([]);
-    expect(warn(RUN, 'critique')).toEqual([]);
-    expect(warn(RUN, 'plan', [], repo)).toEqual([]);
-    for (const runner of ['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh']) {
-      expect(warn(`- Running: \`${runner} run tests/a.spec.ts\` (no generic \`test\` script exists).`, 'plan')).toEqual([]);
-    }
-  });
-
-  it('rule A controls: other stages, a path outside the span, a span that is not a runner, a read said', () => {
-    for (const stage of ['build', 'test', 'docs', 'review']) expect(warn(RUN, stage)).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-    expect(warn('- Running: `npx playwright test tests/a.spec.ts` (no generic `test` script exists), then `tests/b.spec.ts` already has it.', 'plan')).toEqual(['no record of reading tests/b.spec.ts this turn']);
-    expect(warn('`tests/scroll-to-top.spec.ts` already has a test for the button.', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-    expect(warn('- Running: `cat tests/scroll-to-top.spec.ts` (no generic `test` script exists).', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-    expect(warn('I read `tests/scroll-to-top.spec.ts` before running `npx playwright test tests/scroll-to-top.spec.ts`.', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-    expect(warn('I checked `npx playwright test tests/scroll-to-top.spec.ts`, which exists.', 'plan')).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-  });
-
-  it('rule A never covers a span that can read the file through the runner (review of PR #113)', () => {
-    for (const span of ['bash -c "cat src/a.ts"', 'sh -c cat src/a.ts', 'git show HEAD:src/a.ts', 'git diff src/a.ts', `node -e "require('./src/a.ts')"`, 'node -p src/a.ts', 'node --eval src/a.ts', 'python -c src/a.ts', 'npx playwright test src/a.ts | cat', 'npm test > src/a.ts', 'npx tsx src/a.ts && cat src/a.ts']) {
-      expect(warn(`\`${span}\` exports Foo.`, 'plan').length, span).toBeGreaterThan(0);
-    }
-    expect(warn('`npx playwright test --project chromium tests/a.spec.ts` exports Foo.', 'plan')).toEqual([]);
-  });
-
-  it('rule A never makes a run record count as a read', () => {
-    // The sentence the exemption does not cover: it still needs a read, and a `cat` or a test run is not one.
-    const t = 'I read `tests/scroll-to-top.spec.ts`.';
-    expect(warn(t, 'plan', [run('cat tests/scroll-to-top.spec.ts'), run('npx playwright test tests/scroll-to-top.spec.ts')])).toEqual(['no record of reading tests/scroll-to-top.spec.ts this turn']);
-  });
-
-  it('rule B: a path in a folder the worktree does not have is something a step will make (job 5ce41380 plan)', () => {
+  it('a path in a build-output folder the worktree lacks is something the build will make (job 5ce41380 plan)', () => {
     expect(warn(EXPORT, 'plan', [], repo)).toEqual([]);
     expect(warn(EXPORT, 'critique', [], repo)).toEqual([]);
-    expect(warn(EXPORT, 'plan', [], { dirs: ['src', 'OUTPUT'] })).toEqual([]); // `output` is not `out`
+    for (const p of ['out/404.html', 'dist/index.js', 'build/app.css', 'coverage/lcov.json']) {
+      expect(warn(`- Output: the build writes \`${p}\`.`, 'plan', [], repo), p).toEqual([]);
+      expect(warn(`- Output: the build writes (${p}).`, 'plan', [], repo), p).toEqual([]);
+    }
   });
 
-  it('rule B controls: no facts, the folder is there (any case), other stages, a read said, no folder part', () => {
+  it('controls: no facts, the folder is there, other stages, a read said, no folder part', () => {
     const flagged = ['no record of reading out/404.html this turn'];
     expect(warn(EXPORT, 'plan')).toEqual(flagged);
     expect(warn(EXPORT, 'plan', [], { dirs: ['out', 'src'] })).toEqual(flagged);
-    expect(warn(EXPORT, 'plan', [], { dirs: ['out'] })).toEqual(flagged);
-    expect(warn('- Static export: this is a static site (`Out/404.html`).', 'plan', [], { dirs: ['out'] })).toEqual(['no record of reading Out/404.html this turn']);
+    expect(warn(EXPORT, 'plan', [], { dirs: ['OUT'] })).toEqual(flagged);
     for (const stage of ['build', 'test', 'docs', 'review']) expect(warn(EXPORT, stage, [], repo)).toEqual(flagged);
     expect(warn('I read `out/404.html`.', 'plan', [], repo)).toEqual(flagged);
     expect(warn('I checked that `out/404.html` has the message.', 'critique', [], repo)).toEqual(flagged);
     expect(warn('- Static export: this is a static site (`404.html`).', 'plan', [], repo)).toEqual(['no record of reading 404.html this turn']);
   });
 
-  it('rule B never covers an absolute or climbing path, or the two folders the worker does not list', () => {
-    for (const p of ['/etc/app/conf.json', '../other/a.json', 'node_modules/foo/a.js', '.git/config.json']) {
-      expect(warn(`- Static export: this is a static site (\`${p}\`).`, 'plan', [], repo)).toEqual([`no record of reading ${p} this turn`]);
-    }
+  it('only the listed build-output folders, never any other folder missing from the facts (reviews of PR #113)', () => {
+    for (const t of [
+      '`bulig/plugins/gate-evidence/src/claims.ts` exports checkClaims.',
+      '`zod/lib/index.js` exports the parser.',
+      '`.github/workflows/ci.yml` already has a lint step.',
+      '`__tests__/util.ts` already has a helper for this.',
+      '`_data/site.json` already has the menu.',
+      '`Components/Button.tsx` already has the prop.',
+      '`Out/404.html` already has the message.',
+      '`.next/server/app.js` already has it.',
+      '`outputs/a.json` already has it.',
+      '`/out/a.json` already has it.',
+      '`../out/a.json` already has it.',
+    ]) expect(flags(t), t).toBe(true);
   });
 
-  it('rule B never covers a first folder the worker cannot list, since it may exist unlisted (review of PR #113)', () => {
-    const long = 'a'.repeat(215);
-    for (const p of ['.github/workflows/ci.yml', '.claude/settings.json', '__tests__/util.ts', '_data/site.json', 'Components/Button.tsx', 'OUT/404.html']) {
-      expect(warn(`- Static export: \`${p}\` already has it.`, 'plan', [], repo)).toEqual([`no record of reading ${p} this turn`]);
-    }
-    // A name over 214 characters (the finding clips it), and non-ASCII folders: path matching is ASCII, so `données/a.json` is found
-    // cut short as `es/a.json`, and the cut name must not count as absent.
-    for (const p of [`${long}/a.json`, 'données/a.json', 'café/a.json', '𝒳es/a.json', '😀es/c.json', 'a~b/c.json', 'foo+bar/c.json', 'foo=bar/c.json', 'foo!bar/c.json']) {
-      expect(warn(`- Static export: \`${p}\` already has it.`, 'plan', [], repo)).toHaveLength(1);
-    }
+  it('a build-output path counts only where it opens a quote or bracket, so a name cut short is never exempt (reviews of PR #113)', () => {
+    for (const t of [
+      '`my out/todo.json` already has the list.',
+      '`a~out/c.json` already has it.',
+      '`foo+out/c.json` already has it.',
+      '`données/out/a.json` already has it.',
+      '`😀out/c.json` already has it.',
+      'The build already has out/404.html with the message.',
+      '- Static export: (`out/404.html`), and out/404.html already has the message.',
+    ]) expect(flags(t), t).toBe(true);
   });
 
-  it('rule B: a record of the read still backs the path, with or without facts', () => {
+  it('a path inside a run command is still a file claim, on every stage (rule A dropped after review of PR #113)', () => {
+    for (const t of [
+      '- Running: `npx playwright test tests/scroll-to-top.spec.ts` (no generic `test` script exists).',
+      '- Running: `node scripts/seed.js` (it already exports a `seed()` helper).',
+      '`python scripts/migrate.py` already has a `--dry-run` flag.',
+      '`bash -c "cat src/a.ts"` exports Foo.',
+      '`git show HEAD:src/a.ts` exports Foo.',
+      '`pnpm exec cat src/a.ts` exports Foo.',
+    ]) for (const stage of ['plan', 'critique', 'build']) expect(flags(t, stage), `${stage}: ${t}`).toBe(true);
+  });
+
+  it('a read record still backs a path, and a run record never does', () => {
     expect(warn('`src/a.ts`, `out/404.html` and `src/b.ts` export Foo.', 'plan', [read('src/a.ts')], repo)).toEqual(['no record of reading src/b.ts this turn']);
+    expect(warn('I read `tests/a.spec.ts`.', 'plan', [run('cat tests/a.spec.ts'), run('npx playwright test tests/a.spec.ts')])).toEqual(['no record of reading tests/a.spec.ts this turn']);
   });
 });

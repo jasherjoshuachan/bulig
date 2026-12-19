@@ -217,7 +217,7 @@ export function sandboxSettings(extraDomains: readonly string[] = []): Record<st
       autoAllowBashIfSandboxed: false,
       excludedCommands: [],
       network: { allowedDomains: allowed, deniedDomains: GITHUB_HOSTS, strictAllowlist: true },
-      // No allowWrite here: `run` adds the one run's own npm cache to it (withRunWritable, NPM_CACHE_PREFIX).
+      // No allowWrite here: `run` adds the run's own npm cache and tool config folder to it (withRunWritable, NPM_CACHE_PREFIX, XDG_CONFIG_PREFIX).
       filesystem: { denyRead: DENY_READ },
     },
   };
@@ -252,6 +252,33 @@ export const NPM_CACHE_PREFIX = 'bulig-npm-';
  * user anyway (ADR 0011). `--no-session-persistence` (buildArgs) stops the transcripts on every host: no run is ever resumed.
  */
 export const CLAUDE_CONFIG_PREFIX = 'bulig-claude-';
+
+/**
+ * A CONFIG FOLDER FOR THE STAGE'S OWN TOOLS, PER RUN (19 Dec 2026). Tools a stage runs keep config where XDG_CONFIG_HOME says, else
+ * `$HOME/.config`. Inside the sandbox the worker's HOME is read-only, so a tool that writes there dies. Seen in a Next.js repo: `npx
+ * playwright test` starts `next build` as its webServer, Next's telemetry (the `conf` package) opens
+ * `$HOME/.config/nextjs-nodejs/config.json.<n>`, gets EROFS, the build fails and no test runs. The stage cannot get round it: its
+ * allowlist takes the bare command only, so `XDG_CONFIG_HOME=... npx ...`, `export` and a wrapper script all need approval.
+ *
+ * So each run gets an empty folder of its own, made like the npm one (same parent, real path, added to the sandbox's allowWrite for that
+ * run only, removed with the run), named to the child as XDG_CONFIG_HOME. NEXT_TELEMETRY_DISABLED=1 goes in too, so Next does not try.
+ * What does not move:
+ *  - HOME, and XDG_CACHE_HOME is never set: Playwright finds the browser installed on the machine under HOME's `.cache/ms-playwright`,
+ *    and it honours XDG_CACHE_HOME, so setting that would hide the browser.
+ *  - Claude Code's own folder: Claude Code reads CLAUDE_CONFIG_DIR or `~/.claude`, never XDG_CONFIG_HOME (checked 19 Dec 2026 with the
+ *    real CLI, 2.1.346: with XDG_CONFIG_HOME set to an empty folder it wrote to `~/.claude` with no CLAUDE_CONFIG_DIR and to
+ *    CLAUDE_CONFIG_DIR with one, and left the XDG folder empty both times).
+ *  - gh and git: GH_CONFIG_DIR and GIT_CONFIG_GLOBAL (hardenEnv) win over XDG_CONFIG_HOME for both.
+ * An operator who names XDG_CONFIG_HOME in passEnv keeps that value and no folder is made: it is the only way the variable reaches the
+ * child (it is not on the basic list), so it is a deliberate choice. That folder is then shared by every run, and the sandbox can write
+ * it only if it already could.
+ */
+export const XDG_CONFIG_PREFIX = 'bulig-xdg-config-';
+
+/** The child's environment with XDG_CONFIG_HOME set to `dir` (when there is one) and Next.js telemetry off. */
+export function withStageConfig(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
+  return { ...env, ...(dir && { XDG_CONFIG_HOME: dir }), NEXT_TELEMETRY_DISABLED: '1' };
+}
 
 /** True when the child logs in from the environment (a token or key), so it needs nothing from a Claude folder of its own. */
 export function logsInFromEnv(env: NodeJS.ProcessEnv): boolean {
@@ -942,6 +969,7 @@ export function run(
     let ghDir: string;
     let npmDir = '';
     let claudeDir = '';
+    let xdgDir = '';
     try {
       ghDir = mkdtempSync(join(tmpdir(), 'bulig-gh-'));
     } catch (err) {
@@ -954,6 +982,7 @@ export function run(
         removeRunDir(ghDir, warn),
         npmDir ? removeRunDir(npmDir, warn) : undefined,
         claudeDir ? removeRunDir(claudeDir, warn) : undefined,
+        xdgDir ? removeRunDir(xdgDir, warn) : undefined,
       ]);
     };
     try {
@@ -961,14 +990,17 @@ export function run(
       npmDir = realpathSync(npmDir);
       // Claude Code's own folder for this run only (see CLAUDE_CONFIG_PREFIX), when it logs in from the environment.
       if (logsInFromEnv(env)) claudeDir = realpathSync(mkdtempSync(join(tmpdir(), CLAUDE_CONFIG_PREFIX)));
+      // The stage's tools' config folder for this run only (see XDG_CONFIG_PREFIX), unless passEnv named one.
+      if (!env.XDG_CONFIG_HOME) xdgDir = realpathSync(mkdtempSync(join(tmpdir(), XDG_CONFIG_PREFIX)));
     } catch (err) {
       void cleanup().finally(() => resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` }));
       return;
     }
     let child: ChildProcess;
     try {
-      const childEnv = withNpmCache(hardenEnv(env, ghDir), npmDir);
-      child = spawn(bin, withRunWritable(args, npmDir), { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: claudeDir ? withClaudeConfig(childEnv, claudeDir) : childEnv, detached: true });
+      const childEnv = withStageConfig(withNpmCache(hardenEnv(env, ghDir), npmDir), xdgDir);
+      const writable = withRunWritable(args, npmDir);
+      child = spawn(bin, xdgDir ? withRunWritable(writable, xdgDir) : writable, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: claudeDir ? withClaudeConfig(childEnv, claudeDir) : childEnv, detached: true });
     } catch (err) {
       void cleanup().finally(() => resolve({ ok: false, result: '', error: `could not start ${bin}: ${(err as Error).message}` }));
       return;

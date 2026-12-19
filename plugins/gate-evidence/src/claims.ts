@@ -932,13 +932,24 @@ export function parseRepoFacts(raw: unknown): RepoFacts | undefined {
 
 const VERB: Record<EvidenceRecord['kind'], string> = { read: 'read', search: 'searched', edit: 'edited', run: 'ran', other: 'used' };
 
+/**
+ * One record as a line: the verb, what it was about (the tool's name for `other`, else the target cut at `targetMax`) and how it went.
+ * The one format evidenceLines and evidenceLog share, so the card, the PR and the stored log can't drift apart.
+ */
+export function recordLine(r: EvidenceRecord, targetMax: number): string {
+  const what = r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, targetMax);
+  return `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+}
+
+/** Longest target on a line of the short list for the card and the PR. */
+const LINE_TARGET = 140;
+
 /** One line per distinct record, for the PR and the card. */
 export function evidenceLines(records: readonly EvidenceRecord[], max = 12): string[] {
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const r of records) {
-    const what = r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, 140);
-    const line = `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+    const line = recordLine(r, LINE_TARGET);
     if (seen.has(line)) continue;
     seen.add(line);
     lines.push(line);
@@ -955,8 +966,7 @@ const LOG_TARGET = 300;
  */
 export function evidenceLog(records: readonly EvidenceRecord[]): string[] {
   return records.map((r) => {
-    const what = r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, LOG_TARGET);
-    const line = `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+    const line = recordLine(r, LOG_TARGET);
     return r.out ? `${line} → ${r.out}` : line;
   });
 }

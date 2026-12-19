@@ -16,6 +16,7 @@ import {
   parseChangedPaths,
   parseRecords,
   parseRepoFacts,
+  recordLine,
   type Claim,
   type EvidenceRecord,
   type RepoFacts,
@@ -326,6 +327,34 @@ describe('what is shown', () => {
     expect(log.at(-1)).toBe('used Grep (no result)');
     expect(log.some((l) => l.startsWith('...'))).toBe(false);
     expect(evidenceLog([])).toEqual([]);
+  });
+
+  it('evidenceLines and evidenceLog format a record the same way, through recordLine, as before it was shared (review of #112)', () => {
+    // The format both functions had before recordLine, copied here as it was, so the refactor is checked against the old output.
+    const VERBS = { read: 'read', search: 'searched', edit: 'edited', run: 'ran', other: 'used' } as const;
+    const before = (r: EvidenceRecord, n: number) =>
+      `${VERBS[r.kind]} ${r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, n)}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+    const targets = ['a.ts', '', `src/${'y'.repeat(400)}.ts`, 'a\u200bb\u202ec\n\td  e', `\u{1F916}${'z'.repeat(298)}\u{1F916}`];
+    const recs: EvidenceRecord[] = [];
+    for (const kind of ['read', 'search', 'edit', 'run', 'other'] as const)
+      for (const ok of [true, false])
+        for (const target of targets) recs.push({ tool: kind === 'other' ? `Web\u200bFetch${'T'.repeat(60)}` : 'Tool', kind, target, ok });
+    recs.push({ ...run('npx playwright test', false), out: 'Exit code 1 boom' });
+    expect(recs.map((r) => recordLine(r, 140))).toEqual(recs.map((r) => before(r, 140)));
+    expect(recs.map((r) => recordLine(r, 300))).toEqual(recs.map((r) => before(r, 300)));
+    const distinct = [...new Set(recs.map((r) => before(r, 140)))];
+    expect(evidenceLines(recs, 1000)).toEqual(distinct);
+    expect(evidenceLog(recs)).toEqual(recs.map((r) => (r.out ? `${before(r, 300)} → ${r.out}` : before(r, 300))));
+    // And the exact text of each kind, pinned.
+    expect(evidenceLog([read('a.ts'), read('b.ts', false), { tool: 'Grep', kind: 'search', target: 'foo', ok: true }, edit('c.ts', false), run('ls'), run('x', false), { tool: 'Web\u200bFetch', kind: 'other', target: 'u', ok: false }])).toEqual([
+      'read a.ts',
+      'read b.ts (no result)',
+      'searched foo',
+      'edited c.ts (no result)',
+      'ran ls (ok)',
+      'ran x (failed)',
+      'used Web Fetch (no result)', // a hidden character becomes a space
+    ]);
   });
 
   it('keeps a failed run\'s output for the log only, never on a record that worked or that is not a run', () => {

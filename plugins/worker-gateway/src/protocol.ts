@@ -56,6 +56,8 @@ const Evidence = z.strictObject({
   ok: z.boolean(),
   /** The files a successful `git diff` or `git show` printed (worker-claude-code's diffPathsOf). */
   diffPaths: z.array(z.string().max(1000)).max(200).optional(),
+  /** What a failed Bash call printed, shortened by the worker (worker-claude-code's failureOut). Only stored for a person to read. */
+  out: z.string().max(1000).optional(),
 });
 
 const factNames = z.array(z.string().min(1).max(REPO_FACT_LIMITS.nameLength)).max(REPO_FACT_LIMITS.names);

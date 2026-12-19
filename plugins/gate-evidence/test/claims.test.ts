@@ -328,6 +328,19 @@ describe('what is shown', () => {
     expect(evidenceLog([])).toEqual([]);
   });
 
+  it('keeps a failed run\'s output for the log only, never on a record that worked or that is not a run', () => {
+    const recs = parseRecords([
+      { ...run('npx playwright test', false), out: 'Exit code 1 boom' },
+      { ...run('pnpm test'), out: 'should vanish' },
+      { ...read('a.ts', false), out: 'should vanish' },
+      { ...run('ls', false), out: 7 },
+    ]);
+    expect(recs).toEqual([{ ...run('npx playwright test', false), out: 'Exit code 1 boom' }, run('pnpm test'), read('a.ts', false), run('ls', false)]);
+    expect(evidenceLog(recs)[0]).toBe('ran npx playwright test (failed) → Exit code 1 boom');
+    expect(evidenceLines(recs)[0]).toBe('ran npx playwright test (failed)'); // the card and the PR never show it
+    expect(checkClaims(findClaims('Ran the suite. All tests pass.', 'test'), recs.slice(0, 1)).length).toBeGreaterThan(0); // and it is not evidence
+  });
+
   it('parseRecords keeps only well-formed records', () => {
     expect(parseRecords('nope')).toEqual([]);
     expect(parseRecords([read('a'), { tool: 'Bash', kind: 'run', target: 'x' }, null, 7, { tool: 'T', kind: 'bogus', target: '', ok: true }, { ...run('ls'), extra: 1 }])).toEqual([read('a'), run('ls')]);

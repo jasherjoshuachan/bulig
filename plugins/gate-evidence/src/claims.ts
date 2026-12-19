@@ -13,6 +13,8 @@ export interface EvidenceRecord {
   ok: boolean;
   /** For a Bash run: the files its output showed in full, from the `diff --git a/<path> b/<path>` headers. Counted only for a git diff or show, and only for a file in the kernel's changedPaths (see touches). */
   diffPaths?: string[];
+  /** For a failed Bash run: what it printed, shortened by the worker. Shown in the stored log only; never evidence of anything. */
+  out?: string;
 }
 
 export type ClaimKind = 'test' | 'build' | 'file' | 'changed' | 'looked';
@@ -899,6 +901,8 @@ export function parseRecords(raw: unknown): EvidenceRecord[] {
     const rec: EvidenceRecord = { tool: r.tool, kind: r.kind as EvidenceRecord['kind'], target: r.target, ok: r.ok };
     // A list that is not all strings is dropped, not the record: the record still counts for what it is, and the list for nothing.
     if (Array.isArray(r.diffPaths) && r.diffPaths.length && r.diffPaths.every((p) => typeof p === 'string')) rec.diffPaths = (r.diffPaths as string[]).slice(0, MAX_DIFF_PATHS);
+    // Only a failed run has an output worth keeping; anything else carrying one keeps the record and drops the text.
+    if (typeof r.out === 'string' && r.out && rec.kind === 'run' && !rec.ok) rec.out = clean(r.out, LOG_TARGET);
     out.push(rec);
   }
   return out;
@@ -952,7 +956,8 @@ const LOG_TARGET = 300;
 export function evidenceLog(records: readonly EvidenceRecord[]): string[] {
   return records.map((r) => {
     const what = r.kind === 'other' ? clean(r.tool, 40) : clean(r.target, LOG_TARGET);
-    return `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+    const line = `${VERB[r.kind]} ${what}${r.kind === 'run' ? (r.ok ? ' (ok)' : ' (failed)') : r.ok ? '' : ' (no result)'}`;
+    return r.out ? `${line} → ${r.out}` : line;
   });
 }
 

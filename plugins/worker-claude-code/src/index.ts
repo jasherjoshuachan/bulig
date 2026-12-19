@@ -319,6 +319,12 @@ export interface EvidenceRecord {
   ok: boolean;
   /** For a successful Bash call: the files named by `diff --git a/<path> b/<path>` headers in its output, so a `git diff` counts as reading them. */
   diffPaths?: string[];
+  /**
+   * For a failed Bash call: what it printed, flattened, start and end kept, at most 300 characters, anything token-shaped blanked.
+   * Kept only so a person can see why a command failed (19 Dec 2026: every plain `npx playwright test` failed inside the sandbox and
+   * the record said only "failed"). The gate never counts it as evidence of anything.
+   */
+  out?: string;
 }
 
 const MAX_RECORDS = 300;
@@ -375,6 +381,19 @@ const resultText = (content: unknown): string =>
       ? content.map((b) => (typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).join('\n')
       : '';
 
+/**
+ * Anything in a command's output shaped like a credential: known token prefixes, an Authorization header, and any unbroken run of 32 or
+ * more token characters (a key, a hash, a base64 blob). Blanking too much costs nothing here; the text is only there to read.
+ */
+const TOKEN_SHAPED = /\b(?:sk-ant-[\w-]+|gh[pousr]_\w+|github_pat_\w+|xox[abpr]-[\w-]+)|\b(?:bearer|basic|token)\s+\S+|[A-Za-z0-9_+/=-]{32,}/gi;
+const OUT_HEAD = 80;
+
+/** The output of a failed command, as kept in its record: start and end, at most MAX_TARGET characters, credentials blanked. */
+export function failureOut(output: string): string {
+  const t = output.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().replace(TOKEN_SHAPED, '[blanked]');
+  return t.length <= MAX_TARGET ? t : `${t.slice(0, OUT_HEAD)} … ${t.slice(t.length - (MAX_TARGET - OUT_HEAD - 3))}`;
+}
+
 const DIFF_HEADER = /^diff --git (a\/.+ b\/.+)$/gm;
 
 /**
@@ -399,8 +418,9 @@ export function diffPathsOf(output: string): string[] {
  * Every tool call in a stream-json run, paired with its result. Only `assistant` messages can start a record
  * (a tool_use block) and only `user` messages can settle one (a tool_result block with the same id). The text
  * the model wrote is never read, so nothing the model says can add a record. Of a tool result only two things are
- * read: whether it is an error, and for a successful Bash call the `diff --git` header lines (see diffPathsOf). The
- * gate counts those only when the command was a git diff or show.
+ * read: whether it is an error, for a successful Bash call the `diff --git` header lines (see diffPathsOf), which the
+ * gate counts only when the command was a git diff or show, and for a failed Bash call a short copy of what it printed (see
+ * failureOut), which the gate only stores for a person to read.
  */
 export function evidenceFrom(lines: readonly unknown[]): EvidenceRecord[] {
   const c = new EvidenceCollector();
@@ -444,6 +464,10 @@ class EvidenceCollector {
             const shown = this.diffBudget > 0 ? diffPathsOf(resultText(block.content)).slice(0, this.diffBudget) : [];
             this.diffBudget -= shown.length;
             if (shown.length) rec.diffPaths = shown;
+          }
+          if (!rec.ok && rec.kind === 'run') {
+            const out = failureOut(resultText(block.content));
+            if (out) rec.out = out;
           }
           this.open.delete(block.tool_use_id);
         }

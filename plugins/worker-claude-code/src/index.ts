@@ -320,7 +320,7 @@ export interface EvidenceRecord {
   /** For a successful Bash call: the files named by `diff --git a/<path> b/<path>` headers in its output, so a `git diff` counts as reading them. */
   diffPaths?: string[];
   /**
-   * For a failed Bash call: what it printed, flattened, start and end kept, at most 300 characters, anything token-shaped blanked.
+   * For a failed Bash call: what it printed, flattened, start and end kept, at most 300 characters, anything token-shaped and every secret the run was handed blanked.
    * Kept only so a person can see why a command failed (19 Dec 2026: every plain `npx playwright test` failed inside the sandbox and
    * the record said only "failed"). The gate never counts it as evidence of anything.
    */
@@ -384,14 +384,56 @@ const resultText = (content: unknown): string =>
 /**
  * Anything in a command's output shaped like a credential: known token prefixes, an Authorization header, and any unbroken run of 32 or
  * more token characters (a key, a hash, a base64 blob). Blanking too much costs nothing here; the text is only there to read.
+ * After the word `token` only a value that looks like one is blanked (8 or more token characters, at least one a digit), so a plain
+ * error such as "Unexpected token } in JSON" or "Unexpected token 'export'" stays readable.
  */
-const TOKEN_SHAPED = /\b(?:sk-ant-[\w-]+|gh[pousr]_\w+|github_pat_\w+|xox[abpr]-[\w-]+)|\b(?:bearer|basic|token)\s+\S+|[A-Za-z0-9_+/=-]{32,}/gi;
+const TOKEN_SHAPED =
+  /\b(?:sk-ant-[\w-]+|gh[pousr]_\w+|github_pat_\w+|xox[abpr]-[\w-]+)|\b(?:bearer|basic)\s+\S+|\btoken\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}|[A-Za-z0-9_+/=-]{32,}/gi;
 const OUT_HEAD = 80;
+/**
+ * The shortest environment value blanked by its exact text. A secret the run was handed (a `passEnv` value, a Claude login) is blanked
+ * wherever it shows, whatever its shape, but a value of 1 to 5 characters ("1", "true", "prod") would blank that text all through the
+ * output and leave nothing readable. Real credentials are longer than that; a shorter one is no secret worth hiding.
+ */
+export const MIN_SECRET_CHARS = 6;
 
-/** The output of a failed command, as kept in its record: start and end, at most MAX_TARGET characters, credentials blanked. */
-export function failureOut(output: string): string {
-  const t = output.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().replace(TOKEN_SHAPED, '[blanked]');
-  return t.length <= MAX_TARGET ? t : `${t.slice(0, OUT_HEAD)} … ${t.slice(t.length - (MAX_TARGET - OUT_HEAD - 3))}`;
+const flatOut = (s: string): string => s.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * The values in a Claude child's environment that are secrets it was handed: the Claude login variables and everything `passEnv`
+ * let through. Not the basics (PATH, HOME, LANG, ...) and not Claude's own non-secret settings, which are shown as they are.
+ */
+export function secretValuesOf(env: NodeJS.ProcessEnv): string[] {
+  const out = new Set<string>();
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined || ENV_ALLOW.has(name) || ENV_ALLOW_PREFIXES.some((p) => name.startsWith(p))) continue;
+    if (CLAUDE_PREFIXES.some((p) => name.startsWith(p)) && !SECRET_LOOKING.test(name)) continue;
+    if (value.length >= MIN_SECRET_CHARS) out.add(value);
+  }
+  return [...out];
+}
+
+/** `text` with every secret in it blanked, the longest first so a secret that holds another is blanked whole. */
+function blankSecrets(text: string, secrets: readonly string[]): string {
+  let t = text;
+  for (const v of [...secrets].filter((v) => v.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length)) t = t.split(v).join('[blanked]');
+  return t;
+}
+
+/**
+ * The output of a failed command, as kept in its record: start and end, at most MAX_TARGET characters, credentials blanked. `secrets`
+ * are blanked by their exact text (see MIN_SECRET_CHARS), before and after flattening, so one with a line break in it goes too. The cut
+ * never splits a character: the start goes through clipText, and the end starts after half a surrogate pair, not on it.
+ */
+export function failureOut(output: string, secrets: readonly string[] = []): string {
+  const flatSecrets = secrets.map(flatOut);
+  const t = blankSecrets(flatOut(blankSecrets(output, secrets)), flatSecrets).replace(TOKEN_SHAPED, '[blanked]');
+  if (t.length <= MAX_TARGET) return t;
+  const head = clipText(t, OUT_HEAD);
+  let from = t.length - (MAX_TARGET - head.length - 3);
+  const c = t.charCodeAt(from);
+  if (c >= 0xdc00 && c <= 0xdfff) from++;
+  return `${head} … ${t.slice(from)}`;
 }
 
 const DIFF_HEADER = /^diff --git (a\/.+ b\/.+)$/gm;
@@ -422,8 +464,8 @@ export function diffPathsOf(output: string): string[] {
  * gate counts only when the command was a git diff or show, and for a failed Bash call a short copy of what it printed (see
  * failureOut), which the gate only stores for a person to read.
  */
-export function evidenceFrom(lines: readonly unknown[]): EvidenceRecord[] {
-  const c = new EvidenceCollector();
+export function evidenceFrom(lines: readonly unknown[], secrets: readonly string[] = []): EvidenceRecord[] {
+  const c = new EvidenceCollector(secrets);
   for (const line of lines) c.add(line);
   return c.records;
 }
@@ -433,6 +475,9 @@ class EvidenceCollector {
   readonly records: EvidenceRecord[] = [];
   private readonly open = new Map<string, EvidenceRecord>();
   private diffBudget = MAX_DIFF_PATHS_RUN;
+
+  /** `secrets`: the values blanked from a failed command's output wherever they show (see failureOut). */
+  constructor(private readonly secrets: readonly string[] = []) {}
 
   /** Settle calls from a line that was too long to parse: `failed` is true if the line said any of its results was an error. */
   settleSkipped(ids: Iterable<string>, failed: boolean): void {
@@ -466,7 +511,7 @@ class EvidenceCollector {
             if (shown.length) rec.diffPaths = shown;
           }
           if (!rec.ok && rec.kind === 'run') {
-            const out = failureOut(resultText(block.content));
+            const out = failureOut(resultText(block.content), this.secrets);
             if (out) rec.out = out;
           }
           this.open.delete(block.tool_use_id);
@@ -711,8 +756,13 @@ export class OutputParser {
   private result: Record<string, unknown> | undefined;
   private single: Record<string, unknown> | undefined;
   private head = '';
-  private readonly evidence = new EvidenceCollector();
+  private readonly evidence: EvidenceCollector;
   private readonly skim = new LineSkim();
+
+  /** `secrets`: values to blank from a failed command's output, for a run the values of secretValuesOf(its env). */
+  constructor(secrets: readonly string[] = []) {
+    this.evidence = new EvidenceCollector(secrets);
+  }
 
   write(chunk: Buffer): void {
     if (this.head.length < HEAD_CHARS) this.head += clipText(chunk.toString('utf8', 0, HEAD_CHARS * 4), HEAD_CHARS - this.head.length);
@@ -925,7 +975,7 @@ export function run(
     }
     children.add(child);
     const untrack = onSpawn(child);
-    const parser = new OutputParser();
+    const parser = new OutputParser(secretValuesOf(env));
     let stderr = '';
     let timedOut = false;
     let settled = false;

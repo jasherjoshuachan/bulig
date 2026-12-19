@@ -19,6 +19,8 @@ import worker, {
   diffPathsOf,
   evidenceFrom,
   failureOut,
+  secretValuesOf,
+  MIN_SECRET_CHARS,
   parseClaudeOutput,
   OutputParser,
   MAX_LINE_BYTES,
@@ -555,6 +557,60 @@ describe('tool-use records', () => {
     expect(ev[3]!.out).toBe('denied');
     expect(failureOut('')).toBe('');
     expect(failureOut(`ghp_${'a'.repeat(36)} github_pat_x_y token=1 AKIA${'B'.repeat(30)}`)).toBe('[blanked] [blanked] token=1 [blanked]');
+  });
+
+  it('keeps ordinary error text with the word token in it, and still blanks a token after it (review of #114)', () => {
+    for (const msg of [
+      'SyntaxError: Unexpected token } in JSON at position 4',
+      "SyntaxError: Unexpected token 'export'",
+      'SyntaxError: Unexpected token < in JSON at position 0',
+      'Invalid or unexpected token',
+      'Unexpected token, expected ","',
+    ]) expect(failureOut(msg)).toBe(msg);
+    expect(failureOut('auth: token 9f8e7d6c5b4a3f2e1d0c failed')).toBe('auth: [blanked] failed');
+    expect(failureOut('Authorization: Token abc.DEF_123~x')).toBe('Authorization: [blanked]');
+    expect(failureOut(`x Bearer abc.def ${'k'.repeat(32)}`)).toBe('x [blanked] [blanked]'); // the other rules are unchanged
+  });
+
+  it('blanks every secret the run was handed, however short, but not a value too short to be one (review of #114)', () => {
+    expect(MIN_SECRET_CHARS).toBe(6);
+    expect(failureOut('login failed: hunter2 is wrong', ['hunter2'])).toBe('login failed: [blanked] is wrong');
+    expect(failureOut('pw abcdef and abcdefXYZ', ['abcdef', 'abcdefXYZ'])).toBe('pw [blanked] and [blanked]'); // the longer one goes whole
+    expect(failureOut('line1\nline2 left', ['line1\nline2'])).toBe('[blanked] left'); // a secret with a line break in it
+    expect(failureOut('mode prod, debug 1', ['prod', '1', ''])).toBe('mode prod, debug 1'); // under MIN_SECRET_CHARS: kept
+    const env = buildEnv(
+      { PATH: '/usr/bin', HOME: '/home/someone', LANG: 'en_US.UTF-8', CLAUDE_CODE_OAUTH_TOKEN: 'oauth-value-1', CLAUDE_CODE_USE_BEDROCK: 'enabled', MY_PW: 'hunter2', MY_FLAG: '1' },
+      ['MY_PW', 'MY_FLAG'],
+    );
+    expect(secretValuesOf(env).sort()).toEqual(['hunter2', 'oauth-value-1']);
+  });
+
+  it('a run blanks a short passEnv secret its failed command printed', async () => {
+    const out = await run(
+      FAKE,
+      buildArgs({ stage: 'build', prompt: 'FAKE:failsecret', model: 'm', mode: 'edit', cwd: tmp() }),
+      tmp(),
+      10_000,
+      { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_PW: 'hunter2' },
+      new Set<ChildProcess>(),
+      () => () => {},
+      () => {},
+    );
+    expect(out.evidence).toEqual([{ tool: 'Bash', kind: 'run', target: 'npm publish', ok: false, out: 'npm error 401 password [blanked] rejected' }]);
+  });
+
+  it('never cuts a character in half when it shortens the output (review of #114)', () => {
+    const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    const atHead = failureOut(`${'.'.repeat(79)}\u{1F916}${' b'.repeat(200)}`); // the emoji spans units 79 and 80, the head's last
+    expect(atHead).not.toMatch(lone);
+    expect(atHead.startsWith(`${'.'.repeat(79)} … `)).toBe(true);
+    const t = `${'c '.repeat(200)}x\u{1F916}${' d'.repeat(108)}`; // 400 + 1 + 2 + 216: the tail's first unit is the emoji's low half
+    expect(t.length - 217).toBe(t.indexOf('\u{1F916}') + 1);
+    const atTail = failureOut(t);
+    expect(atTail).not.toMatch(lone);
+    expect(atTail.endsWith(` … ${' d'.repeat(108)}`)).toBe(true);
+    expect(atHead.length).toBeLessThanOrEqual(300);
+    expect(atTail.length).toBeLessThanOrEqual(300);
   });
 
   it('flattens and clips targets, and keeps at most 300 records', () => {

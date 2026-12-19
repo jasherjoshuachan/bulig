@@ -37,6 +37,11 @@ export interface Claim {
    * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
    */
   absent?: string[];
+  /**
+   * For a file claim: set when the sentence is on a plan or critique stage and does not say it read, opened or checked a file. Its
+   * paths may be something a step will make, so checkClaims lets one through whose folder is not in the worktree (see isFutureFolder).
+   */
+  planned?: true;
 }
 
 /**
@@ -351,6 +356,23 @@ const MADE_BEFORE =
 const GENERIC_BEFORE = /\b(?:a|an|any|each|every)\s+(?:[\w-]+\s+)?[`'"]?$/i;
 const PLANNING_STAGES = new Set(['plan', 'critique']);
 /**
+ * A path that is an argument of a command a plan says it will run: it sits in an inline-code span whose first word is a command runner.
+ * Plan job e73e93e1, 19 Dec 2026 (jasher-portfolio soak): "- Running: `npx playwright test tests/scroll-to-top.spec.ts` (no generic `test`
+ * script exists)." got "no record of reading tests/scroll-to-top.spec.ts". That names a file to run, not a file read. Only on a plan or
+ * critique that does not say it read a file, and only these runners: `cat src/a.ts` is not one, and is still no read (17 Dec 2026), and
+ * a run record never counts as reading a file. A path outside the span, or a span of just the path, is read as before.
+ */
+const RUNNER_SPAN = /`([^`\n]*)`/g;
+const RUNNERS = new Set(['npx', 'npm', 'pnpm', 'yarn', 'node', 'python', 'python3', 'pytest', 'bash', 'sh', 'git']);
+function inRunnerCommand(s: string, at: number): boolean {
+  for (const span of s.matchAll(RUNNER_SPAN)) {
+    const start = (span.index ?? 0) + 1;
+    if (at < start || at >= start + span[1]!.length) continue;
+    return RUNNERS.has(span[1]!.trimStart().split(/\s+/)[0] ?? '');
+  }
+  return false;
+}
+/**
  * A plan or critique saying a file is not there yet, in one whole shape, and nothing else. Every other word near the path makes it a
  * sentence about the file, read like any other ("No `a.ts` changes are needed", "without touching `a.ts`", "`a.ts` is missing",
  * "`a.ts` does not exist yet"): "there is no `robots.txt`", "there are still no root `robots.txt` files": "there is / are / was / were
@@ -376,6 +398,7 @@ function notAFile(s: string, m: RegExpMatchArray, stage: string, saysRead: boole
   const at = m.index ?? 0;
   if (PRODUCT_NAMES.has(p) || (ROUTE.test(p) && ROUTE_START.test(s.slice(0, at)))) return true;
   if (saysRead) return false;
+  if (PLANNING_STAGES.has(stage) && inRunnerCommand(s, at)) return true;
   const before = clauseBefore(s, at);
   if (MADE_BEFORE.test(before)) return true;
   return PLANNING_STAGES.has(stage) && !p.includes('/') && GENERIC_BEFORE.test(before);
@@ -506,7 +529,7 @@ export function findClaims(text: string, stage: string): Claim[] {
         const quoted = new Set([...s.matchAll(SPECIFIER)].map((m) => m[2] ?? m[4] ?? m[6] ?? ''));
         // Absent only if every mention says so: "a.ts does not exist, so I read a.ts" is still a read claim.
         const absent = paths.filter((p) => mentions.every((m) => stripPath(m[0]) !== p || saysAbsent(s, m, stage)));
-        found.push({ kind: 'file', text: show, paths, bare, imported: bare.filter((p) => quoted.has(p)), ...(absent.length ? { absent } : {}) });
+        found.push({ kind: 'file', text: show, paths, bare, imported: bare.filter((p) => quoted.has(p)), ...(absent.length ? { absent } : {}), ...(!saysRead && PLANNING_STAGES.has(stage) ? { planned: true as const } : {}) });
       }
     }
   }
@@ -816,6 +839,22 @@ export function isModuleRef(path: string, claim: Claim, repo: RepoFacts | undefi
 }
 
 /**
+ * Is this path of a plan or critique in a folder the worktree does not have? Then the file cannot be there now, so it is something a
+ * step will make, not a claim about a file. Plan job 5ce41380, 19 Dec 2026 (jasher-portfolio soak): "- Static export: this is a static
+ * site (`out/404.html`)." got "no record of reading out/404.html"; `out/` is ignored build output and absent from the fresh worktree.
+ * Only when the claim is `planned` (not a sentence that says it read a file), the facts came from the worker, and the path is relative
+ * with a folder part whose first name is in no folder or symlink of the worktree (compared lowercased, like isModuleRef). The worker
+ * lists no `node_modules` or `.git` folders even when they exist, so those two never count as absent. With no facts, nothing changes.
+ */
+export function isFutureFolder(path: string, claim: Claim, repo: RepoFacts | undefined): boolean {
+  if (!repo || !claim.planned) return false;
+  const parts = path.split('/');
+  if (parts.length < 2 || parts.some((seg) => seg === '' || seg === '.' || seg === '..')) return false;
+  const first = parts[0]!.toLowerCase();
+  return first !== 'node_modules' && first !== '.git' && !repo.dirs.some((d) => d.toLowerCase() === first);
+}
+
+/**
  * Is `path` the file of a successful read or edit record, or printed by a successful git diff of a file the kernel lists as changed?
  * A shell command that merely names the file backs nothing: `cat src/a.ts` and `ls src/a.ts` look the same to a gate that reads text.
  */
@@ -876,6 +915,7 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
             }
             continue;
           }
+          if (isFutureFolder(path, claim, repo)) continue;
           if (!records.some((r) => touches(r, path, changed))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
         }
         break;

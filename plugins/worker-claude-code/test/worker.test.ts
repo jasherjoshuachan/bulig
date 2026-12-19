@@ -18,6 +18,7 @@ import worker, {
   hardenEnv,
   diffPathsOf,
   evidenceFrom,
+  failureOut,
   parseClaudeOutput,
   OutputParser,
   MAX_LINE_BYTES,
@@ -510,7 +511,7 @@ describe('tool-use records', () => {
     expect(out).toMatchObject({ ok: true, result: 'all done', sessionId: 's1', costUsd: 0.1 });
     expect(out.evidence).toEqual([
       { tool: 'Read', kind: 'read', target: '/wt/src/a.ts', ok: true },
-      { tool: 'Bash', kind: 'run', target: 'pnpm test', ok: false },
+      { tool: 'Bash', kind: 'run', target: 'pnpm test', ok: false, out: 'whatever' },
       { tool: 'Grep', kind: 'search', target: 'foo', ok: true },
       // no result ever came back for the edit, so it does not count as done
       { tool: 'Edit', kind: 'edit', target: '/wt/src/a.ts', ok: false },
@@ -534,6 +535,26 @@ describe('tool-use records', () => {
       ),
     );
     expect(out.evidence).toEqual([{ tool: 'Read', kind: 'read', target: 'a.ts', ok: true }]);
+  });
+
+  it('a failed command keeps a short copy of what it printed, credentials blanked; nothing else does', () => {
+    const token = `sk-ant-oat01-${'Q'.repeat(40)}`;
+    const long = `Exit code 1\nError: browserType.launch: ${'xx '.repeat(200)}\nfinal line ${token} Bearer abc.def`;
+    const ev = evidenceFrom([
+      use('a', 'Bash', { command: 'npx playwright test' }), answer('a', true, long),
+      use('b', 'Bash', { command: 'pnpm test' }), answer('b', false, 'all passed'),
+      use('c', 'Read', { file_path: 'a.ts' }), answer('c', true, 'no such file'),
+      use('d', 'Bash', { command: 'printenv' }), answer('d', true, [{ type: 'text', text: 'denied' }] as unknown as string),
+    ]);
+    expect(ev[0]!.out!.length).toBeLessThanOrEqual(300);
+    expect(ev[0]!.out!.startsWith('Exit code 1 Error: browserType.launch')).toBe(true); // the start ...
+    expect(ev[0]!.out).toMatch(/ … .*final line \[blanked\] \[blanked\]$/); // ... and the end
+    expect(ev[0]!.out).not.toContain('sk-ant');
+    expect(ev[1]).not.toHaveProperty('out'); // a command that worked keeps nothing
+    expect(ev[2]).not.toHaveProperty('out'); // only commands
+    expect(ev[3]!.out).toBe('denied');
+    expect(failureOut('')).toBe('');
+    expect(failureOut(`ghp_${'a'.repeat(36)} github_pat_x_y token=1 AKIA${'B'.repeat(30)}`)).toBe('[blanked] [blanked] token=1 [blanked]');
   });
 
   it('flattens and clips targets, and keeps at most 300 records', () => {
@@ -706,7 +727,7 @@ describe('diff paths from a Bash result', () => {
     expect(out.evidence).toEqual([
       { tool: 'Bash', kind: 'run', target: 'git diff 0f9c2565 HEAD', ok: true, diffPaths: ['package-lock.json', 'src/chunk.js'] },
       { tool: 'Bash', kind: 'run', target: 'git show HEAD', ok: true, diffPaths: ['package-lock.json', 'src/chunk.js'] },
-      { tool: 'Bash', kind: 'run', target: 'git diff main', ok: false },
+      { tool: 'Bash', kind: 'run', target: 'git diff main', ok: false, out: expect.stringMatching(/^diff --git a\/package-lock.json/) }, // its output is kept to read; its diff headers count for nothing
       { tool: 'Bash', kind: 'run', target: 'git diff --stat 0f9c2565 HEAD', ok: true },
       { tool: 'Read', kind: 'read', target: 'notes.md', ok: true },
       { tool: 'Grep', kind: 'search', target: 'diff', ok: true },

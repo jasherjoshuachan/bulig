@@ -94,7 +94,7 @@ for (const adapter of ADAPTERS) {
 
       expect((await post(r.url, '/heartbeat', TOKENS.mac, ids)).status).toBe(200);
       // A git diff record carries the files it showed, so the evidence gate can count them as read on a remote run too.
-      const evidence = [{ tool: 'Read', kind: 'read', target: 'a.md', ok: true }, { tool: 'Bash', kind: 'run', target: 'git diff main', ok: true, diffPaths: ['src/a.ts'] }];
+      const evidence = [{ tool: 'Read', kind: 'read', target: 'a.md', ok: true }, { tool: 'Bash', kind: 'run', target: 'git diff main', ok: true, diffPaths: ['src/a.ts'] }, { tool: 'Bash', kind: 'run', target: 'npx playwright test', ok: false, out: 'Exit code 1 Error: x' }];
       // And the worktree facts the evidence gate uses to tell a package import specifier from a repo file.
       const repoFacts = { dirs: ['src', '@types'], deps: ['lodash', '@scope/pkg'] };
       const done = await post(r.url, '/result', TOKENS.mac, { ...ids, outcome: 'completed', output: { result: 'A plan', costUsd: 0.5, sessionId: 's-1', evidence, repoFacts } });

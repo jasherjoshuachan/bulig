@@ -32,7 +32,7 @@ for u in bulig.service bulig-worker.service; do
   done
   want "$u" ProtectProc invisible
   if value "$u" ExecStart | grep -q '^/usr/bin/node /opt/bulig/current/'; then ok "$u: runs code from the root-owned /opt/bulig/current"; else bad "$u ExecStart: $(value "$u" ExecStart)"; fi
-  if has "$u" ReadWritePaths; then bad "$u has ReadWritePaths= (StateDirectory and RuntimeDirectory are the only writable places): $(value "$u" ReadWritePaths)"; else ok "$u: no ReadWritePaths (the StateDirectory and RuntimeDirectory are the only writable places)"; fi
+  if has "$u" ReadWritePaths; then bad "$u has ReadWritePaths= (only its StateDirectory, and RuntimeDirectory where it has one, may be writable): $(value "$u" ReadWritePaths)"; else ok "$u: no ReadWritePaths (its StateDirectory, and RuntimeDirectory where it has one, are the only writable places)"; fi
   if has "$u" ExecStartPre || has "$u" ExecStartPost || has "$u" PermissionsStartOnly; then bad "$u runs a helper around ExecStart"; else ok "$u: no helper steps around ExecStart"; fi
 done
 

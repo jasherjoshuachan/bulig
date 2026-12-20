@@ -35,6 +35,12 @@ export interface GithubConfig {
   checksWaitMs?: number;
   /** How often to look at pending checks again, in ms. Default 15000. */
   checksPollMs?: number;
+  /**
+   * How long the checks step waits for the first check to show up on a PR head that was just pushed, in ms. GitHub takes a few
+   * seconds to register a workflow's runs, so a head with no checks yet is not yet a head with no checks. Default 60000. The merge
+   * step does not wait for this: by the time anyone approves a merge, the checks have long been there.
+   */
+  checksGraceMs?: number;
   /** Longest a single gh call may run, in ms. A call that hangs is killed and counts as a temporary failure. Default 120000. */
   ghTimeoutMs?: number;
 }
@@ -230,6 +236,19 @@ export function checksFromApi(runs: CheckRunEntry[], statuses: StatusEntry[]): C
   return out;
 }
 
+/** A failing check, by name, with its link when GitHub gave one. */
+export type NamedCheck = { name: string; link?: string };
+
+/** How a wait for a commit's checks ended. `stopped`: the job ended, the plugin stopped, or the gate already answered for itself. */
+export type ChecksOutcome =
+  | { outcome: 'stopped' }
+  | { outcome: 'passed'; count: number }
+  | { outcome: 'failing'; failing: string[]; named: NamedCheck[] }
+  | { outcome: 'pending'; pending: string[]; minutes: number }
+  | { outcome: 'nochecks' }
+  | { outcome: 'error'; error: string }
+  | { outcome: 'incomplete'; detail: string };
+
 /** One stopper per registered copy of the plugin. stop() runs them all, which ends any wait for checks. */
 const stoppers = new Set<() => void>();
 
@@ -239,13 +258,15 @@ export default definePlugin({
     version: '0.1.0',
     sdk: '1',
     description: 'Branches, pull requests, checks and merging, through git and the gh CLI.',
-    provides: { stages: ['worktree', 'commit', 'pr', 'merge'] },
+    provides: { stages: ['worktree', 'commit', 'sync', 'pr', 'checks', 'merge'] },
     subscribes: [
       'worktree.requested',
       'worktree.reset.requested',
       'worktree.cleanup.requested',
       'commit.requested',
+      'sync.requested',
       'pr.requested',
+      'checks.requested',
       'merge.requested',
       'job.status',
     ],
@@ -258,8 +279,12 @@ export default definePlugin({
       'worktree.cleanup.failed',
       'commit.done',
       'commit.failed',
+      'sync.done',
+      'sync.failed',
       'pr.opened',
       'pr.failed',
+      'checks.passed',
+      'checks.failed',
       'pr.merged',
       'merge.refused',
       'merge.failed',
@@ -300,9 +325,10 @@ export default definePlugin({
     }
     const IDENTITY = cfg.authorName && cfg.authorEmail ? ['-c', `user.name=${cfg.authorName}`, '-c', `user.email=${cfg.authorEmail}`] : [];
     // `withToken` calls talk to the remote, so they keep the user's global git config (the credential helper lives there). A commit made
-    // without a configured bot identity keeps it too: the author then comes from the machine user, as it always has.
+    // without a configured bot identity keeps it too: the author then comes from the machine user, as it always has. A merge makes a
+    // commit, so it is treated the same way.
     const runGit = (cwd: string, args: string[], withToken = false) => {
-      const ambient = withToken || (args.includes('commit') && IDENTITY.length === 0);
+      const ambient = withToken || ((args.includes('commit') || args.includes('merge')) && IDENTITY.length === 0);
       const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv: env(withToken) });
       return exec(git, cmd.args, { cwd, env: cmd.env });
     };
@@ -517,6 +543,53 @@ export default definePlugin({
       }
     });
 
+    // Before each test stage: merge the latest base into the job branch, so the test sees what CI will see (CI runs on the PR merged
+    // with its base). The same fetch and the same base as the worktree step. A merge commit adds no file of the job's own: the scope
+    // guard reads only what is uncommitted, and the reviewer's diff and a worker's patch start from merge-base(HEAD, base), which
+    // after this merge is the base tip itself, so both still hold only the job's files.
+    ctx.on('sync.requested', async (event: BuligEvent) => {
+      try {
+        const cwd = str(event.payload, 'cwd');
+        if (!existsSync(cwd)) throw new StepError('the job worktree is gone');
+        // No remote, nothing to catch up with: the worktree step started from the local base, and there is no PR to run CI on.
+        if (!(await hasOrigin(cwd))) {
+          ctx.emit('sync.done', { merged: false }, event.jobId);
+          return;
+        }
+        must('git fetch', await again(() => runGit(cwd, ['fetch', 'origin'], true)));
+        const ref = await resolveBase(cwd, true);
+        if (!ref) throw new StepError('could not find a base branch (tried origin/HEAD, origin/main, origin/master, main, master)');
+        const base = must('git rev-parse', await runGit(cwd, ['rev-parse', '--verify', `${ref}^{commit}`]));
+        const inside = await runGit(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']);
+        if (inside.code === 0) {
+          ctx.emit('sync.done', { merged: false, base }, event.jobId);
+          return;
+        }
+        if (inside.code !== 1) must('git merge-base', inside);
+        const dirty = must('git status', await runGit(cwd, ['status', '--porcelain', '--untracked-files=all']));
+        if (dirty) throw new StepError('the worktree has changes that were never committed, so the latest base was not merged in');
+        // The commit, not the ref: another job's fetch may move the ref in between. The message still names the branch.
+        const merge = await runGit(cwd, [...IDENTITY, 'merge', '--no-ff', '--no-edit', '--no-stat', '-m', `Merge ${ref} (${base.slice(0, 7)}) into the job branch`, base]);
+        if (merge.code !== 0) {
+          const unmerged = await runGit(cwd, ['diff', '--name-only', '--diff-filter=U', '-z']);
+          const conflicts = unmerged.code === 0 ? unmerged.stdout.split('\0').filter(Boolean) : [];
+          // Put the worktree back as it was, so a failed job leaves its branch where the last stage committed it.
+          const midMerge = (await runGit(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0;
+          const aborted = midMerge ? await runGit(cwd, ['merge', '--abort']) : undefined;
+          const notAborted = aborted && aborted.code !== 0 ? ` (and git merge --abort failed: ${clipText((aborted.stderr || aborted.stdout).trim(), 200)})` : '';
+          const why = conflicts.length
+            ? `merging ${ref} (${base.slice(0, 7)}) into the job branch conflicts in ${listed(conflicts)}${notAborted}`
+            : `git merge failed (exit ${merge.code}): ${clipText((merge.stderr || merge.stdout).trim(), 500)}${notAborted}`;
+          ctx.emit('sync.failed', { error: why, ...(conflicts.length && { conflicts }) }, event.jobId);
+          return;
+        }
+        const sha = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
+        ctx.emit('sync.done', { merged: true, sha, base }, event.jobId);
+      } catch (err) {
+        ctx.emit('sync.failed', { error: message(err) }, event.jobId);
+      }
+    });
+
     ctx.on('pr.requested', async (event: BuligEvent) => {
       try {
         const cwd = str(event.payload, 'cwd');
@@ -583,6 +656,153 @@ export default definePlugin({
       const to = (event.payload as { to?: string } | null)?.to;
       if (event.jobId && (to === 'cancelled' || to === 'failed' || to === 'done')) waits.get(event.jobId)?.abort();
     });
+    // The checks of one commit (headSha is in the URL, so they cannot be another commit's), read through `gh api`, which gh 2.45 has
+    // (it has no `gh pr checks --json`). Each page prints one line: [total_count, [rows]]. A failed call or a line not in that shape
+    // is a bad read, tried again only when it looks temporary. Fewer rows than GitHub's total_count means a page went missing: a
+    // missing page could hold the failing check, so that read is incomplete and never judged.
+    type Read<T> = { list: T[] } | { error: string } | { incomplete: string };
+    const readList = async <T,>(cwd: string, headSha: string, path: string, field: string, keep: string, signal: AbortSignal): Promise<Read<T>> => {
+      let got: { list: T[]; total: number } | undefined;
+      const r = await again(async () => {
+        got = undefined;
+        const out = await runGh(cwd, ['api', '--paginate', path, '--jq', `[.total_count, [.${field}[] | {${keep}}]]`], signal);
+        if (out.code !== 0) return out;
+        try {
+          const pages = out.stdout.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as unknown);
+          const ok = pages.length > 0 && pages.every((pg) => Array.isArray(pg) && pg.length === 2 && Number.isInteger(pg[0]) && Array.isArray(pg[1]) && pg[1].every((x) => x !== null && typeof x === 'object' && !Array.isArray(x)));
+          if (ok) {
+            const typed = pages as [number, T[]][];
+            got = { list: typed.flatMap((pg) => pg[1]), total: Math.max(...typed.map((pg) => pg[0])) };
+          }
+        } catch {
+          // not JSON: reported below
+        }
+        return out;
+      }, signal);
+      if (got && got.list.length < got.total) return { incomplete: `GitHub reported ${got.total} ${field.replace('_', ' ')} for ${headSha.slice(0, 7)} but only ${got.list.length} were read` };
+      if (got) return { list: got.list };
+      return { error: clipText((r.stderr || r.stdout).trim() || `gh api ${path} printed no ${field}`, 300) };
+    };
+    const readChecks = async (cwd: string, headSha: string, signal: AbortSignal): Promise<Read<Check>> => {
+      if (!/^[0-9a-f]{40}$/.test(headSha)) return { error: `the head ${JSON.stringify(headSha)} is not a full commit SHA` };
+      const runs = await readList<CheckRunEntry>(cwd, headSha, `repos/{owner}/{repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`, 'check_runs', 'name, status, conclusion, details_url', signal);
+      if (!('list' in runs)) return runs;
+      const statuses = await readList<StatusEntry>(cwd, headSha, `repos/{owner}/{repo}/commits/${headSha}/status?per_page=100`, 'statuses', 'context, state, target_url', signal);
+      if (!('list' in statuses)) return statuses;
+      return { list: checksFromApi(runs.list, statuses.list) };
+    };
+
+    /**
+     * Wait for one commit's checks to finish, the one loop both the checks step and the merge step use. Each round asks `gate` first
+     * (is the PR still the one we mean); a gate that says no has already answered for itself. Pending checks are looked at again every
+     * checksPollMs, up to checksWaitMs. A head with no checks yet is waited on for `graceMs` before it counts as having none. An
+     * incomplete read is never judged: with `pollIncomplete` it is read again on the next round (and is an error once the wait runs
+     * out), otherwise it ends the wait at once.
+     */
+    const awaitChecks = async (o: {
+      cwd: string;
+      headSha: string;
+      signal: AbortSignal;
+      over: () => Promise<boolean>;
+      gate: () => Promise<boolean>;
+      graceMs: number;
+      pollIncomplete: boolean;
+    }): Promise<ChecksOutcome> => {
+      const waitMs = cfg.checksWaitMs ?? 900_000;
+      const pollMs = Math.max(cfg.checksPollMs ?? 15_000, 1);
+      const started = Date.now();
+      const deadline = started + waitMs;
+      for (;;) {
+        if (await o.over()) return { outcome: 'stopped' };
+        if (!(await o.gate())) return { outcome: 'stopped' };
+        const got = await readChecks(o.cwd, o.headSha, o.signal);
+        if ('error' in got) return (await o.over()) ? { outcome: 'stopped' } : { outcome: 'error', error: got.error };
+        let waitingOn: { pending: string[] } | { incomplete: string } | 'nochecks';
+        if ('incomplete' in got) {
+          if (await o.over()) return { outcome: 'stopped' };
+          if (!o.pollIncomplete) return { outcome: 'incomplete', detail: got.incomplete };
+          waitingOn = { incomplete: got.incomplete };
+        } else if (got.list.length === 0) {
+          if (Date.now() - started >= o.graceMs) return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
+          waitingOn = 'nochecks';
+        } else {
+          const { failing, pending } = judgeChecks(got.list);
+          if (failing.length) {
+            const named = got.list.filter((c) => failing.includes(c.name ?? '(unnamed)')).map((c) => ({ name: c.name ?? '(unnamed)', ...(c.link && { link: c.link }) }));
+            return { outcome: 'failing', failing, named };
+          }
+          if (pending.length === 0) return { outcome: 'passed', count: got.list.length };
+          waitingOn = { pending };
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          if (waitingOn === 'nochecks') return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
+          if ('incomplete' in waitingOn) return { outcome: 'incomplete', detail: waitingOn.incomplete };
+          return { outcome: 'pending', pending: waitingOn.pending, minutes: Number((waitMs / 60_000).toFixed(1)) };
+        }
+        await nap(Math.min(pollMs, left), o.signal);
+      }
+    };
+    const NO_CHECKS = 'the PR has no checks and allowNoChecks is off. Turn it on or add a check, then run the job again.';
+
+    // After the PR step, before anyone is asked to approve the merge: wait for the checks of the PR head. A failing check goes back to
+    // the build stage (the pipeline decides), so the merge card only ever goes out on a PR whose checks passed.
+    ctx.on('checks.requested', async (event: BuligEvent) => {
+      const failed = (kind: 'failing' | 'pending' | 'nochecks' | 'error', reason: string, failing?: NamedCheck[]) =>
+        ctx.emit('checks.failed', { kind, reason, ...(failing?.length && { failing }) }, event.jobId);
+      const wait = new AbortController();
+      if (event.jobId) waits.set(event.jobId, wait);
+      // The job ended while we waited, or the plugin is stopping: say nothing. A stop leaves the stage running, so a restart waits again.
+      const over = async () => {
+        const status = event.jobId ? (await ctx.jobs.get(event.jobId))?.status : undefined;
+        return wait.signal.aborted || status === 'cancelled' || status === 'failed' || status === 'done';
+      };
+      try {
+        const worktree = str(event.payload, 'cwd');
+        const number = num(event.payload, 'number');
+        const headSha = str(event.payload, 'headSha');
+        const n = String(number);
+        const cwd = existsSync(worktree) ? worktree : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+        // The PR must still be at the head the job pushed. A merged PR (someone merged it by hand) still has checks worth reading:
+        // the merge step then sees it merged and counts the job done.
+        const gate = async (): Promise<boolean> => {
+          const view = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', n, '--json', 'headRefOid,state'], wait.signal), wait.signal))) as { headRefOid: string; state: string };
+          if (view.state !== 'OPEN' && view.state !== 'MERGED') {
+            failed('error', view.state === 'CLOSED' ? `PR #${number} was closed without being merged` : `PR #${number} is ${view.state}, not open`);
+            return false;
+          }
+          if (view.headRefOid !== headSha) {
+            failed('error', `PR head moved: the job pushed ${headSha.slice(0, 7)} but it is now ${view.headRefOid.slice(0, 7)}`);
+            return false;
+          }
+          return true;
+        };
+        const got = await awaitChecks({ cwd, headSha, signal: wait.signal, over, gate, graceMs: cfg.checksGraceMs ?? 60_000, pollIncomplete: true });
+        switch (got.outcome) {
+          case 'stopped':
+            return;
+          case 'passed':
+            if (await over()) return;
+            ctx.emit('checks.passed', { count: got.count }, event.jobId);
+            return;
+          case 'failing':
+            return failed('failing', `checks failing: ${got.failing.join(', ')}`, got.named);
+          case 'pending':
+            return failed('pending', `checks still pending after ${got.minutes} minutes: ${got.pending.join(', ')}. Run the job again once they finish.`);
+          case 'nochecks':
+            return failed('nochecks', NO_CHECKS);
+          case 'error':
+            return failed('error', `could not read checks: ${got.error}`);
+          case 'incomplete':
+            return failed('error', `checks read incomplete: ${got.detail}`);
+        }
+      } catch (err) {
+        if (!(await over().catch(() => false))) failed('error', message(err));
+      } finally {
+        if (event.jobId && waits.get(event.jobId) === wait) waits.delete(event.jobId);
+      }
+    });
+
     ctx.on('merge.requested', async (event: BuligEvent) => {
       // Refused: the merge did not happen but asking again may work without anything changing. Failed: it never
       // will, or only a new commit or a new job can fix it, so do not ask again. Failing checks are failed, not refused.
@@ -641,71 +861,25 @@ export default definePlugin({
           return true;
         };
 
-        // The checks of the approved commit itself (headSha is in the URL, so they cannot be another commit's), read
-        // through `gh api`, which gh 2.45 has (it has no `gh pr checks --json`). Each page prints one line:
-        // [total_count, [rows]]. A failed call or a line not in that shape is a bad read, tried again only when it
-        // looks temporary. Fewer rows than GitHub's total_count means a page went missing: a missing page could hold
-        // the failing check, so that read is incomplete and never judged.
-        const readList = async <T,>(path: string, field: string, keep: string): Promise<{ list: T[] } | { error: string } | { incomplete: string }> => {
-          let got: { list: T[]; total: number } | undefined;
-          const r = await again(async () => {
-            got = undefined;
-            const out = await runGh(cwd, ['api', '--paginate', path, '--jq', `[.total_count, [.${field}[] | {${keep}}]]`], wait.signal);
-            if (out.code !== 0) return out;
-            try {
-              const pages = out.stdout.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as unknown);
-              const ok = pages.length > 0 && pages.every((pg) => Array.isArray(pg) && pg.length === 2 && Number.isInteger(pg[0]) && Array.isArray(pg[1]) && pg[1].every((x) => x !== null && typeof x === 'object' && !Array.isArray(x)));
-              if (ok) {
-                const typed = pages as [number, T[]][];
-                got = { list: typed.flatMap((pg) => pg[1]), total: Math.max(...typed.map((pg) => pg[0])) };
-              }
-            } catch {
-              // not JSON: reported below
-            }
-            return out;
-          }, wait.signal);
-          if (got && got.list.length < got.total) return { incomplete: `GitHub reported ${got.total} ${field.replace('_', ' ')} for ${short(headSha)} but only ${got.list.length} were read` };
-          if (got) return { list: got.list };
-          return { error: clipText((r.stderr || r.stdout).trim() || `gh api ${path} printed no ${field}`, 300) };
-        };
-        const readChecks = async (): Promise<{ list: Check[] } | { error: string } | { incomplete: string }> => {
-          if (!/^[0-9a-f]{40}$/.test(headSha)) return { error: `the approved head ${JSON.stringify(headSha)} is not a full commit SHA` };
-          const runs = await readList<CheckRunEntry>(`repos/{owner}/{repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`, 'check_runs', 'name, status, conclusion, details_url');
-          if (!('list' in runs)) return runs;
-          const statuses = await readList<StatusEntry>(`repos/{owner}/{repo}/commits/${headSha}/status?per_page=100`, 'statuses', 'context, state, target_url');
-          if (!('list' in statuses)) return statuses;
-          return { list: checksFromApi(runs.list, statuses.list) };
-        };
-
-        const waitMs = cfg.checksWaitMs ?? 900_000;
-        const pollMs = Math.max(cfg.checksPollMs ?? 15_000, 1);
-        const deadline = Date.now() + waitMs;
-        for (;;) {
-          if (await over()) return;
-          if (!(await gate())) return;
-          const got = await readChecks();
-          if ('error' in got) return (await over()) ? undefined : giveUp(`could not read checks: ${got.error}`);
+        // The checks step already waited for these checks before the card went out. They are read again here, as a second line of
+        // defence: a check can be re-run and fail between the card and the tap.
+        const got = await awaitChecks({ cwd, headSha, signal: wait.signal, over, gate, graceMs: 0, pollIncomplete: false });
+        switch (got.outcome) {
+          case 'stopped':
+            return;
+          case 'error':
+            return giveUp(`could not read checks: ${got.error}`);
           // Not judged and not merged. Asking again may read every page.
-          if ('incomplete' in got) return (await over()) ? undefined : refuse(`checks read incomplete, not merging: ${got.incomplete}`);
-          const list = got.list;
-          if (list.length === 0) {
-            if (!cfg.allowNoChecks) return giveUp('the PR has no checks and allowNoChecks is off. Turn it on or add a check, then run the job again.');
+          case 'incomplete':
+            return refuse(`checks read incomplete, not merging: ${got.detail}`);
+          case 'nochecks':
+            return giveUp(NO_CHECKS);
+          case 'failing':
+            return giveUp(`checks failing: ${got.failing.join(', ')}. Fix the failing check, then run the job again.`, got.named);
+          case 'pending':
+            return giveUp(`checks still pending after ${got.minutes} minutes: ${got.pending.join(', ')}. Run the job again once they finish.`);
+          case 'passed':
             break;
-          }
-          const { failing, pending } = judgeChecks(list);
-          if (failing.length) {
-            const named = list
-              .filter((c) => failing.includes(c.name ?? '(unnamed)'))
-              .map((c) => ({ name: c.name ?? '(unnamed)', ...(c.link && { link: c.link }) }));
-            return giveUp(`checks failing: ${failing.join(', ')}. Fix the failing check, then run the job again.`, named);
-          }
-          if (pending.length === 0) break;
-          const left = deadline - Date.now();
-          if (left <= 0) {
-            const minutes = Number((waitMs / 60_000).toFixed(1));
-            return giveUp(`checks still pending after ${minutes} minutes: ${pending.join(', ')}. Run the job again once they finish.`);
-          }
-          await nap(Math.min(pollMs, left), wait.signal);
         }
         if (await over()) return;
 

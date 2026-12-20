@@ -21,7 +21,7 @@ User=bulig
 Group=bulig
 # THE INVARIANT: systemd, not a script, makes /var/lib/bulig and owns it (bulig:bulig, 0700). Root never creates, writes or chowns anything
 # inside it. The kernel creates its own repos/, state and worktrees there as user bulig. ProtectSystem=strict below makes this folder
-# (and only this one) writable.
+# writable, and the RuntimeDirectory below (/run/bulig, the control socket) is the only other writable place.
 StateDirectory=bulig
 StateDirectoryMode=0700
 # /run/bulig, for serve's host control socket (#104: `bulig resend` and `bulig deny` from the host; it never approves). systemd makes it
@@ -79,7 +79,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 PrivateTmp=true
 PrivateDevices=true
-# The whole filesystem is read-only; the StateDirectory above is the one writable place.
+# The whole filesystem is read-only apart from the StateDirectory and the RuntimeDirectory above.
 ProtectSystem=strict
 # /home, /root and /run/user are empty. The kernel's own folder is under /var/lib, outside them.
 ProtectHome=yes

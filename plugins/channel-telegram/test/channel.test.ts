@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteStore } from '@bulig/core';
-import { progressLine, safeLink } from '../src/index.ts';
+import { eyesOutcome, progressLine, safeLink } from '../src/index.ts';
+import type { Stage } from '@bulig/plugin-sdk';
 import { boot, CHAT, shutdown, stageRef, startFake, tempDir, TOKEN_ENV } from './harness.ts';
 import { until } from './fake-telegram.ts';
 
@@ -1402,5 +1403,106 @@ describe('an approval card that does not arrive (issue #85)', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(cards(fake)).toHaveLength(1);
     expect(second.warnings.filter((w) => /approval card/.test(w))).toEqual([]);
+  });
+});
+
+describe('Eyes: the revert card and what happened after the merge (ADR 0015)', () => {
+  const MERGE = 'c'.repeat(40);
+
+  it('a revert card names the merged PR and the merge commit, says Approve never merges, and carries revert in its buttons', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE, summary: 'The live check failed: https://example.test/ answered 500.' });
+    await until(() => fake.of('sendMessage').length === 1, 'revert card');
+    const sent = fake.of('sendMessage')[0]!.params;
+    expect(sent.text).toContain('approval needed: revert');
+    expect(sent.text).toContain('Merged PR https://example.test/pull/7 (merge commit ccccccc)');
+    expect(sent.text).toMatch(/Approve opens a revert PR\. It does not merge it/);
+    expect(sent.text).toContain('answered 500');
+    const [row] = sent.reply_markup.inline_keyboard;
+    expect(row.map((x: any) => x.callback_data)).toEqual([`ap:${job.id}:revert:${job.ref}`, `dn:${job.id}:revert:${job.ref}`]);
+  });
+
+  it('Approve on a revert card emits approval.granted with kind revert and the stage', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
+    await until(() => fake.of('sendMessage').length === 1, 'revert card');
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:revert:${job.ref}`);
+    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    expect(b.d.seen.map((e) => [e.type, e.payload])).toEqual([['approval.granted', { jobId: job.id, kind: 'revert', stageId: job.stageId }]]);
+  });
+
+  it('a revert tap that names another stage, or a merge tap while a revert is open, is expired', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
+    await until(() => fake.of('sendMessage').length === 1, 'revert card');
+    const sent = fake.of('sendMessage')[0]!.params;
+    const other = stageRef('00000000-0000-4000-9000-0000000000ff');
+    for (const [n, data] of [`ap:${job.id}:revert:${other}`, `ap:${job.id}:merge:${job.ref}`, `ap:${job.id}:revert`].entries()) {
+      fake.press(CHAT, sent.__id, sent.text, data);
+      await until(() => fake.of('answerCallbackQuery').length === n + 1, `answer ${n + 1}`);
+      expect(fake.of('answerCallbackQuery')[n]!.params.text).toBe('That approval is no longer open.');
+    }
+    expect(b.d.seen).toEqual([]);
+  });
+
+  it('a member who is not allowed cannot approve a revert', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, { allowedUserIds: [1] });
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
+    await until(() => fake.of('sendMessage').length === 1, 'revert card');
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:revert:${job.ref}`, { id: 999, username: 'member' });
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
+    expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
+    expect(b.d.seen).toEqual([]);
+  });
+
+  it('progress lines for deploy, live check and revert', () => {
+    const ev = (type: string, payload: unknown) => ({ id: 'e', type, jobId: 'abcdef12-0000-4000-8000-000000000000', source: 'x', payload, at: '' });
+    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: MERGE, via: 'exact', environmentUrl: 'https://example.test' }))).toBe('[abcdef12] deployed: ccccccc is live https://example.test');
+    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: 'd'.repeat(40), via: 'later' }))).toBe('[abcdef12] deployed: ccccccc is live (in a later deploy, ddddddd)');
+    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: MERGE, via: 'exact', environmentUrl: 'javascript:alert(1)' }))).toBe('[abcdef12] deployed: ccccccc is live');
+    expect(progressLine(ev('deploy.failed', { kind: 'failed', reason: 'build failed' }))).toBe('[abcdef12] deploy FAILED: build failed');
+    expect(progressLine(ev('deploy.failed', { kind: 'timeout', reason: 'no deploy yet' }))).toBe('[abcdef12] deploy not confirmed (timeout): no deploy yet');
+    expect(progressLine(ev('live.passed', { results: [{}, {}] }))).toBe('[abcdef12] live check passed (2 URLs)');
+    expect(progressLine(ev('live.failed', { kind: 'failing', reason: '1 of 1 checks failing', results: [] }))).toBe('[abcdef12] live check FAILED: 1 of 1 checks failing');
+    expect(progressLine(ev('live.failed', { kind: 'error', reason: 'bad config', results: [] }))).toBe('[abcdef12] live check could not run: bad config');
+    expect(progressLine(ev('revert.opened', { url: 'https://example.test/pull/9', number: 9, headSha: MERGE }))).toMatch(/^\[abcdef12\] revert PR opened: https:\/\/example\.test\/pull\/9\nIt is not merged/);
+    expect(progressLine(ev('revert.failed', { error: 'conflicts', conflicts: ['a.txt', 'b.txt'] }))).toBe('[abcdef12] revert PR not opened: conflicts\nConflicting files (revert by hand):\n- a.txt\n- b.txt');
+  });
+
+  it('/status says what the Eyes stages found', () => {
+    let n = 0;
+    const st = (name: string, status: Stage['status'], output: unknown = null): Stage => ({ id: `s${++n}`, jobId: 'j', name, status, attempt: 1, startedAt: '', endedAt: null, output });
+    expect(eyesOutcome([st('build', 'passed')])).toBeUndefined();
+    expect(eyesOutcome([st('merge', 'passed')])).toBeUndefined();
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'passed', { skipped: 'no eyes entry for this repo' })])).toBe('After the merge: no live check (no eyes entry for this repo).');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'running')])).toBe('After the merge: waiting for the deploy.');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'passed', { sha: MERGE, deployedSha: MERGE }), st('live', 'passed')])).toBe('After the merge: deployed ccccccc, live check passed.');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'failed', { kind: 'timeout' })])).toBe('After the merge: deploy not confirmed (timeout).');
+    expect(
+      eyesOutcome([st('merge', 'passed'), st('deploy', 'passed', { deployedSha: MERGE }), st('live', 'failed', { kind: 'failing' }), st('approve-revert', 'passed'), st('revert', 'passed', { url: 'https://example.test/pull/9' })]),
+    ).toBe('After the merge: deployed ccccccc, live check FAILED, revert approved, revert PR https://example.test/pull/9 (not merged).');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'failed', { kind: 'failed' }), st('approve-revert', 'failed', { deniedBy: 'x' })])).toBe('After the merge: deploy FAILED, revert denied, change kept.');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'failed', { kind: 'failed' }), st('approve-revert', 'passed'), st('revert', 'failed', { conflicts: ['a'] })])).toBe('After the merge: deploy FAILED, revert approved, revert conflicts, revert by hand.');
+    expect(eyesOutcome([st('merge', 'passed'), st('deploy', 'failed', { stopped: true })])).toBe('After the merge: watching stopped.');
+  });
+
+  it('/status <job> shows the Eyes line', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'Fix the thing' });
+    await b.d.ctx.jobs.setStatus(job.id, 'running');
+    for (const [name, status, out] of [['merge', 'passed', { number: 7 }], ['deploy', 'passed', { sha: MERGE, deployedSha: MERGE }], ['live', 'passed', { results: [] }]] as const) {
+      const s = await b.d.ctx.jobs.startStage(job.id, name);
+      await b.d.ctx.jobs.finishStage(s.id, status, out);
+    }
+    fake.say(CHAT, `/status ${job.id.slice(0, 8)}`);
+    await until(() => fake.of('sendMessage').some((m) => String(m.params.text).includes('After the merge')), 'status');
+    expect(fake.of('sendMessage').map((m) => String(m.params.text)).find((t) => t.includes('After the merge'))).toContain('After the merge: deployed ccccccc, live check passed.');
   });
 });

@@ -45,7 +45,7 @@ const USAGE = `bulig: a small kernel for Claude Code agent work
 Usage:
   bulig serve
   bulig run --repo <path> --title <text> [--issue <text>]   (one-off; needs "worker-claude-code" in the config, else use serve)
-  bulig approve <jobId> <plan|merge> <stageId>
+  bulig approve <jobId> <plan|merge|revert> <stageId>
   bulig deny <jobId> <stageId>             (while serve runs: through its control socket)
   bulig resend <jobId>                     (send the open approval card to Telegram again; needs serve and its control socket)
   bulig resume <jobId>
@@ -323,7 +323,7 @@ async function cmdRun(args: string[], io: Io): Promise<number> {
 
 async function cmdApprove(args: string[], io: Io): Promise<number> {
   const [idArg, kind, stageArg, ...extra] = args;
-  if (!idArg || (kind !== 'plan' && kind !== 'merge') || extra.length) throw new UserError('usage: bulig approve <jobId> <plan|merge> <stageId>');
+  if (!idArg || (kind !== 'plan' && kind !== 'merge' && kind !== 'revert') || extra.length) throw new UserError('usage: bulig approve <jobId> <plan|merge|revert> <stageId>');
   const { config } = loadConfig(io.cwd, io.home, io.env);
   assertCliMayAnswer(config, 'approve');
   assertOneOffHasWorker(config, 'approve');

@@ -1,7 +1,7 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
 
-export type ApprovalKind = 'plan' | 'merge';
+export type ApprovalKind = 'plan' | 'merge' | 'revert';
 
 export interface CliChannelOptions {
   /** Where lines go. Default: standard output. */
@@ -64,6 +64,21 @@ export function format(e: BuligEvent): string[] | undefined {
       return line(`PR merged (#${one(p.number)})`);
     case 'merge.refused':
       return line(`merge refused: ${one(p.reason, 300)}`);
+    // Eyes (ADR 0015): what happened after the merge.
+    case 'deploy.done':
+      return line(`deployed: ${short(String(p.sha ?? ''))} is live${p.via === 'later' ? ` (in a later deploy, ${short(String(p.deployedSha ?? ''))})` : ''}`);
+    case 'deploy.failed':
+      return line(p.kind === 'failed' ? `deploy FAILED: ${one(p.reason, 300)}` : `deploy not confirmed (${one(p.kind, 20)}): ${one(p.reason, 300)}`);
+    case 'live.passed':
+      return line(`live check passed (${Array.isArray(p.results) ? p.results.length : 0} URLs)`);
+    case 'live.failed':
+      return line(p.kind === 'failing' ? `live check FAILED: ${one(p.reason, 400)}` : `live check could not run: ${one(p.reason, 300)}`);
+    case 'revert.opened':
+      return line(`revert PR opened: ${one(p.url)} (not merged: merge it on GitHub once its checks pass)`);
+    case 'revert.failed': {
+      const files = Array.isArray(p.conflicts) ? p.conflicts.slice(0, 20).map((f) => `${tag}   conflict: ${one(f, 160)}`) : [];
+      return [line(`revert PR not opened: ${one(p.error, 300)}${files.length ? ' (revert by hand)' : ''}`), ...files].flat();
+    }
     case 'pipeline.failed': {
       const files = Array.isArray(p.outOfScope) ? p.outOfScope.slice(0, 20).map((f) => `${tag}   outside the approved scope: ${one(f, 160)}`) : [];
       return [line(`job failed: ${one(p.reason, 300)}`), ...files].flat();
@@ -75,6 +90,10 @@ export function format(e: BuligEvent): string[] | undefined {
       const kind = String(p.kind);
       const head = [`${tag} approval needed: ${kind}`];
       if (kind === 'merge') head.push(`${tag}   PR ${one(p.url)} at ${short(String(p.headSha ?? ''))}`);
+      if (kind === 'revert') {
+        head.push(`${tag}   merged PR ${one(p.url)}, merge commit ${short(String(p.headSha ?? ''))}`);
+        head.push(`${tag}   approve opens a revert PR and never merges it; deny keeps the change`);
+      }
       if (kind === 'plan' && Array.isArray(p.scope) && p.scope.length) {
         head.push(`${tag}   files this job may change:`);
         // Every entry, in full: the person approving must see all of it.
@@ -129,6 +148,10 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         'stage.*',
         'pr.*',
         'merge.refused',
+        'deploy.*',
+        'live.*',
+        'revert.opened',
+        'revert.failed',
         'pipeline.failed',
         'worktree.ready',
         'worktree.failed',
@@ -152,6 +175,10 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         'stage.*',
         'pr.*',
         'merge.refused',
+        'deploy.*',
+        'live.*',
+        'revert.opened',
+        'revert.failed',
         'pipeline.failed',
         'worktree.ready',
         'worktree.failed',

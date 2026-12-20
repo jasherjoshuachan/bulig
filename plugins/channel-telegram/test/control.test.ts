@@ -145,6 +145,20 @@ describe('channel-telegram with controlSocket', () => {
     await until(() => fake.of('sendMessage').some((m) => String(m.params.text).includes('denied from the host')), 'host deny note');
   });
 
+  it('can deny a revert offer, and has no way to approve one', async () => {
+    const fake = await startFake();
+    const path = join(shortDir(), 'c.sock');
+    const b = await boot(fake, { controlSocket: path });
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: 'c'.repeat(40) });
+    await until(() => fake.of('sendMessage').length === 1, 'card');
+    const approve = await sendControl(path, { action: 'approve', jobId: job.id, stageId: job.stageId } as never);
+    expect(approve).toMatchObject({ ok: false, message: expect.stringMatching(/approve is a tap on the card/) });
+    expect(b.d.seen).toEqual([]);
+    const reply = await sendControl(path, { action: 'deny', jobId: job.id, stageId: job.stageId });
+    expect(reply.ok).toBe(true);
+    expect(b.d.seen.map((e) => [e.type, e.payload])).toEqual([['approval.denied', { jobId: job.id, kind: 'revert', stageId: job.stageId, via: 'host' }]]);
+  });
+
   it('refuses a deny for another stage, and anything for a job not waiting', async () => {
     const fake = await startFake();
     const path = join(shortDir(), 'c.sock');

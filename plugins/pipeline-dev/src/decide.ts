@@ -87,7 +87,7 @@ export function checksFeedback(out: StageOutput): string {
     ...(shown.length ? ['', 'Failing checks:', ...shown, ...more] : []),
     '',
     'CI runs on the pull request merged with the latest base branch, so a change that landed on the base since this job started can break it even when the branch passes on its own.',
-    'The worktree now holds the latest base merged in. Find what the failing checks run, run it here, and fix the cause. The next test stage runs on the branch merged with the latest base.',
+    'The worktree holds the base as of the last sync, which may be older than what CI used. Find what the failing checks run and fix the cause; if it comes from a newer base change you cannot see here, write the change so it does not depend on it. The next test stage runs on the branch merged with the latest base.',
   ].join('\n');
 }
 

@@ -158,7 +158,8 @@ only from the config file. A plan, an issue or a PR can never name one.
 - **A failed deploy is offered a revert too.** When the host says the build of this commit failed, main can no longer deploy until it
   is fixed. The offer still needs a tap.
 - **The revert runs locally, in its own worktree.** It reuses the fetch, identity and push code and the `@bulig/git` hardening that
-  sync already uses. GitHub's revert API was not chosen because it gives no list of conflicting files.
+  sync already uses. GitHub's revert API (the GraphQL `revertPullRequest`
+  mutation) was not chosen because it gives no list of conflicting files.
 - **Eyes has no enforce mode.** The gates warn first and enforce after a soak (ADR 0013). Eyes never acts without a tap, so it has
   nothing to enforce.
 

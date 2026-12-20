@@ -122,9 +122,9 @@ A capability is a name. The plugin lists it in `needs`, the config lists it unde
 | `gh.pr` | github | Open and merge pull requests. | Nothing. Experimental. |
 | `channel.send:<channel>` | channels (`terminal`, `telegram`) | Send messages to that channel. | Nothing. Experimental. A scope matches exactly: `channel.send:terminal` does not cover `channel.send:telegram`. |
 
-The three capabilities the kernel enforces are frozen. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
+Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
 
-`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable. Anyone may subscribe to a gated event.
+`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested`, which is experimental like its capability. Anyone may subscribe to a gated event.
 
 ## 6. Events
 
@@ -155,7 +155,7 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 
 | Event | Needs | Payload | Status |
 |---|---|---|---|
-| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string, summary: string, scope?: string[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. Kind `revert` (added in `1.0.0-rc.8`, ADR 0015) asks to open a revert PR after a failed live check; `url` is the merged PR and `headSha` the merge commit. |
+| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string, summary: string, scope?: string[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. Kind `revert` (added in `1.0.0-rc.8`, ADR 0015) asks to open a revert PR after a failed live check or a deploy the host reported as failed; `url` is the merged PR and `headSha` the merge commit. |
 | `approval.granted` | `approval.grant` | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string }` | stable. `stageId` names the question being answered. |
 | `approval.denied` | `approval.grant` | `{ jobId, kind?, stageId?: string }` | stable. `kind` is optional: the terminal channel denies without it. |
 | `cancel.requested` | `approval.grant` | `{ jobId }` | stable |

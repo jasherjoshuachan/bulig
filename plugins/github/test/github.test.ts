@@ -2241,6 +2241,32 @@ describe('revert.requested', () => {
     expect(existsSync(half)).toBe(false);
   });
 
+  it('refuses a revert worktree path that is a symlink, and removes nothing it points at', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h);
+    const other = join(h.repo, '.worktrees', 'other');
+    git(h.repo, 'worktree', 'add', '-q', '-b', 'someone-else', other, 'main');
+    writeFileSync(join(other, 'work.txt'), 'uncommitted work\n');
+    symlinkSync(other, join(h.repo, '.worktrees', `${h.job.id}-revert`));
+    ask(h, sha);
+    await h.waitFor('revert.failed');
+    expect(readFileSync(join(other, 'work.txt'), 'utf8')).toBe('uncommitted work\n');
+    expect(git(h.repo, 'worktree', 'list')).toContain(other);
+    expect(git(h.repo, 'branch', '--list', 'someone-else')).not.toBe('');
+    expect(remoteHas(h, branchOf(h))).toBe(false);
+  });
+
+  it('reverts a merge whose file name starts with a space', async () => {
+    const h = await setup();
+    const sha = landMerge(h, { ' lead.txt': 'x\n' });
+    await approve(h);
+    ask(h, sha);
+    await h.waitFor('revert.opened');
+    const names = execFileSync('git', ['diff', '--name-only', '-z', `${branchOf(h)}^`, branchOf(h)], { cwd: h.origin, encoding: 'utf8' });
+    expect(names).toBe(' lead.txt\0');
+  });
+
   it('runs no hook the repo carries (hooks are off for kernel git)', async () => {
     const h = await setup();
     const sha = landMerge(h);

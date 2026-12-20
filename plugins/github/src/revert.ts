@@ -38,6 +38,11 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
     if (r.code !== 0) throw new RevertError(`${what} failed (exit ${r.code}): ${clipText((r.stderr || r.stdout).trim(), 500)}`);
     return r.stdout.trim();
   };
+  // For -z output: file names may start or end with spaces, so nothing is trimmed.
+  const mustRaw = (what: string, r: ExecResult): string => {
+    must(what, r);
+    return r.stdout;
+  };
 
   return async (event: BuligEvent): Promise<void> => {
     const p = (event.payload ?? {}) as Record<string, unknown>;
@@ -47,7 +52,8 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
     // Leave nothing behind locally: the worktree and the local branch. The branch on origin stays (the PR needs it).
     const clean = async () => {
       if (!repoPath || !cwd) return;
-      if (existsSync(cwd)) await runGit(repoPath, ['worktree', 'remove', '--force', cwd]);
+      // Twice --force: a crash during `worktree add` leaves the worktree locked, and one --force will not remove a locked one.
+      if (existsSync(cwd)) await runGit(repoPath, ['worktree', 'remove', '--force', '--force', cwd]);
       await runGit(repoPath, ['worktree', 'prune']);
       if (branch) await runGit(repoPath, ['branch', '-D', branch]); // already gone is fine
     };
@@ -96,8 +102,10 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`revert PR #${closed.number} for this merge was closed without merging, so no new one was opened`);
       }
 
-      cwd = join(repoPath, '.worktrees', `${jobId}-revert`);
-      assertPlainWorktree(repoPath, cwd);
+      // Checked before it is kept: clean() force-removes `cwd`, so a path that fails the check (a planted symlink) must never reach it.
+      const path = join(repoPath, '.worktrees', `${jobId}-revert`);
+      assertPlainWorktree(repoPath, path);
+      cwd = path;
       // A half-made revert from before a restart: start over.
       await clean();
 
@@ -109,7 +117,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       if (onBase.code !== 0) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} is not on ${baseRef}, so there is nothing to revert there`);
       const parents = must('git rev-list', await runGit(repoPath, ['rev-list', '--parents', '-n', '1', mergeSha])).split(/\s+/).slice(1);
       if (parents.length !== 1) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} has ${parents.length} parents; only a squash merge (one parent) is reverted`);
-      const merged = nul(must('git diff-tree', await runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', '--no-renames', mergeSha])));
+      const merged = nul(mustRaw('git diff-tree', await runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', '--no-renames', mergeSha])));
 
       // A push that went out before a crash, with no PR after it: that branch is ours (the name is unique to this job and merge).
       const remoteBranch = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
@@ -129,7 +137,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         );
       }
       // The revert must touch exactly what the merge touched.
-      const changed = nul(must('git diff', await runGit(cwd, ['diff', '--name-only', '-z', '--no-renames', 'HEAD^', 'HEAD'])));
+      const changed = nul(mustRaw('git diff', await runGit(cwd, ['diff', '--name-only', '-z', '--no-renames', 'HEAD^', 'HEAD'])));
       const a = [...new Set(merged)].sort();
       const b = [...new Set(changed)].sort();
       if (a.length !== b.length || a.some((x, i) => x !== b[i])) {

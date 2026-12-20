@@ -24,6 +24,12 @@ Group=bulig
 # (and only this one) writable.
 StateDirectory=bulig
 StateDirectoryMode=0700
+# /run/bulig, for serve's host control socket (#104: `bulig resend` and `bulig deny` from the host; it never approves). systemd makes it
+# bulig:bulig 0700 at start and removes it at stop, so a socket file never outlives serve and only bulig (and root) can reach it. It is the
+# one writable place under /run (ProtectSystem=strict). Unused until "controlSocket": "/run/bulig/control.sock" is set in the channel-telegram
+# config (RUNBOOK).
+RuntimeDirectory=bulig
+RuntimeDirectoryMode=0700
 # Read-only, root-owned. The kernel reads its config from the credential below, so nothing in the working directory matters.
 WorkingDirectory=/opt/bulig/current
 # Everything the kernel reads from outside its own folder comes in as a credential: a root-only file (0600), one thing each, found in

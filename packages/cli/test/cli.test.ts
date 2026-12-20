@@ -44,7 +44,8 @@ function world(configOverride: Record<string, unknown> = {}) {
   git(repo, 'commit', '-m', 'init');
   git(repo, 'push', '-u', 'origin', 'main');
 
-  writeFileSync(join(root, 'gh-state.json'), '{}');
+  // The PR's checks pass at once, so the merge card goes out without waiting for checks to appear.
+  writeFileSync(join(root, 'gh-state.json'), JSON.stringify({ checks: [{ name: 'ci', bucket: 'pass' }] }));
   process.env.FAKE_GH_STATE = join(root, 'gh-state.json');
 
   const config = {

@@ -62,7 +62,8 @@ export function makeWorld() {
   execFileSync('git', ['clone', '-q', origin, clone], { stdio: 'ignore' });
   const ghState = join(root, 'gh-state.json');
   const ghLog = join(root, 'gh-log.jsonl');
-  writeFileSync(ghState, JSON.stringify({ log: ghLog }));
+  // The PR's checks pass at once, so the merge card goes out without waiting for checks to appear.
+  writeFileSync(ghState, JSON.stringify({ log: ghLog, checks: [{ name: 'ci', bucket: 'pass' }] }));
   writeFileSync(ghLog, '');
   return { root, origin, repo, clone, ghState, ghLog, workdir: join(root, 'mac', 'work') };
 }

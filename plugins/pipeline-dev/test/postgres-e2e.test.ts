@@ -34,7 +34,7 @@ describePg('pipeline-dev on PostgresStore', () => {
 
   const create = (k: Awaited<ReturnType<typeof rig>>['k']) => k.jobs.create({ repo: '/repo', title: 'Add multiply', body: 'Add src/multiply.js' });
 
-  it('runs a whole job: create, plan, approval, build, test, docs, review, PR, approval, merge', async () => {
+  it('runs a whole job: create, plan, approval, build, sync, test, docs, review, PR, checks, approval, merge', async () => {
     const r = await rig();
     await r.k.start();
     await settle(r.k);
@@ -54,8 +54,8 @@ describePg('pipeline-dev on PostgresStore', () => {
     expect((await r.k.jobs.get(job.id))!.status).toBe('done');
     expect(r.github.at(-1)!.type).toBe('merge.requested');
     expect(await stageNames(r.k, job.id)).toEqual([
-      'worktree:passed', 'plan:passed', 'critique:passed', 'approve-plan:passed', 'build:passed',
-      'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'approve-merge:passed', 'merge:passed',
+      'worktree:passed', 'plan:passed', 'critique:passed', 'approve-plan:passed', 'build:passed', 'sync:passed',
+      'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'checks:passed', 'approve-merge:passed', 'merge:passed',
     ]);
 
     // The log is in order and complete: seq only goes up, and the job's story reads start to finish.

@@ -33,8 +33,13 @@ export interface PipelineConfig {
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
-/** Stages that can leave half-written files behind if the process dies in them. */
-const EDITING = new Set(['build', 'test', 'docs', 'reset']);
+/** Stages that can leave half-written files behind if the process dies in them. A sync cut off mid-merge leaves a half-done merge. */
+const EDITING = new Set(['build', 'sync', 'test', 'docs', 'reset']);
+/**
+ * Stages with no process behind them that writes into the worktree: a person's approval, and the wait for the PR's checks (the
+ * github plugin only reads GitHub). They do not hold up the cleanup of a job that ended.
+ */
+const idleWhileRunning = (name: string) => name.startsWith('approve-') || name === 'checks';
 const STRONG = new Set<ClaudeStage>(['plan', 'critique', 'review']);
 const MAX_PROMPT_TEXT = 12_000;
 
@@ -51,7 +56,7 @@ export default definePlugin({
     name: 'pipeline-dev',
     version: '0.1.0',
     sdk: '1',
-    description: 'The dev pipeline: plan, critique, approve, build, test, docs, commit, review, PR, approve, merge.',
+    description: 'The dev pipeline: plan, critique, approve, build, sync with the base, test, docs, commit, review, PR, checks, approve, merge.',
     provides: { stages: ['plan', 'critique', 'build', 'test', 'review', 'docs'] },
     subscribes: [
       'kernel.started',
@@ -71,13 +76,29 @@ export default definePlugin({
       'stage.failed',
       'approval.granted',
       'approval.denied',
+      'sync.done',
+      'sync.failed',
       'pr.opened',
       'pr.failed',
+      'checks.passed',
+      'checks.failed',
       'pr.merged',
       'merge.refused',
       'merge.failed',
     ],
-    emits: ['worktree.requested', 'worktree.reset.requested', 'worktree.cleanup.requested', 'commit.requested', 'stage.requested', 'approval.requested', 'pr.requested', 'merge.requested', 'pipeline.failed'],
+    emits: [
+      'worktree.requested',
+      'worktree.reset.requested',
+      'worktree.cleanup.requested',
+      'commit.requested',
+      'sync.requested',
+      'stage.requested',
+      'approval.requested',
+      'pr.requested',
+      'checks.requested',
+      'merge.requested',
+      'pipeline.failed',
+    ],
     needs: ['merge.request', 'jobs.write'],
   },
   register(ctx: PluginContext) {
@@ -142,8 +163,8 @@ export default definePlugin({
       const job = await ctx.jobs.get(jobId);
       if (!job || (job.status !== 'failed' && job.status !== 'cancelled')) return;
       const stages = await ctx.jobs.stages(jobId);
-      // A stage waiting for a person has no process behind it, so it does not hold the cleanup up.
-      if (stages.some((s) => s.status === 'running' && !s.name.startsWith('approve-'))) return;
+      // A stage waiting for a person, or for the PR's checks, has no process behind it that writes here, so it does not hold the cleanup up.
+      if (stages.some((s) => s.status === 'running' && !idleWhileRunning(s.name))) return;
       // A worktree stage whose close timed out is failed but still carries its branch (a stage that failed to make one has none).
       const branch = outputOf(lastOf(stages.filter((s) => !outputOf(s).interrupted), 'worktree') ?? ({ output: null } as Stage)).branch;
       if (typeof branch !== 'string' || !branch) return;
@@ -331,7 +352,7 @@ export default definePlugin({
           if (job.status !== 'cancelled') await ctx.jobs.setStatus(job.id, 'cancelled');
           return;
         case 'fail':
-          return await fail(job.id, action.reason, action.outOfScope ? { outOfScope: action.outOfScope } : {});
+          return await fail(job.id, action.reason, { ...(action.outOfScope && { outOfScope: action.outOfScope }), ...(action.checks?.length && { checks: action.checks }) });
         case 'worktree': {
           const opened = await ctx.jobs.startStage(job.id, 'worktree');
           const branch = `${prefix}/${slug(job.title)}-${job.id.slice(0, 8)}`;
@@ -382,6 +403,9 @@ export default definePlugin({
           } else {
             const pr = outputOf(lastOf(stages, 'pr')!);
             const review = textOf(stages, 'review');
+            const checks = outputOf(lastOf(stages, 'checks') ?? ({ output: null } as Stage));
+            const count = typeof checks.count === 'number' ? checks.count : undefined;
+            const checked = count === undefined ? '' : count === 0 ? 'Checks: none on the PR (allowNoChecks is on).\n\n' : `Checks: ${count} passed.\n\n`;
             await announce(
               'approval.requested',
               {
@@ -391,7 +415,7 @@ export default definePlugin({
                 url: pr.url,
                 headSha: pr.headSha,
                 summary: clip(
-                  `${action.renewed ? 'The last merge was refused. Approve again to retry.\n\n' : ''}${withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review']), `REVIEW\n${review}`)}`,
+                  `${action.renewed ? 'The last merge was refused. Approve again to retry.\n\n' : ''}${withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review']), `${checked}REVIEW\n${review}`)}`,
                   4000,
                 ),
               },
@@ -419,6 +443,19 @@ export default definePlugin({
           ].join('\n\n');
           // expectSha is the commit the reviewer saw. The github plugin opens the PR only if HEAD is exactly that.
           await announceStage(opened, 'pr.requested', { cwd: String(wt.cwd), branch: String(wt.branch), title: job.title, body, expectSha: String(reviewed.sha) }, job.id);
+          return;
+        }
+        case 'sync': {
+          const wt = outputOf(lastOf(stages, 'worktree')!);
+          const opened = await ctx.jobs.startStage(job.id, 'sync');
+          await announceStage(opened, 'sync.requested', { cwd: String(wt.cwd) }, job.id);
+          return;
+        }
+        case 'checks': {
+          const wt = outputOf(lastOf(stages, 'worktree')!);
+          const pr = outputOf(lastOf(stages, 'pr')!);
+          const opened = await ctx.jobs.startStage(job.id, 'checks');
+          await announceStage(opened, 'checks.requested', { cwd: String(wt.cwd), number: pr.number, headSha: pr.headSha }, job.id);
           return;
         }
         case 'merge': {
@@ -731,6 +768,60 @@ export default definePlugin({
         const error = (e.payload as { error?: string }).error ?? 'unknown';
         await finish(s, 'failed', { error });
         await fail(e.jobId, `pr failed: ${error}`);
+      });
+    });
+
+    // The latest base was merged into the branch, or it was in it already. A conflict fails the job (decide names the files).
+    ctx.on('sync.done', (e) => {
+      return guard(e.jobId, async () => {
+        const s = e.jobId && await runningStage(e.jobId, 'sync');
+        if (!e.jobId || !s) return;
+        const p = (e.payload ?? {}) as { merged?: unknown; sha?: unknown; base?: unknown };
+        await finish(s, 'passed', {
+          merged: p.merged === true,
+          ...(typeof p.sha === 'string' && { sha: p.sha }),
+          ...(typeof p.base === 'string' && { base: p.base }),
+        });
+        await advance(e.jobId);
+      });
+    });
+
+    ctx.on('sync.failed', (e) => {
+      return guard(e.jobId, async () => {
+        const s = e.jobId && await runningStage(e.jobId, 'sync');
+        if (!e.jobId || !s) return;
+        const p = (e.payload ?? {}) as { error?: unknown; conflicts?: unknown };
+        const conflicts = lines(p.conflicts, 200, 300);
+        await finish(s, 'failed', { error: typeof p.error === 'string' && p.error ? p.error : 'unknown', ...(conflicts.length && { conflicts }) });
+        await advance(e.jobId);
+      });
+    });
+
+    ctx.on('checks.passed', (e) => {
+      return guard(e.jobId, async () => {
+        const s = e.jobId && await runningStage(e.jobId, 'checks');
+        if (!e.jobId || !s) return;
+        const count = (e.payload as { count?: unknown } | null)?.count;
+        await finish(s, 'passed', { count: typeof count === 'number' ? count : 0 });
+        await advance(e.jobId);
+      });
+    });
+
+    // Failing checks go back to the build stage while the budget lasts; any other failure ends the job. decide() says which.
+    ctx.on('checks.failed', (e) => {
+      return guard(e.jobId, async () => {
+        const s = e.jobId && await runningStage(e.jobId, 'checks');
+        if (!e.jobId || !s) return;
+        const p = (e.payload ?? {}) as { reason?: unknown; kind?: unknown; failing?: unknown };
+        const kind = p.kind === 'failing' || p.kind === 'pending' || p.kind === 'nochecks' ? p.kind : 'error';
+        const failing = (Array.isArray(p.failing) ? p.failing : []).slice(0, 50).flatMap((c) => {
+          const name = (c as { name?: unknown } | null)?.name;
+          const link = (c as { link?: unknown } | null)?.link;
+          return typeof name === 'string' && name ? [{ name: shortLine(name, 200), ...(typeof link === 'string' && link && { link: shortLine(link, 500) }) }] : [];
+        });
+        const reason = typeof p.reason === 'string' && p.reason ? shortLine(p.reason, 1000) : 'unknown';
+        await finish(s, 'failed', { kind, reason, ...(failing.length && { failing }) });
+        await advance(e.jobId);
       });
     });
 

@@ -7,6 +7,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
+import { changedPathsSince, resolveBaseCommit } from '@bulig/git';
 import github, { checksFromApi, judgeChecks, type CheckRunEntry, type StatusEntry } from '../src/index.ts';
 
 /** The scope the older tests commit under: every file they write is a .txt file. */
@@ -41,6 +42,12 @@ function repos() {
   return { root, origin, repo };
 }
 
+/** Every event the github plugin answers with. The test driver listens to all of them. */
+const ANSWERS = [
+  'worktree.ready', 'worktree.failed', 'worktree.cleaned', 'worktree.cleanup.failed', 'worktree.reset.done', 'worktree.reset.failed', 'commit.done', 'commit.failed',
+  'sync.done', 'sync.failed', 'pr.opened', 'pr.failed', 'checks.passed', 'checks.failed', 'pr.merged', 'merge.refused', 'merge.failed',
+];
+
 /** `store` wraps the kernel's SQLite store, for tests that need slow or stuck store calls. */
 async function setup(
   config: Record<string, unknown> = {},
@@ -62,12 +69,12 @@ async function setup(
       version: '0.1.0',
       sdk: '1',
       description: 'test driver',
-      subscribes: ['worktree.ready', 'worktree.failed', 'worktree.cleaned', 'worktree.cleanup.failed', 'worktree.reset.done', 'worktree.reset.failed', 'commit.done', 'commit.failed', 'pr.opened', 'pr.failed', 'pr.merged', 'merge.refused', 'merge.failed'],
-      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'pr.requested', 'merge.requested'],
+      subscribes: ANSWERS,
+      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
       needs: ['merge.request'],
     },
     register(ctx) {
-      for (const t of ['worktree.ready', 'worktree.failed', 'worktree.cleaned', 'worktree.cleanup.failed', 'worktree.reset.done', 'worktree.reset.failed', 'commit.done', 'commit.failed', 'pr.opened', 'pr.failed', 'pr.merged', 'merge.refused', 'merge.failed']) {
+      for (const t of ANSWERS) {
         ctx.on(t, (e) => void seen.push(e));
       }
       fire = (type, payload, jobId) => ctx.emit(type, payload, jobId);
@@ -84,10 +91,11 @@ async function setup(
   });
   await k.start();
   const job = (await k.jobs.create({ repo, title: 'x' }));
-  const waitFor = async (type: string) => {
+  // The nth event of a type (1 based), for a test that asks the same thing twice.
+  const waitFor = async (type: string, nth = 1) => {
     const end = Date.now() + 10000;
     for (;;) {
-      const hit = seen.find((e) => e.type === type);
+      const hit = seen.filter((e) => e.type === type)[nth - 1];
       if (hit) return hit;
       if (Date.now() > end) throw new Error(`timed out waiting for ${type}; saw ${seen.map((e) => e.type)}`);
       await new Promise((r) => setTimeout(r, 15));
@@ -1132,6 +1140,304 @@ describe('merge.requested', () => {
 });
 
 const FLAKY_GIT = fileURLToPath(new URL('./fixtures/flaky-git.mjs', import.meta.url));
+
+/** Someone else lands a commit on origin's main, from a clone of their own. Returns the new tip. */
+function landOnMain(h: { root: string; origin: string }, rel: string, text: string): string {
+  const other = join(h.root, `other-${Math.random().toString(36).slice(2, 10)}`);
+  execFileSync('git', ['clone', '-q', h.origin, other], { stdio: 'ignore' });
+  git(other, 'config', 'user.email', 'other@example.com');
+  git(other, 'config', 'user.name', 'Other');
+  mkdirSync(join(other, rel, '..'), { recursive: true });
+  writeFileSync(join(other, rel), text);
+  git(other, 'add', '-A');
+  git(other, 'commit', '-m', `land ${rel}`);
+  git(other, 'push', '-q', 'origin', 'main');
+  return git(other, 'rev-parse', 'HEAD');
+}
+
+/** A worktree with one committed job file (new.txt) in it. */
+async function jobWithCommit(h: Awaited<ReturnType<typeof setup>>, branch = 'bulig/sync-1') {
+  h.fire('worktree.requested', { repoPath: h.repo, branch });
+  const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+  writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+  h.fire('commit.requested', { cwd, message: 'Add new.txt', scope: SCOPE_TXT });
+  const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+  return { cwd, branch, sha };
+}
+
+describe('sync.requested', () => {
+  it('does nothing when the latest base is already in the branch', async () => {
+    const h = await setup();
+    const { cwd, sha } = await jobWithCommit(h);
+    h.fire('sync.requested', { cwd });
+    const done = (await h.waitFor('sync.done')).payload as { merged: boolean; base: string; sha?: string };
+    expect(done).toEqual({ merged: false, base: git(h.origin, 'rev-parse', 'main') });
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('fetches and merges a base that moved, with the plugin\'s commit identity, and says which commit it merged', async () => {
+    const h = await setup({ authorName: 'Bulig Bot', authorEmail: 'bot@example.test' });
+    const { cwd, sha } = await jobWithCommit(h);
+    const tip = landOnMain(h, 'docs/other.md', 'from main\n');
+    h.fire('sync.requested', { cwd });
+    const done = (await h.waitFor('sync.done')).payload as { merged: boolean; base: string; sha: string };
+    expect(done).toMatchObject({ merged: true, base: tip });
+    expect(done.sha).toBe(git(cwd, 'rev-parse', 'HEAD'));
+    expect(git(cwd, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toEqual([done.sha, sha, tip]);
+    expect(git(cwd, 'log', '-1', '--format=%an <%ae>|%cn <%ce>')).toBe('Bulig Bot <bot@example.test>|Bulig Bot <bot@example.test>');
+    expect(git(cwd, 'log', '-1', '--format=%s')).toMatch(/^Merge origin\/\S+ \([0-9a-f]{7}\) into the job branch$/);
+    expect(existsSync(join(cwd, 'docs', 'other.md'))).toBe(true);
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+    // Asked again (a restart), it finds the base already in and makes no second merge.
+    h.fire('sync.requested', { cwd });
+    expect((await h.waitFor('sync.done', 2)).payload).toEqual({ merged: false, base: tip });
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(done.sha);
+  });
+
+  it('after a merge that brought in files outside the scope, the next commit still passes the scope guard and holds only the job\'s files; the reviewer diff and a worker patch see only the job\'s files too', async () => {
+    const h = await setup();
+    const { cwd } = await jobWithCommit(h);
+    const tip = landOnMain(h, 'docs/other.md', 'from main\n');
+    h.fire('sync.requested', { cwd });
+    expect(((await h.waitFor('sync.done')).payload as { merged: boolean }).merged).toBe(true);
+
+    writeFileSync(join(cwd, 'more.txt'), 'more\n');
+    h.fire('commit.requested', { cwd, message: 'Add more.txt', scope: SCOPE_TXT, stageId: 'test-stage-1' });
+    const done = (await h.waitFor('commit.done', 2)).payload as { sha: string; base: string; outOfScope?: string[] };
+    expect(done.outOfScope).toBeUndefined();
+    expect(h.seen.some((e) => e.type === 'commit.failed')).toBe(false);
+    expect(git(cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', done.sha)).toBe('more.txt');
+    // The base the reviewer diffs against is main's tip now, so the review sees the job's two files and nothing of main's.
+    expect(done.base).toBe(tip);
+    expect(git(cwd, 'diff', '--name-only', done.base, done.sha).split('\n')).toEqual(['more.txt', 'new.txt']);
+    // A remote worker gets a patch against the same base.
+    const base = await resolveBaseCommit(cwd);
+    expect(base).toBe(tip);
+    expect((await changedPathsSince(cwd, base)).paths.sort()).toEqual(['more.txt', 'new.txt']);
+    // A repeated request for the same attempt reads its commit's own files, not the merge's.
+    h.fire('commit.requested', { cwd, message: 'Add more.txt', scope: SCOPE_TXT, stageId: 'test-stage-1' });
+    expect(((await h.waitFor('commit.done', 3)).payload as { sha: string }).sha).toBe(done.sha);
+  });
+
+  it('a conflict is aborted cleanly: it names the files, leaves no half-done merge, and the branch is where it was', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/sync-c' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'a.txt'), 'the job says this\n');
+    h.fire('commit.requested', { cwd, message: 'Change a.txt', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    landOnMain(h, 'a.txt', 'main says something else\n');
+    h.fire('sync.requested', { cwd });
+    const failed = (await h.waitFor('sync.failed')).payload as { error: string; conflicts: string[] };
+    expect(failed.conflicts).toEqual(['a.txt']);
+    expect(failed.error).toMatch(/conflicts in a\.txt/);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+    expect(() => git(cwd, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')).toThrow();
+    expect(readFileSync(join(cwd, 'a.txt'), 'utf8')).toBe('the job says this\n');
+  });
+
+  it('passes as a no-op in a repo with no origin, and fetches nothing', async () => {
+    const h = await setup();
+    git(h.repo, 'remote', 'remove', 'origin');
+    const { cwd, sha } = await jobWithCommit(h);
+    h.fire('sync.requested', { cwd });
+    expect((await h.waitFor('sync.done')).payload).toEqual({ merged: false });
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('refuses to merge into a worktree with uncommitted changes', async () => {
+    const h = await setup();
+    const { cwd, sha } = await jobWithCommit(h);
+    landOnMain(h, 'docs/other.md', 'from main\n');
+    writeFileSync(join(cwd, 'stray.txt'), 'never committed\n');
+    h.fire('sync.requested', { cwd });
+    const failed = (await h.waitFor('sync.failed')).payload as { error: string; conflicts?: string[] };
+    expect(failed.error).toMatch(/never committed/);
+    expect(failed.conflicts).toBeUndefined();
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('fails when the fetch fails for a reason that will not pass', async () => {
+    const h = await setup();
+    const { cwd } = await jobWithCommit(h);
+    git(h.repo, 'remote', 'set-url', 'origin', join(h.root, 'does-not-exist.git'));
+    h.fire('sync.requested', { cwd });
+    expect(((await h.waitFor('sync.failed')).payload as { error: string }).error).toMatch(/git fetch failed/);
+  });
+
+  it('a restart\'s reset clears a merge that was cut off halfway', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/sync-r' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'a.txt'), 'the job says this\n');
+    h.fire('commit.requested', { cwd, message: 'Change a.txt', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    landOnMain(h, 'a.txt', 'main says something else\n');
+    // What a process that died mid-merge leaves behind: a merge in progress, with a conflict in the tree.
+    git(cwd, 'fetch', '-q', 'origin');
+    expect(() => git(cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'merge', '--no-edit', 'origin/main')).toThrow();
+    expect(git(cwd, 'rev-parse', '--verify', 'MERGE_HEAD')).toMatch(/^[0-9a-f]{40}$/);
+    h.fire('worktree.reset.requested', { cwd });
+    await h.waitFor('worktree.reset.done');
+    expect(() => git(cwd, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')).toThrow();
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+});
+
+describe('checks.requested', () => {
+  const ask = (h: Awaited<ReturnType<typeof setup>>, pr: { cwd: string; number: number; headSha: string }) =>
+    h.fire('checks.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+
+  it('says the checks passed, with how many, and never merges', async () => {
+    const h = await setup();
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }, { name: 'lint', bucket: 'skipping' }], statuses: [{ context: 'vercel', state: 'success' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 3 });
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('names failing checks and their links', async () => {
+    const h = await setup();
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'unit', bucket: 'fail', link: 'https://example.test/runs/3' }, { name: 'lint', bucket: 'pass' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.failed')).payload).toEqual({ kind: 'failing', reason: 'checks failing: unit', failing: [{ name: 'unit', link: 'https://example.test/runs/3' }] });
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('waits for pending checks and passes when they turn green', async () => {
+    const h = await setup({ checksPollMs: 20, checksWaitMs: 10_000 });
+    const pr = await openPr(h);
+    const pending = [{ name: 'ci', bucket: 'pending' }];
+    h.setState({ log: join(h.root, 'gh.log'), checksSequence: [pending, pending, [{ name: 'ci', bucket: 'pass' }]] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
+    expect(h.calls().filter((c) => readsChecks(c)).length).toBe(3);
+  });
+
+  it('fails as pending when the checks are still running when the wait runs out', async () => {
+    const h = await setup({ checksPollMs: 20, checksWaitMs: 300 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed.kind).toBe('pending');
+    expect(failed.reason).toMatch(/^checks still pending after 0 minutes: ci/);
+  });
+
+  it('waits for checks to show up on a new head before it counts as having none', async () => {
+    const h = await setup({ checksPollMs: 20, checksGraceMs: 5000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checksSequence: [[], [], [{ name: 'ci', bucket: 'pass' }]] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
+  });
+
+  it('no checks at all, with allowNoChecks off: fails as nochecks once the grace has run out', async () => {
+    const h = await setup({ checksPollMs: 20, checksGraceMs: 200 });
+    const pr = await openPr(h);
+    const t0 = Date.now();
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed.kind).toBe('nochecks');
+    expect(failed.reason).toMatch(/no checks and allowNoChecks is off/);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+    expect(h.calls().filter((c) => readsChecks(c)).length).toBeGreaterThan(1);
+  });
+
+  it('no checks at all, with allowNoChecks on: passes with a count of 0 once the grace has run out', async () => {
+    const h = await setup({ checksPollMs: 20, checksGraceMs: 100, allowNoChecks: true });
+    const pr = await openPr(h);
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 0 });
+  });
+
+  it('an incomplete read is never judged: it is read again, and is an error when the wait runs out', async () => {
+    const h = await setup({ checksPollMs: 20, checksWaitMs: 300 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }], runsTotal: 5 });
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed).toMatchObject({ kind: 'error' });
+    expect(failed.reason).toMatch(/checks read incomplete: GitHub reported 5 check runs/);
+    expect(h.calls().filter((c) => readsChecks(c)).length).toBeGreaterThan(1);
+  });
+
+  it('fails as an error when checks cannot be read after the retries', async () => {
+    const h = await setup({ tries: 2, retryDelayMs: 5 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checksErrorFirst: 99 });
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed.kind).toBe('error');
+    expect(failed.reason).toMatch(/^could not read checks: HTTP 502/);
+  });
+
+  it('fails as an error when the PR head is not the commit the job pushed', async () => {
+    const h = await setup();
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }], headRefOid: 'f'.repeat(40) });
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed.kind).toBe('error');
+    expect(failed.reason).toMatch(/PR head moved/);
+    expect(h.calls().some((c) => readsChecks(c))).toBe(false);
+  });
+
+  it('stops waiting at once when the job is cancelled, and says nothing', async () => {
+    const h = await setup({ checksPollMs: 20, checksWaitMs: 60_000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+    ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 2);
+    (await h.k.jobs.setStatus(h.job.id, 'cancelled'));
+    await new Promise((r) => setTimeout(r, 150));
+    const polls = h.calls().filter((c) => readsChecks(c)).length;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(h.calls().filter((c) => readsChecks(c)).length).toBe(polls);
+    expect(h.seen.some((e) => e.type === 'checks.passed' || e.type === 'checks.failed')).toBe(false);
+  });
+
+  it('stops waiting when the plugin stops, and says nothing (a restart waits again)', async () => {
+    const h = await setup({ checksPollMs: 20, checksWaitMs: 60_000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+    ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 2);
+    await h.k.stop();
+    const polls = h.calls().filter((c) => readsChecks(c)).length;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(h.calls().filter((c) => readsChecks(c)).length).toBe(polls);
+    expect(h.seen.some((e) => e.type === 'checks.passed' || e.type === 'checks.failed')).toBe(false);
+  });
+});
+
+describe('a second PR request after a rebuild', () => {
+  it('pushes the new commits to the existing PR without a force push, and returns that PR with the new head', async () => {
+    const h = await setup();
+    const first = await openPr(h);
+    expect(git(h.origin, 'rev-parse', first.branch)).toBe(first.headSha);
+    // The rebuild round: the base moved, it was merged in, and a new commit was made on top.
+    landOnMain(h, 'docs/other.md', 'from main\n');
+    h.fire('sync.requested', { cwd: first.cwd });
+    await h.waitFor('sync.done');
+    writeFileSync(join(first.cwd, 'fix.txt'), 'the fix\n');
+    h.fire('commit.requested', { cwd: first.cwd, message: 'Fix', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done', 2)).payload as { sha: string };
+    // GitHub says the PR for this branch already exists.
+    h.setState({ log: join(h.root, 'gh.log'), createExists: true });
+    h.fire('pr.requested', { cwd: first.cwd, branch: first.branch, title: 'Add new.txt', body: 'because', expectSha: sha });
+    const second = (await h.waitFor('pr.opened', 2)).payload as { url: string; number: number; headSha: string };
+    expect(second).toEqual({ url: first.url, number: first.number, headSha: sha });
+    expect(h.seen.some((e) => e.type === 'pr.failed')).toBe(false);
+    // origin's branch moved forward: the first head is still in its history, so nothing was rewritten.
+    expect(git(h.origin, 'rev-parse', first.branch)).toBe(sha);
+    expect(() => git(h.origin, 'merge-base', '--is-ancestor', first.headSha, first.branch)).not.toThrow();
+  });
+});
 
 describe('temporary failures', () => {
   const flaky = async (failFirst: number, message?: string) => {

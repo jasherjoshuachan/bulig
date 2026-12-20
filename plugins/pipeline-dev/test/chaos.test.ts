@@ -49,8 +49,8 @@ function githubPlugin(server: FakeGithubServer): Plugin {
       version: '0.1.0',
       sdk: '1',
       description: 'test github',
-      subscribes: ['worktree.requested', 'worktree.reset.requested', 'worktree.cleanup.requested', 'commit.requested', 'pr.requested', 'merge.requested'],
-      emits: ['worktree.ready', 'worktree.reset.done', 'worktree.cleaned', 'commit.done', 'pr.opened', 'pr.merged'],
+      subscribes: ['worktree.requested', 'worktree.reset.requested', 'worktree.cleanup.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
+      emits: ['worktree.ready', 'worktree.reset.done', 'worktree.cleaned', 'commit.done', 'sync.done', 'pr.opened', 'checks.passed', 'pr.merged'],
     },
     register(ctx) {
       ctx.on('worktree.requested', (e) => ctx.emit('worktree.ready', { cwd: `/fake/wt/${e.jobId}`, branch: (e.payload as { branch: string }).branch }, e.jobId));
@@ -65,6 +65,8 @@ function githubPlugin(server: FakeGithubServer): Plugin {
         const number = server.create((e.payload as { branch: string }).branch);
         ctx.emit('pr.opened', { url: `https://example.test/pull/${number}`, number, headSha: 'abc1234' }, e.jobId);
       });
+      ctx.on('sync.requested', (e) => ctx.emit('sync.done', { merged: false, base: 'ba5e000' }, e.jobId));
+      ctx.on('checks.requested', (e) => ctx.emit('checks.passed', { count: 1 }, e.jobId));
       ctx.on('merge.requested', (e) => ctx.emit('pr.merged', { number: (e.payload as { number: number }).number }, e.jobId));
     },
   });

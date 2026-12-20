@@ -14,9 +14,12 @@ export interface CliChannel {
   plugin: Plugin;
   /** Create a job. Only works once the kernel has started. */
   submit(input: { repo: string; title: string; body?: string }): Promise<Job>;
-  /** Grant the approval stage `stageId`. The pipeline ignores it unless that stage is the one open now. */
+  /**
+   * Grant the approval stage `stageId`. The pipeline ignores it unless that stage is the one open now. Throws when the config
+   * does not grant this channel `approval.grant` (a deployment where only the chat channel answers approvals).
+   */
   grant(jobId: string, kind: ApprovalKind, stageId: string): void;
-  /** Deny the approval stage `stageId`. The pipeline ignores it unless that stage is the one open now. */
+  /** Deny the approval stage `stageId`. The pipeline ignores it unless that stage is the one open now. Throws like `grant`. */
   deny(jobId: string, stageId: string): void;
 }
 
@@ -105,6 +108,13 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
     if (!ctx) throw new Error('channel-cli is not started yet');
     return ctx;
   };
+  const mayAnswer = (): PluginContext => {
+    const c = need();
+    if (!c.can('approval.grant')) {
+      throw new Error('channel-cli cannot answer approvals here: the config does not grant it approval.grant, so only the chat channel can.');
+    }
+    return c;
+  };
 
   const plugin = definePlugin({
     manifest: {
@@ -129,7 +139,8 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
     },
     register(c) {
       c.require('channel.send:terminal');
-      c.require('approval.grant');
+      // approval.grant is optional: without it the channel only prints, and grant and deny refuse. A server can then leave
+      // approvals to the chat channel's buttons alone.
       ctx = c;
       const show = (e: BuligEvent) => {
         if (opts.onlyJob && e.jobId !== opts.onlyJob) return;
@@ -154,8 +165,8 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
   return {
     plugin,
     submit: (input) => need().jobs.create(input),
-    grant: (jobId, kind, stageId) => need().emit('approval.granted', { jobId, kind, stageId }, jobId),
-    deny: (jobId, stageId) => need().emit('approval.denied', { jobId, stageId }, jobId),
+    grant: (jobId, kind, stageId) => mayAnswer().emit('approval.granted', { jobId, kind, stageId }, jobId),
+    deny: (jobId, stageId) => mayAnswer().emit('approval.denied', { jobId, stageId }, jobId),
   };
 }
 

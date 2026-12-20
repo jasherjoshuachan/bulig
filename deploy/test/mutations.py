@@ -121,6 +121,7 @@ M = [
     ("unit: the backup runs code from the Node release", "units.sh", "systemd/bulig-backup.service", "ExecStart=/usr/local/lib/bulig/current/backup-postgres.sh", "ExecStart=/opt/bulig/current/backup-postgres.sh"),
     ("unit: the config template enables Telegram", "units.sh", "bulig.config.vps.json", '"enabled": [\n    "channel-cli",', '"enabled": [\n    "channel-telegram",\n    "channel-cli",'),
     ("unit: the config template reads the URL from the environment only", "units.sh", "bulig.config.vps.json", '"urlCredential": "pg-url"', '"urlEnv2": "x"'),
+    ("unit: the config template lets the host command line approve", "units.sh", "bulig.config.vps.json", '"channel-cli": [\n      "channel.send:terminal"\n    ]', '"channel-cli": [\n      "channel.send:terminal",\n      "approval.grant"\n    ]'),
     ('unit: the gateway listens on 0.0.0.0', 'units.sh', 'bulig.config.vps.json', '"198.18.74.1"\n      ]', '"0.0.0.0"\n      ]'),
     # ---- the worker's read-only GitHub credential (units.sh, cli.sh, run.sh, gitcred.sh) ----
     ("read token: the kernel unit loads it", "units.sh", "systemd/bulig.service", "LoadCredential=gh-token:/etc/bulig/gh-token", "LoadCredential=gh-token:/etc/bulig/gh-token\nLoadCredential=github-read-token:/etc/bulig/github-read-token"),

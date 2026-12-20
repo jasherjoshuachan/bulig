@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,6 +176,29 @@ describe('the control socket of a running serve (issue #104)', () => {
     expect(deny.out).toContain('is cancelled');
   });
 
+  it('with approvals tap-only, a deny still goes through a running serve, and is refused without one', async () => {
+    const path = join(sockDir(), 'c.sock');
+    const w = withSocket(path);
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const stage = stageFrom(run.out, 'plan');
+    const cfg = JSON.parse(readFileSync(join(w.cwd, 'bulig.config.json'), 'utf8'));
+    cfg.grants['channel-cli'] = ['channel.send:terminal'];
+    writeFileSync(join(w.cwd, 'bulig.config.json'), JSON.stringify(cfg));
+    const server = await startControlSocket(path, async (req) => ({ ok: true, message: `serve did ${req.action}` }), () => {});
+    try {
+      expect(await w.run('deny', id, stage)).toMatchObject({ code: 0, out: 'bulig: serve did deny' });
+      // Approve never uses the socket, so it is refused here too.
+      expect((await w.run('approve', id, 'plan', stage)).err).toContain('bulig approve is turned off here');
+    } finally {
+      await stopControlSocket(server, path);
+    }
+    const alone = await w.run('deny', id, stage);
+    expect(alone.code).toBe(2);
+    expect(alone.err).toContain('bulig deny is turned off here');
+    expect((await w.run('status', id)).out).toContain('status   awaiting_approval');
+  });
+
   it('resend with no socket configured says how to set one', async () => {
     const w = world();
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');
@@ -311,6 +334,23 @@ describe('a whole job through the CLI', () => {
     const history = (await w.run('history', id)).out;
     expect(history).toMatch(new RegExp(`^approve-plan .* stage ${stage}$`, 'm'));
     expect(history).toMatch(new RegExp(`approval.requested .*kind=plan stageId=${stage}`));
+  });
+
+  it('with approvals tap-only (channel-cli not granted approval.grant), approve and deny refuse and change nothing', async () => {
+    const w = world();
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const stage = stageFrom(run.out, 'plan');
+    const tapOnly = { ...w.config, grants: { ...w.config.grants, 'channel-cli': ['channel.send:terminal'] } };
+    writeFileSync(join(w.cwd, 'bulig.config.json'), JSON.stringify(tapOnly));
+    for (const [argv, command] of [[['approve', id, 'plan', stage], 'approve'], [['deny', id, stage], 'deny']] as const) {
+      const r = await w.run(...argv);
+      expect(r.code).toBe(2);
+      expect(r.err).toContain(`bulig ${command} is turned off here: the config does not grant channel-cli "approval.grant"`);
+    }
+    // Status still works without the grant, and the question is still open.
+    expect((await w.run('status', id)).out).toContain('status   awaiting_approval');
+    expect((await w.run('history', id)).out).not.toMatch(/approval\.(granted|denied)/);
   });
 
   it('a worker failure leaves the job failed and the exit code 1', async () => {

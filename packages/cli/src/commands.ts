@@ -187,6 +187,18 @@ function assertOneOffHasWorker(config: BuligConfig, command: string): void {
   );
 }
 
+/**
+ * Approvals can be tap-only: a config that grants `approval.grant` to the chat channel and not to channel-cli. The kernel would
+ * refuse the command line's answer anyway (the bus checks the capability on every emit); this says so before anything opens.
+ */
+function assertCliMayAnswer(config: BuligConfig, command: 'approve' | 'deny'): void {
+  if (config.grants['channel-cli']?.includes('approval.grant')) return;
+  throw new UserError(
+    `bulig ${command} is turned off here: the config does not grant channel-cli "approval.grant", so approvals are answered only with the buttons in the chat. ` +
+      'To answer from the command line, add "approval.grant" to grants["channel-cli"] in the config.',
+  );
+}
+
 async function openSession(
   config: BuligConfig,
   io: Io,
@@ -313,6 +325,7 @@ async function cmdApprove(args: string[], io: Io): Promise<number> {
   const [idArg, kind, stageArg, ...extra] = args;
   if (!idArg || (kind !== 'plan' && kind !== 'merge') || extra.length) throw new UserError('usage: bulig approve <jobId> <plan|merge> <stageId>');
   const { config } = loadConfig(io.cwd, io.home, io.env);
+  assertCliMayAnswer(config, 'approve');
   assertOneOffHasWorker(config, 'approve');
   const { job, stages } = await lookup(config, io, idArg);
   const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
@@ -344,6 +357,8 @@ async function cmdDeny(args: string[], io: Io): Promise<number> {
   // While serve runs it holds the record, so the deny goes to it through its control socket and serve emits it.
   const viaServe = await askServe(config, io, { action: 'deny', jobId: job.id, stageId: waiting.id });
   if (viaServe !== undefined) return viaServe;
+  // Only now: a tap-only config still lets a running serve's chat channel carry a host deny, but not channel-cli.
+  assertCliMayAnswer(config, 'deny');
   const session = await openSession(config, io, false, job.id);
   try {
     session.channel.deny(job.id, waiting.id);

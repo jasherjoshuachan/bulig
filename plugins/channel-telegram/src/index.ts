@@ -44,7 +44,7 @@ export interface TelegramConfig {
   resendCardsEverySec?: number;
   /**
    * Path of a unix socket on which a person on this host can ask the running serve to send an open approval card again,
-   * or to deny one (`bulig resend`, `bulig deny`). Never to approve: a yes is a tap on the card. The file is made 0600 and
+   * or to deny one (`bulig resend`, `bulig deny`). The socket never approves. The file is made 0600 and
    * its folder must belong to the user serve runs as and be writable by nobody else. Not set: no socket. See control.ts.
    */
   controlSocket?: string;
@@ -77,6 +77,8 @@ interface Update {
 }
 
 const MAX_TEXT = 4000;
+/** How long a host resend waits for its card to go out before it answers "queued". Under the client's 45 s wait. */
+const REPLY_WAIT_MS = 20_000;
 /**
  * What a button carries to name its approval stage: 12 characters of a hash of the stage id. Button data is at most 64
  * bytes, too few for a job id and a whole stage id; ap:<36-char job id>:merge:<12> is 58. A hash, not a prefix, because
@@ -827,7 +829,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         }
         // In the send queue like every other send, so it never overtakes or interleaves with one. Sent even when it was marked
         // sent before: the person asking saw it never arrive, or lost it.
-        const delivered = await new Promise<boolean>((resolve) =>
+        const sent = new Promise<boolean>((resolve) =>
           later(async () => {
             try {
               const ok = await deliverCard(job.id, card.payload);
@@ -838,6 +840,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             }
           }),
         );
+        // Other sends may be ahead of it (or Telegram is slow). Answer within REPLY_WAIT_MS either way; the card still goes out.
+        const delivered = await Promise.race([sent, new Promise<'queued'>((resolve) => setTimeout(() => resolve('queued'), REPLY_WAIT_MS).unref())]);
+        if (delivered === 'queued') return { ok: true, message: `the ${kind} approval card for job ${job.id} is queued behind other messages and goes out when they are sent` };
         return delivered
           ? { ok: true, message: `sent the ${kind} approval card for job ${job.id} again` }
           : { ok: false, message: `the ${kind} approval card for job ${job.id} did not reach every chat; it will be sent again by the resend timer` };

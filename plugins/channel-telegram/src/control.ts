@@ -11,8 +11,8 @@ import { dirname } from 'node:path';
  * It does two things only, on purpose:
  *  - resend: send the open approval card to Telegram again (a card Telegram dropped or delayed).
  *  - deny: cancel a job that waits on an approval, with the same checks as the Deny button.
- * It never approves. A yes stays a tap on the card, so nobody who can reach the host (a person or an agent with sudo)
- * can approve a plan or a merge from there.
+ * It never approves: the socket adds no way to say yes. (This is about the socket only. `bulig approve` still works on a
+ * machine where serve is stopped and the config has a one-off worker; this change does not touch that path.)
  *
  * Who may connect: the socket file is mode 0600 and lives in a folder that only its owner can write, so only the user
  * serve runs as (and root) can open it. Node cannot read the peer's uid, so the file mode is the wall.
@@ -86,12 +86,23 @@ function clearStale(path: string): void {
 }
 
 /** Listen on `path` (mode 0600) and answer each request line with one reply line. Resolves once listening. */
+/** How long one connection may stay open in all, however it trickles. The handler gets the same cap via REPLY_WAIT_MS. */
+const CONNECTION_DEADLINE_MS = 60_000;
+const open = new WeakMap<Server, Set<import('node:net').Socket>>();
+
 export async function startControlSocket(path: string, handler: ControlHandler, warn: (m: string) => void): Promise<Server> {
   checkSocketFolder(path);
   clearStale(path);
+  const socks = new Set<import('node:net').Socket>();
   const server = createServer((sock) => {
+    socks.add(sock);
+    sock.on('close', () => socks.delete(sock));
     sock.setEncoding('utf8');
+    // Silence for 10 s ends a connection, and so does a whole minute however slowly bytes arrive.
     sock.setTimeout(10_000, () => sock.destroy());
+    const deadline = setTimeout(() => sock.destroy(), CONNECTION_DEADLINE_MS);
+    deadline.unref();
+    sock.on('close', () => clearTimeout(deadline));
     let buf = '';
     let done = false;
     const answer = (reply: ControlReply) => {
@@ -108,14 +119,18 @@ export async function startControlSocket(path: string, handler: ControlHandler, 
       if (nl < 0) return;
       const req = parseRequest(buf.slice(0, nl));
       if (typeof req === 'string') return answer({ ok: false, message: req });
+      sock.setTimeout(0); // the request is in; the handler's own wait is capped, and so is the connection
       handler(req).then(answer, (err: unknown) => answer({ ok: false, message: err instanceof Error ? err.message : String(err) }));
     });
   });
   server.on('error', (err) => warn(`control socket: ${err.message}`));
+  open.set(server, socks);
   // The file is created by listen. A umask of 0177 makes it 0600 from the first moment; chmod after is the second lock.
+  // The umask is process-wide, so it is put back as soon as listen() returns: the bind happens inside that call.
   const old = process.umask(0o177);
+  let listening: Promise<void>;
   try {
-    await new Promise<void>((resolve, reject) => {
+    listening = new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(path, () => {
         server.off('error', reject);
@@ -125,6 +140,7 @@ export async function startControlSocket(path: string, handler: ControlHandler, 
   } finally {
     process.umask(old);
   }
+  await listening;
   chmodSync(path, 0o600);
   return server;
 }
@@ -132,7 +148,10 @@ export async function startControlSocket(path: string, handler: ControlHandler, 
 /** Close the server and remove its socket file. */
 export async function stopControlSocket(server: Server | undefined, path: string | undefined): Promise<void> {
   if (!server) return;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  // close() waits for open connections, so a client that keeps one open would hold up serve's stop. End them.
+  for (const s of open.get(server) ?? []) s.destroy();
+  await closed;
   if (path) {
     try {
       if (lstatSync(path).isSocket()) unlinkSync(path);
@@ -143,7 +162,7 @@ export async function stopControlSocket(server: Server | undefined, path: string
 }
 
 /** Send one request to a running serve and wait for its reply. Used by `bulig resend` and `bulig deny`. */
-export function sendControl(path: string, req: ControlRequest, timeoutMs = 15_000): Promise<ControlReply> {
+export function sendControl(path: string, req: ControlRequest, timeoutMs = 45_000): Promise<ControlReply> {
   return new Promise((resolve, reject) => {
     const sock = createConnection(path);
     let buf = '';

@@ -48,6 +48,18 @@ describe('the socket', () => {
     expect(() => lstatSync(path)).toThrow();
   });
 
+  it('stop ends a connection a client keeps open, so it cannot hold up serve', async () => {
+    const path = join(shortDir(), 'c.sock');
+    const server = await startControlSocket(path, async () => ({ ok: true, message: '' }), () => {});
+    const held = createConnection(path);
+    await new Promise<void>((r) => held.on('connect', () => r()));
+    held.write('{"action":'); // half a request, then nothing
+    held.on('error', () => undefined);
+    const t = Date.now();
+    await stopControlSocket(server, path);
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+
   it('refuses a bad request without calling the handler', async () => {
     const path = join(shortDir(), 'c.sock');
     let called = false;

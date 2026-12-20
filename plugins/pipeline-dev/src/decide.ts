@@ -10,11 +10,19 @@ export type Action =
   | { kind: 'worktree' }
   | { kind: 'stage'; name: ClaudeStage; feedback?: string }
   | { kind: 'approve'; which: 'plan' | 'merge'; renewed?: boolean }
+  | { kind: 'sync' }
   | { kind: 'pr' }
+  | { kind: 'checks' }
   | { kind: 'merge' }
   | { kind: 'done' }
   | { kind: 'cancelled' }
-  | { kind: 'fail'; reason: string; outOfScope?: string[] };
+  | { kind: 'fail'; reason: string; outOfScope?: string[]; checks?: FailingCheck[] };
+
+/** A check that failed on the PR, as the github plugin names it. */
+export interface FailingCheck {
+  name: string;
+  link?: string;
+}
 
 export interface StageOutput {
   result?: string;
@@ -38,6 +46,14 @@ export interface StageOutput {
   unverified?: string[];
   /** Set when gate-promise found promises of later work with no live job id behind them. */
   promises?: string[];
+  /** On a sync stage that hit a conflict: the files that conflicted. The merge was aborted. */
+  conflicts?: string[];
+  /** On a checks stage that failed: why, what kind of failure, and the failing checks. */
+  reason?: string;
+  kind?: 'failing' | 'pending' | 'nochecks' | 'error';
+  failing?: FailingCheck[];
+  /** On a checks stage that passed: how many checks the PR head has. */
+  count?: number;
   [key: string]: unknown;
 }
 
@@ -45,6 +61,35 @@ export interface StageOutput {
 export const MAX_PLAN_TRIES = 2;
 const MAX_NAMED = 8;
 const MAX_FEEDBACK_FILES = 60;
+const MAX_FEEDBACK_CHECKS = 20;
+
+/** The failing checks on a checks stage, kept to plain names and links whatever shape arrived. */
+export function failingChecks(out: StageOutput): FailingCheck[] {
+  if (!Array.isArray(out.failing)) return [];
+  return out.failing.flatMap((c) => {
+    const name = (c as { name?: unknown } | null)?.name;
+    const link = (c as { link?: unknown } | null)?.link;
+    return typeof name === 'string' && name ? [{ name, ...(typeof link === 'string' && link && { link }) }] : [];
+  });
+}
+
+/**
+ * What the build stage is told when the PR's checks failed. The checks ran on the PR merged with the latest base, which the
+ * job's own test stage never saw, so it says that too: the next test stage runs after the branch is merged with the latest base.
+ */
+export function checksFeedback(out: StageOutput): string {
+  const failing = failingChecks(out);
+  const shown = failing.slice(0, MAX_FEEDBACK_CHECKS).map((c) => `- ${c.name}${c.link ? `: ${c.link}` : ''}`);
+  const more = failing.length > shown.length ? [`(and ${failing.length - shown.length} more)`] : [];
+  const why = typeof out.reason === 'string' && out.reason.trim() ? out.reason.trim() : 'the checks failed';
+  return [
+    `The pull request's checks failed after your last build (${why}).`,
+    ...(shown.length ? ['', 'Failing checks:', ...shown, ...more] : []),
+    '',
+    'CI runs on the pull request merged with the latest base branch, so a change that landed on the base since this job started can break it even when the branch passes on its own.',
+    'The worktree now holds the latest base merged in. Find what the failing checks run, run it here, and fix the cause. The next test stage runs on the branch merged with the latest base.',
+  ].join('\n');
+}
 
 /**
  * What a plan is told when its SCOPE block was missing or bad. Same wording and example as the plan prompt, and it says the
@@ -152,8 +197,21 @@ export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: 
   if (build.status === 'running') return { kind: 'wait' };
   if (build.status === 'failed') return scopeRetry(build) ?? broke(build) ?? { kind: 'fail', reason: 'build failed' };
 
-  const after = (name: string) => live.filter((s) => s.name === name && at(s) > at(build)).pop();
-  // Order: build, test, docs, review. Each edit stage ends in a commit, so review judges the last one and nothing edits the code after it.
+  const after = (name: string, since: Stage = build) => live.filter((s) => s.name === name && at(s) > at(since)).pop();
+
+  // Before the test stage of each round, the latest base is merged into the branch, so the test sees what CI will see.
+  const sync = after('sync');
+  if (!sync) return { kind: 'sync' };
+  if (sync.status === 'running') return { kind: 'wait' };
+  if (sync.status === 'failed') {
+    const conflicts = outputOf(sync).conflicts;
+    if (Array.isArray(conflicts) && conflicts.length) {
+      return { kind: 'fail', reason: `the latest base branch could not be merged into the job branch: conflicts in ${namedFiles(conflicts.map(String))}` };
+    }
+    return broke(sync) ?? { kind: 'fail', reason: 'sync failed' };
+  }
+
+  // Order: build, sync, test, docs, review. Each edit stage ends in a commit, so review judges the last one and nothing edits the code after it.
   const judged = (name: 'test' | 'review'): Action | undefined => {
     const s = after(name);
     if (!s) return { kind: 'stage', name };
@@ -180,13 +238,31 @@ export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: 
   const reviewed = judged('review');
   if (reviewed) return reviewed;
 
-  const pr = last('pr');
+  // Everything from here on belongs to this build round: a rebuild after failing checks opens the PR step again (it pushes the new
+  // commits to the same PR), waits for the checks of the new head, and only then asks for the merge.
+  const pr = after('pr');
   if (!pr) return { kind: 'pr' };
   if (pr.status === 'running') return { kind: 'wait' };
   if (pr.status === 'failed') return broke(pr) ?? { kind: 'fail', reason: 'pr failed' };
 
-  const ok = last('approve-merge');
-  const merge = last('merge');
+  // The merge card goes out only once the PR's checks have passed.
+  const checks = after('checks', pr);
+  if (!checks) return { kind: 'checks' };
+  if (checks.status === 'running') return { kind: 'wait' };
+  if (checks.status === 'failed') {
+    const out = outputOf(checks);
+    const reason = typeof out.reason === 'string' && out.reason ? out.reason : undefined;
+    if (!reason) return broke(checks) ?? { kind: 'fail', reason: 'checks failed' };
+    const failing = failingChecks(out);
+    if (out.kind === 'failing') {
+      if (builds >= maxBuilds) return { kind: 'fail', reason: `checks still failing after ${builds} build attempts: ${reason}`, ...(failing.length && { checks: failing }) };
+      return { kind: 'stage', name: 'build', feedback: checksFeedback(out) };
+    }
+    return { kind: 'fail', reason: `checks failed: ${reason}` };
+  }
+
+  const ok = after('approve-merge', checks);
+  const merge = after('merge', checks);
   const refusedSince = (since: Stage) => merge !== undefined && at(merge) > at(since) && merge.status === 'failed';
   if (!ok) return { kind: 'approve', which: 'merge' };
   if (ok.status === 'running') return { kind: 'wait' };

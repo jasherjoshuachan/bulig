@@ -41,21 +41,21 @@ describe('happy path', () => {
     r.human.grant(job.id, 'plan');
     await settle(r.k);
     expect(r.worker.map((s) => s.stage)).toEqual(['plan', 'critique', 'build', 'test', 'docs', 'review']);
-    expect(r.github.map((g) => g.type)).toEqual(['worktree.requested', 'commit.requested', 'commit.requested', 'commit.requested', 'pr.requested']);
+    expect(r.github.map((g) => g.type)).toEqual(['worktree.requested', 'commit.requested', 'sync.requested', 'commit.requested', 'commit.requested', 'pr.requested', 'checks.requested']);
     expect((await r.k.jobs.get(job.id))!.status).toBe('awaiting_approval');
     expect(r.human.requests.at(-1)!.payload).toMatchObject({ kind: 'merge', url: 'https://example.test/pull/1', headSha: 'abc1234' });
 
     r.human.grant(job.id, 'merge');
     await settle(r.k);
     expect(r.github.map((g) => g.type)).toEqual([
-      'worktree.requested', 'commit.requested', 'commit.requested', 'commit.requested', 'pr.requested', 'merge.requested',
+      'worktree.requested', 'commit.requested', 'sync.requested', 'commit.requested', 'commit.requested', 'pr.requested', 'checks.requested', 'merge.requested',
     ]);
     expect(r.github.at(-1)!.payload).toMatchObject({ number: 1, headSha: 'abc1234', cwd: `/fake/wt/${job.id}` });
     expect((await r.k.jobs.get(job.id))!.status).toBe('done');
 
     expect((await stageNames(r.k, job.id))).toEqual([
-      'worktree:passed', 'plan:passed', 'critique:passed', 'approve-plan:passed', 'build:passed',
-      'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'approve-merge:passed', 'merge:passed',
+      'worktree:passed', 'plan:passed', 'critique:passed', 'approve-plan:passed', 'build:passed', 'sync:passed',
+      'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'checks:passed', 'approve-merge:passed', 'merge:passed',
     ]);
   });
 
@@ -352,11 +352,11 @@ describe('nothing changes the code after the independent review', () => {
     r.human.grant(job.id, 'plan');
     await settle(r.k);
     const names = (await stageNames(r.k, job.id)).map((s) => s.split(':')[0]);
-    expect(names.slice(names.indexOf('build'))).toEqual(['build', 'test', 'docs', 'review', 'pr', 'approve-merge']);
-    // After the review verdict the only thing that happens is the PR request. No worker stage runs again.
+    expect(names.slice(names.indexOf('build'))).toEqual(['build', 'sync', 'test', 'docs', 'review', 'pr', 'checks', 'approve-merge']);
+    // After the review verdict the only things that happen are the PR request and the wait for its checks. No worker stage runs again.
     const lastReview = r.worker.map((s) => s.stage).lastIndexOf('review');
     expect(r.worker.slice(lastReview + 1)).toHaveLength(0);
-    expect(r.github.map((g) => g.type).slice(-2)).toEqual(['commit.requested', 'pr.requested']);
+    expect(r.github.map((g) => g.type).slice(-3)).toEqual(['commit.requested', 'pr.requested', 'checks.requested']);
     expect(r.github.filter((g) => g.type === 'commit.requested')).toHaveLength(3);
   });
 
@@ -423,7 +423,7 @@ describe('nothing changes the code after the independent review', () => {
     await settle(second.k);
     expect(second.worker.map((w) => w.stage)).toEqual(['build', 'test', 'docs', 'review']);
     expect(second.github.map((g) => g.type)).toEqual([
-      'worktree.reset.requested', 'commit.requested', 'commit.requested', 'commit.requested', 'pr.requested',
+      'worktree.reset.requested', 'commit.requested', 'sync.requested', 'commit.requested', 'commit.requested', 'pr.requested', 'checks.requested',
     ]);
     expect((await second.k.jobs.get(job.id))!.status).toBe('awaiting_approval');
   });
@@ -552,9 +552,9 @@ describe('a merge that can never go through', () => {
     });
     const stages: Stage[] = [
       at('worktree', 'passed', { cwd: '/w', branch: 'b' }, 1), at('plan', 'passed', { result: 'p' }, 2), at('critique', 'passed', { result: 'c' }, 3),
-      at('approve-plan', 'passed', null, 4), at('build', 'passed', { result: 'b' }, 5), at('test', 'passed', { verdict: 'PASS' }, 6),
+      at('approve-plan', 'passed', null, 4), at('build', 'passed', { result: 'b' }, 5), at('sync', 'passed', { merged: false }, 5.5), at('test', 'passed', { verdict: 'PASS' }, 6),
       at('docs', 'passed', { result: 'd' }, 7), at('commit', 'passed', { sha: 'c1', base: 'b0' }, 7.5), at('review', 'passed', { verdict: 'PASS' }, 8),
-      at('pr', 'passed', { number: 1, headSha: 'abc' }, 9), at('approve-merge', 'passed', null, 10),
+      at('pr', 'passed', { number: 1, headSha: 'abc' }, 9), at('checks', 'passed', { count: 1 }, 9.5), at('approve-merge', 'passed', null, 10),
     ];
     const refused = [...stages, at('merge', 'failed', { refused: 'checks pending: ci' }, 11)];
     expect(decide({ status: 'running' }, refused, 2)).toMatchObject({ kind: 'approve', which: 'merge', renewed: true });
@@ -787,7 +787,7 @@ describe('resume after a restart', () => {
     // History order: the reset finished before the second build began.
     const names = (await stageNames(second.k, job.id));
     expect(names.slice(names.indexOf('build:failed'))).toEqual([
-      'build:failed', 'reset:passed', 'build:passed', 'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'approve-merge:running',
+      'build:failed', 'reset:passed', 'build:passed', 'sync:passed', 'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'checks:passed', 'approve-merge:running',
     ]);
   });
 
@@ -1343,5 +1343,121 @@ describe('scope guard: the SCOPE block as real plans write it (job 3c70469d)', (
     expect(fb).toMatch(/as your reply/);
     // The feedback sits above the scope instructions in the prompt, so it must not point "above".
     expect(fb).not.toMatch(/described above/);
+  });
+});
+
+describe('sync with the base and the PR checks', () => {
+  it('failing checks send the job back to build with the check names; the second round pushes to the same PR and the card waits for its checks', async () => {
+    const failing = { kind: 'failing' as const, reason: 'checks failing: ci', failing: [{ name: 'ci', link: 'https://example.test/runs/1' }] };
+    const r = rig({}, { failChecks: [failing] });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect(r.worker.map((s) => s.stage)).toEqual(['plan', 'critique', 'build', 'test', 'docs', 'review', 'build', 'test', 'docs', 'review']);
+    expect(r.worker.filter((s) => s.stage === 'build')[1]!.prompt).toContain('- ci: https://example.test/runs/1');
+    const asked = r.github.map((g) => g.type).filter((t) => ['sync.requested', 'pr.requested', 'checks.requested'].includes(t));
+    expect(asked).toEqual(['sync.requested', 'pr.requested', 'checks.requested', 'sync.requested', 'pr.requested', 'checks.requested']);
+    // The second checks request is for the new head, and the card names it.
+    const checks = r.github.filter((g) => g.type === 'checks.requested').map((g) => (g.payload as { headSha: string }).headSha);
+    expect(checks).toEqual(['abc1234', 'abc1234-2']);
+    const merge = r.human.requests.filter((e) => (e.payload as { kind: string }).kind === 'merge');
+    expect(merge).toHaveLength(1);
+    expect(merge[0]!.payload).toMatchObject({ headSha: 'abc1234-2' });
+    expect((merge[0]!.payload as { summary: string }).summary).toContain('Checks: 1 passed.');
+    r.human.grant(job.id, 'merge');
+    await settle(r.k);
+    expect(r.github.at(-1)).toMatchObject({ type: 'merge.requested', payload: { headSha: 'abc1234-2' } });
+    expect((await r.k.jobs.get(job.id))!.status).toBe('done');
+  });
+
+  it('pending checks fail the job with the reason and no rebuild, and no card is sent', async () => {
+    const r = rig({}, { failChecks: [{ kind: 'pending', reason: 'checks still pending after 15 minutes: ci' }] });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect((await r.k.jobs.get(job.id))!.status).toBe('failed');
+    expect(r.worker.filter((s) => s.stage === 'build')).toHaveLength(1);
+    expect(r.human.requests.filter((e) => (e.payload as { kind: string }).kind === 'merge')).toHaveLength(0);
+    const failure = (await r.k.history(job.id)).find((e) => e.type === 'pipeline.failed')!.payload as { reason: string };
+    expect(failure.reason).toBe('checks failed: checks still pending after 15 minutes: ci');
+  });
+
+  it('a sync conflict fails the job, names the files, and runs no test', async () => {
+    const r = rig({}, { failSync: [{ error: 'merging conflicts in src/nav.tsx', conflicts: ['src/nav.tsx'] }] });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect((await r.k.jobs.get(job.id))!.status).toBe('failed');
+    expect(r.worker.map((s) => s.stage)).toEqual(['plan', 'critique', 'build']);
+    const failure = (await r.k.history(job.id)).find((e) => e.type === 'pipeline.failed')!.payload as { reason: string };
+    expect(failure.reason).toBe('the latest base branch could not be merged into the job branch: conflicts in src/nav.tsx');
+    expect((await r.k.jobs.stages(job.id)).find((s) => s.name === 'sync')!.output).toMatchObject({ conflicts: ['src/nav.tsx'] });
+  });
+
+  it('a cancel while the checks are awaited cleans up at once: the checks stage does not hold the cleanup up', async () => {
+    const r = rig({}, { hangChecks: true });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect((await r.k.jobs.stages(job.id)).at(-1)).toMatchObject({ name: 'checks', status: 'running' });
+    await r.k.jobs.setStatus(job.id, 'cancelled');
+    await settle(r.k);
+    expect(r.github.filter((g) => g.type === 'worktree.cleanup.requested')).toHaveLength(1);
+    expect((await r.k.jobs.stages(job.id)).some((s) => s.status === 'running')).toBe(false);
+  });
+
+  it('a restart mid-checks waits for the checks again, resets nothing, and then asks for the merge', async () => {
+    const db = newDb();
+    const first = rig({}, { hangChecks: true }, {}, db);
+    await first.k.start();
+    await settle(first.k);
+    const job = await jobOf(first.k);
+    await settle(first.k);
+    first.human.grant(job.id, 'plan');
+    await settle(first.k);
+    expect((await first.k.jobs.stages(job.id)).at(-1)).toMatchObject({ name: 'checks', status: 'running' });
+    await first.k.stop();
+
+    const second = rig({}, {}, {}, db);
+    await second.k.start();
+    await settle(second.k);
+    expect(second.github.map((g) => g.type)).toEqual(['checks.requested']);
+    expect(second.worker).toEqual([]);
+    expect((await second.k.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    expect(second.human.requests.at(-1)!.payload).toMatchObject({ kind: 'merge' });
+    const checks = (await second.k.jobs.stages(job.id)).filter((s) => s.name === 'checks').map((s) => `${s.status}:${(s.output as { reason?: string } | null)?.reason ?? ''}`);
+    expect(checks).toEqual(['failed:interrupted', 'passed:']);
+  });
+
+  it('a restart mid-sync resets the worktree (clearing a half-done merge) and syncs again before the test', async () => {
+    const db = newDb();
+    const first = rig({}, { hangSync: true }, {}, db);
+    await first.k.start();
+    await settle(first.k);
+    const job = await jobOf(first.k);
+    await settle(first.k);
+    first.human.grant(job.id, 'plan');
+    await settle(first.k);
+    expect((await first.k.jobs.stages(job.id)).at(-1)).toMatchObject({ name: 'sync', status: 'running' });
+    await first.k.stop();
+
+    const second = rig({}, {}, {}, db);
+    await second.k.start();
+    await settle(second.k);
+    expect(second.github.map((g) => g.type).slice(0, 2)).toEqual(['worktree.reset.requested', 'sync.requested']);
+    expect(second.worker.map((s) => s.stage)).toEqual(['test', 'docs', 'review']);
+    expect((await second.k.jobs.get(job.id))!.status).toBe('awaiting_approval');
   });
 });

@@ -175,6 +175,14 @@ export function safeLink(link: unknown): boolean {
   }
 }
 
+/** A line per failing check that has a safe link: "name: link". Empty when there is none. */
+const checkLinks = (checks: unknown): string =>
+  (Array.isArray(checks) ? checks : [])
+    .map((c) => c as { name?: unknown; link?: unknown })
+    .filter((c) => safeLink(c.link))
+    .map((c) => `\n${one(c.name, 80)}: ${String(c.link)}`)
+    .join('');
+
 /** The one line to show for a progress event. Undefined means say nothing. */
 export function progressLine(e: BuligEvent): string | undefined {
   const p = (e.payload ?? {}) as Record<string, unknown>;
@@ -208,19 +216,15 @@ export function progressLine(e: BuligEvent): string | undefined {
       return `${tag} PR merged${p.number !== undefined ? ` (#${one(p.number)})` : ''}`;
     case 'merge.refused':
       return `${tag} merge refused: ${one(p.reason, 300)}`;
-    case 'merge.failed': {
+    case 'merge.failed':
       // The reason says what to do. Failing checks come with their names (already in the reason) and links when GitHub gave them.
-      const links = (Array.isArray(p.checks) ? p.checks : [])
-        .map((c) => c as { name?: unknown; link?: unknown })
-        .filter((c) => safeLink(c.link))
-        .map((c) => `\n${one(c.name, 80)}: ${String(c.link)}`);
-      return `${tag} merge failed: ${one(p.reason, 400)}${links.join('')}`;
-    }
+      return `${tag} merge failed: ${one(p.reason, 400)}${checkLinks(p.checks)}`;
     case 'pipeline.failed': {
       // A failed merge already said why, in its own message. Only the status line follows.
       if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
       const files = bullets(p.outOfScope, MAX_FILE_LINES);
-      return `${tag} job failed: ${one(p.reason, 300)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
+      // Checks that kept failing on the PR come with their links too.
+      return `${tag} job failed: ${one(p.reason, 300)}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
     }
     case 'job.status':
       return ['done', 'failed', 'cancelled'].includes(String(p.to)) ? `${tag} job ${String(p.to)}` : undefined;

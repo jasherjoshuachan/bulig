@@ -92,20 +92,37 @@ export interface GithubBehaviour {
   failMerge?: string;
   /** The process dies after asking for the merge: no answer ever comes back. */
   hangMerge?: boolean;
+  /** For the Nth sync request (0 based): fail it, with conflicts in these files when given. */
+  failSync?: ({ error: string; conflicts?: string[] } | undefined)[];
+  /** The process dies while the base is being merged in. */
+  hangSync?: boolean;
+  /** For the Nth checks request (0 based): fail it this way. Otherwise the checks pass. */
+  failChecks?: ({ kind: 'failing' | 'pending' | 'nochecks' | 'error'; reason: string; failing?: { name: string; link?: string }[] } | undefined)[];
+  /** The process dies while the PR's checks are awaited. */
+  hangChecks?: boolean;
+  /** How many checks a passing checks request reports. Default 1. */
+  checksCount?: number;
 }
+
+/** The event types the fake github answers, and the ones it says. */
+export const FAKE_GITHUB_SUBSCRIBES = ['worktree.requested', 'worktree.reset.requested', 'worktree.cleanup.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'];
+export const FAKE_GITHUB_EMITS = ['worktree.ready', 'worktree.failed', 'worktree.reset.done', 'worktree.reset.failed', 'worktree.cleaned', 'commit.done', 'commit.failed', 'sync.done', 'sync.failed', 'pr.opened', 'pr.failed', 'checks.passed', 'checks.failed', 'pr.merged', 'merge.refused', 'merge.failed'];
 
 /** Stands in for the github plugin. */
 export function fakeGithub(sent: { type: string; payload: unknown }[], b: GithubBehaviour = {}): Plugin {
   let merges = 0;
   let commits = 0;
+  let syncs = 0;
+  let checks = 0;
+  let prs = 0;
   return definePlugin({
     manifest: {
       name: 'fake-github',
       version: '0.1.0',
       sdk: '1',
       description: 'test github',
-      subscribes: ['worktree.requested', 'worktree.reset.requested', 'worktree.cleanup.requested', 'commit.requested', 'pr.requested', 'merge.requested'],
-      emits: ['worktree.ready', 'worktree.failed', 'worktree.reset.done', 'worktree.reset.failed', 'worktree.cleaned', 'commit.done', 'commit.failed', 'pr.opened', 'pr.failed', 'pr.merged', 'merge.refused', 'merge.failed'],
+      subscribes: FAKE_GITHUB_SUBSCRIBES,
+      emits: FAKE_GITHUB_EMITS,
     },
     register(ctx) {
       ctx.on('worktree.requested', (e) => {
@@ -134,10 +151,26 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         const warn = b.warnOutOfScope?.[n];
         ctx.emit('commit.done', { sha: `c0ffee${n + 1}`, base: 'ba5e000', ...(warn?.length && { outOfScope: warn }) }, e.jobId);
       });
+      ctx.on('sync.requested', (e) => {
+        sent.push({ type: e.type, payload: e.payload });
+        if (b.hangSync) return;
+        const bad = b.failSync?.[syncs++];
+        if (bad) return ctx.emit('sync.failed', bad, e.jobId);
+        ctx.emit('sync.done', { merged: false, base: 'ba5e000' }, e.jobId);
+      });
       ctx.on('pr.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });
         if (b.failPr) return ctx.emit('pr.failed', { error: b.failPr }, e.jobId);
-        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: 'abc1234' }, e.jobId);
+        // The first PR has head abc1234. A second request (after a rebuild) pushes to the same PR, which then has a new head.
+        const n = prs++;
+        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}` }, e.jobId);
+      });
+      ctx.on('checks.requested', (e) => {
+        sent.push({ type: e.type, payload: e.payload });
+        if (b.hangChecks) return;
+        const bad = b.failChecks?.[checks++];
+        if (bad) return ctx.emit('checks.failed', bad, e.jobId);
+        ctx.emit('checks.passed', { count: b.checksCount ?? 1 }, e.jobId);
       });
       ctx.on('merge.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

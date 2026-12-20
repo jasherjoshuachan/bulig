@@ -93,10 +93,53 @@ async function rig(ghConfig: Record<string, unknown> = {}) {
 
 const mergeCalls = (r: Awaited<ReturnType<typeof rig>>) => r.calls().filter((c) => c.args[1] === 'merge');
 
-describe('a merge that cannot go through', () => {
-  it('failing checks end the job with the reason, send one merge card, and show the check name in Telegram', async () => {
+describe('checks before the merge card', () => {
+  it('failing checks go back to the build stage, never reach a merge card, and end the job with the check name and link once the budget is spent', async () => {
     const r = await rig();
     r.setState({ log: join(r.repo, '..', 'gh.log'), checks: [{ name: 'Typecheck & build', bucket: 'fail', link: 'https://example.test/runs/9' }] });
+    const job = (await r.k.jobs.create({ repo: r.repo, title: 'Add a thing' }));
+    await settle(r.k);
+
+    await r.approve(job.id, 'plan', 1);
+    await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', 15000);
+
+    // The person was never asked to merge, and nothing was merged.
+    await new Promise((res) => setTimeout(res, 300));
+    expect(r.cards('merge')).toHaveLength(0);
+    const history = await r.k.history(job.id);
+    expect(history.filter((e) => e.type === 'merge.requested')).toHaveLength(0);
+    expect(mergeCalls(r)).toHaveLength(0);
+
+    // Two rounds (maxBuildAttempts 2): each one syncs with main, tests, opens or updates the PR and waits for its checks.
+    const names = (await r.k.jobs.stages(job.id)).map((s) => `${s.name}:${s.status}`);
+    expect(names.filter((n) => /^(build|sync|pr|checks):/.test(n))).toEqual([
+      'build:passed', 'sync:passed', 'pr:passed', 'checks:failed',
+      'build:passed', 'sync:passed', 'pr:passed', 'checks:failed',
+    ]);
+    // The second build was told which check failed, with its link, and why the test stage did not catch it.
+    const feedback = history.filter((e) => e.type === 'stage.requested' && (e.payload as { stage: string }).stage === 'build').map((e) => (e.payload as { prompt: string }).prompt);
+    expect(feedback).toHaveLength(2);
+    expect(feedback[1]).toContain('- Typecheck & build: https://example.test/runs/9');
+    expect(feedback[1]).toContain('CI runs on the pull request merged with the latest base branch');
+
+    // The reason reached Telegram, with the check name and the link.
+    const said = r.fake.texts(CHAT).filter((t) => t.includes('job failed') && t.includes('Typecheck & build'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('checks still failing after 2 build attempts: checks failing: Typecheck & build');
+    expect(said[0]).toContain('https://example.test/runs/9');
+
+    // The worktree and branch are gone.
+    await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', 15000);
+    expect(existsSync(join(r.repo, '.worktrees', job.id))).toBe(false);
+    expect(git(r.repo, 'branch', '--list', 'bulig/*')).toBe('');
+  });
+
+  it('a check that turns red between the card and the tap still stops the merge, with one card and the check name in Telegram', async () => {
+    const r = await rig();
+    const pass = [{ name: 'Typecheck & build', bucket: 'pass' }];
+    const fail = [{ name: 'Typecheck & build', bucket: 'fail', link: 'https://example.test/runs/9' }];
+    // The checks step reads them green; the merge step, later, reads them red (someone re-ran the check).
+    r.setState({ log: join(r.repo, '..', 'gh.log'), checksSequence: [pass, fail] });
     const job = (await r.k.jobs.create({ repo: r.repo, title: 'Add a thing' }));
     await settle(r.k);
 
@@ -104,30 +147,27 @@ describe('a merge that cannot go through', () => {
     await r.approve(job.id, 'merge', 1);
     await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', 15000);
 
-    // The user is not asked again, however long we wait, and nothing was merged.
     await new Promise((res) => setTimeout(res, 300));
     expect(r.cards('merge')).toHaveLength(1);
+    expect(r.cards('merge')[0]).toContain('Checks: 1 passed.');
     expect((await r.k.history(job.id)).filter((e) => e.type === 'merge.requested')).toHaveLength(1);
     expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused')).toBe(false);
     expect(mergeCalls(r)).toHaveLength(0);
 
-    // The reason reached Telegram, with the check name, the link and what to do.
     const said = r.fake.texts(CHAT).filter((t) => t.includes('Typecheck & build') && !t.includes('approval needed'));
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.');
     expect(said[0]).toContain('https://example.test/runs/9');
 
-    // The job failed with that reason, and its worktree and branch are gone.
     const stages = (await r.k.jobs.stages(job.id));
     expect(stages.filter((s) => s.name === 'approve-merge')).toHaveLength(1);
     expect(stages.at(-1)).toMatchObject({ name: 'merge', status: 'failed' });
     expect(JSON.stringify(stages.at(-1)!.output)).toContain('checks failing: Typecheck & build');
     await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', 15000);
     expect(existsSync(join(r.repo, '.worktrees', job.id))).toBe(false);
-    expect(git(r.repo, 'branch', '--list', 'bulig/*')).toBe('');
   });
 
-  it('pending checks that turn green merge on the one approval', async () => {
+  it('pending checks that turn green send the merge card once they pass, and merge on the one approval', async () => {
     const r = await rig({ checksPollMs: 20, checksWaitMs: 20_000 });
     const pending = [{ name: 'ci', bucket: 'pending' }];
     r.setState({ log: join(r.repo, '..', 'gh.log'), checksSequence: [pending, pending, [{ name: 'ci', bucket: 'pass' }]] });
@@ -139,6 +179,10 @@ describe('a merge that cannot go through', () => {
     await until(async () => (await r.k.jobs.get(job.id))!.status === 'done', 'the job to finish', 15000);
     expect(r.cards('merge')).toHaveLength(1);
     expect(mergeCalls(r)).toHaveLength(1);
-    expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused' || e.type === 'merge.failed')).toBe(false);
+    expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused' || e.type === 'merge.failed' || e.type === 'checks.failed')).toBe(false);
+    // The card went out only after the checks had passed.
+    const history = (await r.k.history(job.id)).map((e) => e.type);
+    expect(history.indexOf('checks.passed')).toBeGreaterThan(-1);
+    expect(history.indexOf('checks.passed')).toBeLessThan(history.indexOf('approval.requested', history.indexOf('pr.opened')));
   });
 });

@@ -44,7 +44,8 @@ function rig(act: Act) {
   git(repo, 'commit', '-m', 'init');
   git(repo, 'push', '-u', 'origin', 'main');
   const state = join(root, 'gh-state.json');
-  writeFileSync(state, JSON.stringify({}));
+  // The PR's checks pass, so the merge card goes out.
+  writeFileSync(state, JSON.stringify({ checks: [{ name: 'ci', bucket: 'pass' }] }));
   process.env.FAKE_GH_STATE = state;
 
   const counts: Record<string, number> = {};
@@ -70,7 +71,20 @@ function rig(act: Act) {
     logger,
   });
   kernels.push(k);
-  return { k, repo, origin, human, seenStages };
+  return { k, root, repo, origin, human, seenStages };
+}
+
+/** Someone else lands a commit on origin's main, from a clone of their own. */
+function landOnMain(root: string, origin: string, rel: string, text: string): void {
+  const other = join(root, `other-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  execFileSync('git', ['clone', '-q', origin, other], { stdio: 'ignore' });
+  git(other, 'config', 'user.email', 'other@example.com');
+  git(other, 'config', 'user.name', 'Other');
+  mkdirSync(join(other, rel, '..'), { recursive: true });
+  writeFileSync(join(other, rel), text);
+  git(other, 'add', '-A');
+  git(other, 'commit', '-m', `land ${rel}`);
+  git(other, 'push', '-q', 'origin', 'main');
 }
 
 const write = (cwd: string, rel: string, text: string) => {
@@ -138,6 +152,57 @@ describe('scope guard end to end: a job told "README only"', () => {
     const branch = git(r.repo, 'branch', '--list', 'bulig/*').replace(/^[*+ ]+/, '');
     expect(git(r.repo, 'ls-tree', '-r', '--name-only', branch)).not.toContain('test-results');
     expect(existsSync(join(r.repo, '.worktrees', job.id, JUNK))).toBe(true);
+  });
+});
+
+describe('the base moves while the job runs', () => {
+  it('the latest main is merged in before the test, the scope guard still passes, and the PR and the reviewer see only README.md', async () => {
+    let root = '';
+    let origin = '';
+    let testSaw: string[] = [];
+    const r = rig((stage, _attempt, cwd) => {
+      if (stage === 'plan') return PLAN;
+      if (stage === 'build') {
+        write(cwd, 'README.md', '# project\n\nedited\n');
+        // Main moves after the worktree was made, outside the job's scope.
+        landOnMain(root, origin, 'src/other.ts', 'export const other = 1;\n');
+        return 'built';
+      }
+      if (stage === 'test') {
+        testSaw = git(cwd, 'ls-files').split('\n');
+        return PASS;
+      }
+      if (stage === 'review') return PASS;
+      return 'ok';
+    });
+    root = r.root;
+    origin = r.origin;
+    await r.k.start();
+    await settle(r.k);
+    const job = (await r.k.jobs.create({ repo: r.repo, title: 'Update the README', body: 'README only' }));
+    await settle(r.k);
+    await waitUntil(() => r.human.requests.some((e) => (e.payload as { kind: string }).kind === 'plan'));
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    await waitUntil(async () => (await r.k.jobs.get(job.id))!.status === 'awaiting_approval' && r.human.requests.some((e) => (e.payload as { kind: string }).kind === 'merge'));
+
+    // The test stage ran on the branch with main's new file merged in.
+    expect(testSaw).toContain('src/other.ts');
+    const stages = await r.k.jobs.stages(job.id);
+    const sync = stages.find((s) => s.name === 'sync')!;
+    expect(sync).toMatchObject({ status: 'passed', output: { merged: true } });
+    // Every commit after the merge passed the scope guard (README only): nothing was refused.
+    expect(stages.filter((s) => (s.output as { outOfScope?: unknown } | null)?.outOfScope)).toEqual([]);
+    // The PR and the reviewer's diff hold only the job's own file.
+    const branch = git(r.repo, 'branch', '--list', 'bulig/*').replace(/^[*+ ]+/, '');
+    git(r.repo, 'fetch', '-q', 'origin');
+    expect(git(r.repo, 'diff', '--name-only', `origin/main...${branch}`).split('\n')).toEqual(['README.md']);
+    const docs = stages.filter((s) => s.name === 'docs').at(-1)!.output as { base: string; sha: string };
+    expect(git(r.repo, 'rev-parse', 'origin/main')).toBe(docs.base);
+    expect(git(r.repo, 'diff', '--name-only', docs.base, docs.sha).split('\n')).toEqual(['README.md']);
+    // The card says the checks passed.
+    const card = r.human.requests.find((e) => (e.payload as { kind: string }).kind === 'merge')!.payload as { summary: string };
+    expect(card.summary).toContain('Checks: 1 passed.');
   });
 });
 

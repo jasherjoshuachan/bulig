@@ -54,13 +54,15 @@ function fakeGithub(): Plugin {
       version: '0.1.0',
       sdk: '1',
       description: 'fake',
-      subscribes: ['worktree.requested', 'commit.requested', 'pr.requested', 'merge.requested'],
-      emits: ['worktree.ready', 'commit.done', 'pr.opened', 'pr.merged'],
+      subscribes: ['worktree.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
+      emits: ['worktree.ready', 'commit.done', 'sync.done', 'pr.opened', 'checks.passed', 'pr.merged'],
     },
     register(ctx) {
       ctx.on('worktree.requested', (e) => ctx.emit('worktree.ready', { cwd: `/fake/wt/${e.jobId}`, branch: (e.payload as { branch: string }).branch }, e.jobId));
       ctx.on('commit.requested', (e) => ctx.emit('commit.done', { sha: 'abc1234', base: 'def5678' }, e.jobId));
+      ctx.on('sync.requested', (e) => ctx.emit('sync.done', { merged: false, base: 'def5678' }, e.jobId));
       ctx.on('pr.requested', (e) => ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: 'abc1234' }, e.jobId));
+      ctx.on('checks.requested', (e) => ctx.emit('checks.passed', { count: 1 }, e.jobId));
       ctx.on('merge.requested', (e) => ctx.emit('pr.merged', { number: 1 }, e.jobId));
     },
   });

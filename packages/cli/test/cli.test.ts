@@ -8,6 +8,7 @@ import { PostgresStore, SqliteStore } from '@bulig/core';
 import { describePg, queryRows, usePgServer, type PgDatabase } from '../../core/test/pg-throwaway.ts';
 import { slowStore } from '../../core/test/slow-store.ts';
 import { acquireLock, loadConfig, runCli, type Io } from '../src/index.ts';
+import { startControlSocket, stopControlSocket, type ControlRequest } from '../../../plugins/channel-telegram/src/control.ts';
 
 const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude-dev.mjs', import.meta.url));
 const FAKE_GH = fileURLToPath(new URL('../../../plugins/github/test/fixtures/fake-gh.mjs', import.meta.url));
@@ -109,6 +110,79 @@ describe('with gate-evidence enabled', () => {
     const plan = await w.run('approve', id, 'plan', stageFrom(run.out, 'plan'));
     expect(plan.out).toMatch(/job failed: test failed: evidence gate: Unverified: no record of a test run this turn/);
     expect(plan.out).not.toContain('PR opened');
+  });
+});
+
+describe('the control socket of a running serve (issue #104)', () => {
+  // A unix socket path is limited to about 104 bytes on macOS, so the socket folder is short and under /tmp.
+  const sockDir = () => {
+    const d = mkdtempSync('/tmp/bgs-');
+    dirs.push(d);
+    return d;
+  };
+  const withSocket = (path: string) => {
+    const w = world();
+    const config = { ...w.config, pluginConfig: { ...w.config.pluginConfig, 'channel-telegram': { controlSocket: path } } };
+    writeFileSync(join(w.cwd, 'bulig.config.json'), JSON.stringify(config));
+    return w;
+  };
+
+  it('deny and resend go to serve through its socket when one listens', async () => {
+    const path = join(sockDir(), 'c.sock');
+    const w = withSocket(path);
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const stage = stageFrom(run.out, 'plan');
+    const seen: ControlRequest[] = [];
+    const server = await startControlSocket(path, async (req) => (seen.push(req), { ok: true, message: `serve did ${req.action}` }), () => {});
+    try {
+      const deny = await w.run('deny', id, stage);
+      expect(deny).toMatchObject({ code: 0, out: 'bulig: serve did deny' });
+      const resend = await w.run('resend', id);
+      expect(resend).toMatchObject({ code: 0, out: 'bulig: serve did resend' });
+      expect(seen).toEqual([{ action: 'deny', jobId: id, stageId: stage }, { action: 'resend', jobId: id }]);
+      // The CLI wrote nothing itself: the job still waits (the stand-in serve only answered).
+      expect((await w.run('status', id)).out).toContain('status   awaiting_approval');
+    } finally {
+      await stopControlSocket(server, path);
+    }
+  });
+
+  it('a refusal from serve is an error, and the CLI checks the stage before it asks', async () => {
+    const path = join(sockDir(), 'c.sock');
+    const w = withSocket(path);
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const server = await startControlSocket(path, async () => ({ ok: false, message: 'no card was noted' }), () => {});
+    try {
+      const r = await w.run('resend', id);
+      expect(r).toMatchObject({ code: 2, err: expect.stringContaining('no card was noted') });
+      const wrong = await w.run('deny', id, '00000000-0000-4000-9000-000000000001');
+      expect(wrong.err).toMatch(/not the open question/);
+    } finally {
+      await stopControlSocket(server, path);
+    }
+  });
+
+  it('a socket file with no serve behind it is passed over: deny runs here, resend says it needs serve', async () => {
+    const path = join(sockDir(), 'c.sock');
+    const w = withSocket(path);
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const stale = await startControlSocket(path, async () => ({ ok: true, message: '' }), () => {});
+    await new Promise<void>((r) => stale.close(() => r())); // a serve that died: the file stays, nobody listens
+    expect((await w.run('resend', id)).err).toMatch(/needs a running serve with a control socket/);
+    const deny = await w.run('deny', id, stageFrom(run.out, 'plan'));
+    expect(deny.out).toContain('is cancelled');
+  });
+
+  it('resend with no socket configured says how to set one', async () => {
+    const w = world();
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const r = await w.run('resend', jobIdFrom(run.out));
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/set "controlSocket" for channel-telegram/);
+    expect((await w.run('resend')).err).toMatch(/usage: bulig resend <jobId>/);
   });
 });
 

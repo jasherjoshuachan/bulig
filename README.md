@@ -261,7 +261,16 @@ In the chat:
 
 When a job needs you, the bot sends the plan or the PR with **Approve** and **Deny** buttons. Tapping one edits the message to show the decision. A button for an approval that is no longer open answers "expired" and does nothing. Each card names its own question, so a card left in another chat cannot answer a later question of the same kind (after a refused merge, only the new card can approve the retry), and a card sent before Bulig named its questions is always expired ([ADR 0008](docs/adr/0008-approval-names-its-stage.md)). A job id can be shortened to any unique start of it.
 
-Only one Bulig process may use a database, so stop `serve` before you use `bulig run` or `bulig approve`. When `serve` stops (Ctrl-C or SIGTERM) it exits cleanly, and the next start picks up unfinished jobs. The bot remembers its place in your chat in the database, so a restart does not replay old commands. If Telegram limits the bot, it waits as long as Telegram asks; on network errors it backs off and tries again.
+**From the host, while `serve` runs** ([#104](https://github.com/jasherjoshuachan/bulig/issues/104)). Set `"controlSocket": "/run/bulig/control.sock"` (any path) in the `channel-telegram` config and `serve` listens on that unix socket. Then, on the same machine:
+
+```
+bulig resend <jobId>             # send the open approval card to Telegram again (one that never arrived, or got lost)
+bulig deny <jobId> <stageId>     # cancel a job that waits on an approval; the chat is told it was denied from the host
+```
+
+The socket never approves, on purpose: it adds no way to say yes, so a running `serve` is approved only by a tap on the card. (This is about the socket. `bulig approve` still works where `serve` is stopped and the config has a one-off worker; on a gateway-only server it refuses.) The socket file is made `0600`, and serve refuses to start if its folder belongs to another user or others can write to it, so only the user `serve` runs as (and root) can use it. A deny names the full id of the open approval stage, with the same checks as the Deny button. Without `controlSocket`, or with a socket file left by a `serve` that has stopped, `bulig deny` works as before (it needs `serve` stopped) and `bulig resend` says it needs a running `serve`.
+
+Only one Bulig process may use a database, so stop `serve` before you use `bulig run` or `bulig approve` (and `bulig deny` without a control socket). When `serve` stops (Ctrl-C or SIGTERM) it exits cleanly, and the next start picks up unfinished jobs. The bot remembers its place in your chat in the database, so a restart does not replay old commands. If Telegram limits the bot, it waits as long as Telegram asks; on network errors it backs off and tries again.
 
 To run the kernel on a server instead, see [deploy/RUNBOOK.md](deploy/RUNBOOK.md).
 

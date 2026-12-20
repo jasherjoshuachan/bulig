@@ -5,8 +5,11 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { clipText } from '@bulig/text';
+import type { Server } from 'node:net';
+import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
 
 export { TelegramApi, TelegramError } from './api.ts';
+export { sendControl, type ControlReply, type ControlRequest } from './control.ts';
 
 /** The credential value that means "no token was installed" (the unit's SetCredential= default). */
 const NO_TOKEN = 'none';
@@ -39,6 +42,12 @@ export interface TelegramConfig {
    * on start. 0 turns the timer off (start still sends it).
    */
   resendCardsEverySec?: number;
+  /**
+   * Path of a unix socket on which a person on this host can ask the running serve to send an open approval card again,
+   * or to deny one (`bulig resend`, `bulig deny`). The socket never approves. The file is made 0600 and
+   * its folder must belong to the user serve runs as and be writable by nobody else. Not set: no socket. See control.ts.
+   */
+  controlSocket?: string;
 }
 
 /** An approval card as it was asked for, and whether every chat it was meant for got it. Kept in plugin state under card:<jobId>. */
@@ -68,6 +77,8 @@ interface Update {
 }
 
 const MAX_TEXT = 4000;
+/** How long a host resend waits for its card to go out before it answers "queued". Under the client's 45 s wait. */
+const REPLY_WAIT_MS = 20_000;
 /**
  * What a button carries to name its approval stage: 12 characters of a hash of the stage id. Button data is at most 64
  * bytes, too few for a job id and a whole stage id; ap:<36-char job id>:merge:<12> is 58. A hash, not a prefix, because
@@ -230,6 +241,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
   const sendAc = new AbortController(); // stops sending, a little later, so the last lines go out
   let drain: () => Promise<void> = async () => {};
   let loop: Promise<void> | undefined;
+  let controlServer: Server | undefined;
+  let controlPath: string | undefined;
 
   return definePlugin({
     manifest: {
@@ -243,7 +256,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       needs: ['channel.send:telegram', 'approval.grant'],
     },
 
-    register(ctx: PluginContext) {
+    async register(ctx: PluginContext) {
       ctx.require('channel.send:telegram');
       ctx.require('approval.grant');
       const cfg = ctx.config as unknown as TelegramConfig;
@@ -791,10 +804,64 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         }
       }
 
+      // ----- the host control socket (issue #104): resend a card, or deny; never approve -----
+
+      async function control(req: ControlRequest): Promise<ControlReply> {
+        ctx.log.info(`channel-telegram: host control request: ${req.action} for job ${req.jobId}`);
+        const job = await ctx.jobs.get(req.jobId);
+        if (!job) return { ok: false, message: `there is no job ${req.jobId}` };
+        const open = job.status === 'awaiting_approval' ? (await ctx.jobs.stages(job.id)).find((s) => s.name.startsWith('approve-') && s.status === 'running') : undefined;
+        if (!open) return { ok: false, message: `job ${job.id} is ${human(job.status)}, not waiting for an approval` };
+        const kind = open.name.slice('approve-'.length);
+        if (req.action === 'deny') {
+          // The same check as the Deny button and `bulig deny`: the request must name the stage that is open now.
+          if (req.stageId !== open.id) {
+            return { ok: false, message: `stage ${req.stageId ?? '(none)'} is not the open question, so it has expired. Job ${job.id} is waiting for the ${kind} approval, stage ${open.id}` };
+          }
+          await ctx.emitCommitted('approval.denied', { jobId: job.id, kind, stageId: open.id, via: 'host' }, job.id);
+          ctx.log.info(`channel-telegram: denied the ${kind} approval of job ${job.id} (stage ${open.id}) on a request from the host`);
+          sayJob(job.id, `[${short(job.id)}] ${kind} approval denied from the host, so the job is cancelled.`);
+          return { ok: true, message: `denied the ${kind} approval of job ${job.id}; the pipeline cancels the job` };
+        }
+        const card = await ctx.state.get<CardRecord>(cardKey(job.id));
+        if (!card || card.stageId !== open.id) {
+          return { ok: false, message: `no card was noted for the open ${kind} approval of job ${job.id}, so there is nothing to send again` };
+        }
+        // In the send queue like every other send, so it never overtakes or interleaves with one. Sent even when it was marked
+        // sent before: the person asking saw it never arrive, or lost it.
+        const sent = new Promise<boolean>((resolve) =>
+          later(async () => {
+            try {
+              const ok = await deliverCard(job.id, card.payload);
+              if (ok) await markSent(job.id, card);
+              resolve(ok);
+            } catch {
+              resolve(false);
+            }
+          }),
+        );
+        // Other sends may be ahead of it (or Telegram is slow). Answer within REPLY_WAIT_MS either way; the card still goes out.
+        const delivered = await Promise.race([sent, new Promise<'queued'>((resolve) => setTimeout(() => resolve('queued'), REPLY_WAIT_MS).unref())]);
+        if (delivered === 'queued') return { ok: true, message: `the ${kind} approval card for job ${job.id} is queued behind other messages and goes out when they are sent` };
+        return delivered
+          ? { ok: true, message: `sent the ${kind} approval card for job ${job.id} again` }
+          : { ok: false, message: `the ${kind} approval card for job ${job.id} did not reach every chat; it will be sent again by the resend timer` };
+      }
+
+      if (cfg.controlSocket !== undefined) {
+        if (typeof cfg.controlSocket !== 'string' || cfg.controlSocket.trim() === '') throw new Error('channel-telegram: controlSocket must be a path, or be left out.');
+        const path = expandHome(cfg.controlSocket.trim());
+        controlServer = await startControlSocket(path, control, (m) => ctx.log.warn(`channel-telegram: ${m}`));
+        controlPath = path;
+        ctx.log.info(`channel-telegram: host control socket at ${path} (resend and deny only)`);
+      }
+
       loop = poll();
     },
 
     async stop() {
+      await stopControlSocket(controlServer, controlPath);
+      controlServer = undefined;
       ac.abort();
       await loop;
       await drain();

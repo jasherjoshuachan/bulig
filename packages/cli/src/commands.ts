@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createCliChannel, type CliChannel } from '@bulig/channel-cli';
-import telegram from '@bulig/channel-telegram';
+import telegram, { sendControl, type ControlRequest } from '@bulig/channel-telegram';
 import { assertPostgresUrl, createKernel, PostgresStore, SchemaNotReadyError, SqliteStore, type Kernel, type Store } from '@bulig/core';
 import gate from '@bulig/gate-evidence';
 import gatePromise from '@bulig/gate-promise';
@@ -46,7 +46,8 @@ Usage:
   bulig serve
   bulig run --repo <path> --title <text> [--issue <text>]   (one-off; needs "worker-claude-code" in the config, else use serve)
   bulig approve <jobId> <plan|merge> <stageId>
-  bulig deny <jobId> <stageId>
+  bulig deny <jobId> <stageId>             (while serve runs: through its control socket)
+  bulig resend <jobId>                     (send the open approval card to Telegram again; needs serve and its control socket)
   bulig resume <jobId>
   bulig status [jobId]
   bulig history <jobId>
@@ -72,6 +73,8 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
         return await cmdApprove(rest, io);
       case 'deny':
         return await cmdDeny(rest, io);
+      case 'resend':
+        return await cmdResend(rest, io);
       case 'resume':
         return await cmdResume(rest, io);
       case 'migrate': return await (await import('./migrate.ts')).cmdMigrate(rest, io);
@@ -338,6 +341,9 @@ async function cmdDeny(args: string[], io: Io): Promise<number> {
   const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
   if (job.status !== 'awaiting_approval' || !waiting) throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}, not waiting for an approval`);
   checkStage(job.id, waiting, stageArg);
+  // While serve runs it holds the record, so the deny goes to it through its control socket and serve emits it.
+  const viaServe = await askServe(config, io, { action: 'deny', jobId: job.id, stageId: waiting.id });
+  if (viaServe !== undefined) return viaServe;
   const session = await openSession(config, io, false, job.id);
   try {
     session.channel.deny(job.id, waiting.id);
@@ -345,6 +351,52 @@ async function cmdDeny(args: string[], io: Io): Promise<number> {
   } finally {
     await session.close();
   }
+}
+
+async function cmdResend(args: string[], io: Io): Promise<number> {
+  const [idArg, ...extra] = args;
+  if (!idArg || extra.length) throw new UserError('usage: bulig resend <jobId>');
+  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { job, stages } = await lookup(config, io, idArg);
+  const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
+  if (job.status !== 'awaiting_approval' || !waiting) throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}, not waiting for an approval`);
+  const viaServe = await askServe(config, io, { action: 'resend', jobId: job.id });
+  if (viaServe !== undefined) return viaServe;
+  throw new UserError('bulig resend needs a running serve with a control socket: set "controlSocket" for channel-telegram in the config, and start serve.');
+}
+
+/** The control socket a running serve listens on (issue #104), when the config names one and a socket is there. */
+function controlSocketOf(config: BuligConfig, io: Io): string | undefined {
+  const raw = config.pluginConfig['channel-telegram']?.controlSocket;
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const p = raw.trim();
+  const path = p === '~' ? io.home : p.startsWith('~/') ? join(io.home, p.slice(2)) : p;
+  try {
+    return lstatSync(path).isSocket() ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Send a request to the running serve. Undefined when there is no serve to ask (no socket configured, none there, or one
+ * left by a serve that stopped without removing it), so the caller can do the work itself. Otherwise the exit code.
+ */
+async function askServe(config: BuligConfig, io: Io, req: ControlRequest): Promise<number | undefined> {
+  const path = controlSocketOf(config, io);
+  if (!path) return undefined;
+  let reply;
+  try {
+    reply = await sendControl(path, req);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ECONNREFUSED' || code === 'ENOENT') return undefined; // a socket file with no serve behind it
+    if (code === 'EACCES') throw new UserError(`cannot open the control socket ${path}: only the user serve runs as (or root) may. Run the command as that user.`);
+    throw err;
+  }
+  if (!reply.ok) throw new UserError(reply.message);
+  io.out(`bulig: ${reply.message}`);
+  return 0;
 }
 
 /**

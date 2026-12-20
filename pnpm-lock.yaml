@@ -180,6 +180,19 @@ importers:
         specifier: workspace:*
         version: link:../../packages/core
 
+  plugins/live-check:
+    dependencies:
+      '@bulig/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@bulig/text':
+        specifier: workspace:*
+        version: link:../../packages/text
+    devDependencies:
+      '@bulig/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   plugins/pipeline-dev:
     dependencies:
       '@bulig/plugin-sdk':

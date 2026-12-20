@@ -326,7 +326,8 @@ w=c['pluginConfig']['worker-gateway']
 assert w['listen']==['127.74.3.1', '198.18.74.1'] and w['port']==7431 and w['workers']['vps']['credential']=='worker-tokens'
 assert c['pluginConfig']['gate-evidence']['mode']=='warn' and c['pluginConfig']['gate-promise']['mode']=='warn'
 assert c['dbPath'].startswith('/var/lib/bulig/'), 'dbPath'
-" "$cfg" 2>"$work/err"; then ok "the template: Postgres from the pg-url credential, gateway on 127.74.3.1 and 198.18.74.1, port 7431, for worker vps, gates in warn, Telegram and the local worker off"; else bad "config template: $(cat "$work/err")"; fi
+assert 'approval.grant' not in c['grants']['channel-cli'], 'approvals are tap-only: the command line on the host may not answer them'
+" "$cfg" 2>"$work/err"; then ok "the template: Postgres from the pg-url credential, gateway on 127.74.3.1 and 198.18.74.1, port 7431, for worker vps, gates in warn, Telegram and the local worker off, approvals not answerable from the host command line"; else bad "config template: $(cat "$work/err")"; fi
 
 if grep -q -- 'Run `postcheck.sh` with `--against /var/lib/bulig-checks/precheck.snapshot`' <<<"$UNINST"; then ok "the removal check compares against the precheck, not the last release's snapshot"; else bad "the removal step does not use --against precheck.snapshot"; fi
 if grep -q 'up to 400, sorted by path' <<<"$KL" && ! grep -q 'lists each one in every health run' "$deploy/RUNBOOK.md"; then ok "the RUNBOOK says the fence check lists up to 400 path sockets, and that a hit cap is said"; else bad "the RUNBOOK still says every path socket is listed"; fi

@@ -15,8 +15,7 @@
   ],
   "grants": {
     "channel-cli": [
-      "channel.send:terminal",
-      "approval.grant"
+      "channel.send:terminal"
     ],
     "github": [
       "git.push",

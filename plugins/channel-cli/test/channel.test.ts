@@ -151,9 +151,16 @@ describe('channel-cli plugin', () => {
     expect(mine[1]!.payload).toEqual({ jobId: job.id, stageId: 'stage-2' });
   });
 
-  it('will not start without approval.grant, because it emits approvals', async () => {
-    const { k } = boot(['channel.send:terminal']);
-    await expect(k.start()).rejects.toThrow(/approval\.grant/);
+  it('starts without approval.grant, prints only, and refuses to grant or deny', async () => {
+    const lines: string[] = [];
+    const { k, channel } = boot(['channel.send:terminal'], createCliChannel({ write: (l) => lines.push(l) }));
+    await k.start();
+    const job = await channel.submit({ repo: '/r', title: 't' });
+    await k.jobs.setStatus(job.id, 'running');
+    expect(lines).toEqual([`[${job.id.slice(0, 8)}] job running`]);
+    expect(() => channel.grant(job.id, 'plan', 'stage-1')).toThrow(/does not grant it approval\.grant/);
+    expect(() => channel.deny(job.id, 'stage-1')).toThrow(/does not grant it approval\.grant/);
+    expect((await k.history(job.id)).filter((e) => e.source === 'channel-cli')).toEqual([]);
   });
 
   it('will not start without channel.send:terminal granted', async () => {

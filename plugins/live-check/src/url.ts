@@ -30,6 +30,17 @@ export function privateV4(host: string): boolean {
   );
 }
 
+/** The eight 16-bit groups of an IPv6 address written in hex groups (no dotted tail), or undefined. */
+function expand(h: string): number[] | undefined {
+  if (h.includes('.')) return undefined;
+  const [head, tail] = h.split('::') as [string, string | undefined];
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const fill = tail === undefined ? 0 : 8 - left.length - right.length;
+  const all = [...left, ...Array<string>(Math.max(fill, 0)).fill('0'), ...right];
+  return all.length === 8 ? all.map((g) => parseInt(g, 16)) : undefined;
+}
+
 /** True for an IPv6 address that is not a public one, including an IPv4-mapped private address. */
 export function privateV6(host: string): boolean {
   const h = host.toLowerCase();
@@ -43,10 +54,18 @@ export function privateV6(host: string): boolean {
     const lo = parseInt(mapped[3]!, 16);
     return privateV4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
   }
+  // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address inside: judge that one. scan-forbidden: allow-addresses (prefixes, not hosts)
+  const groups = expand(h);
+  if (groups) {
+    const embedded = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) return privateV4(embedded(groups[6]!, groups[7]!));
+    if (groups[0] === 0x2002) return privateV4(embedded(groups[1]!, groups[2]!));
+  }
   const first = parseInt(h.split(':')[0] || '0', 16);
   return (
     (first & 0xfe00) === 0xfc00 || // unique local fc00::/7
     (first & 0xffc0) === 0xfe80 || // link-local fe80::/10
+    (first & 0xffc0) === 0xfec0 || // site-local fec0::/10 (deprecated, never public)
     (first & 0xff00) === 0xff00 // multicast
   );
 }

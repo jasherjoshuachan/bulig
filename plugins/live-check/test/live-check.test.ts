@@ -126,7 +126,10 @@ describe('which URLs may be fetched', () => {
 
   it('classifies the edges of each range', () => {
     expect([privateV4('100.63.255.255'), privateV4('100.64.0.0'), privateV4('172.15.255.255'), privateV4('172.16.0.0')]).toEqual([false, true, false, true]); // scan-forbidden: allow-addresses (range edges and well-known targets, not hosts)
-    expect([privateV6('2001:db8::1'), privateV6('fc00::'), privateV6('febf::1'), privateV6('fec0::1')]).toEqual([false, true, true, false]);
+    expect([privateV6('2001:db8::1'), privateV6('fc00::'), privateV6('febf::1'), privateV6('fec0::1'), privateV6('ff02::1')]).toEqual([false, true, true, true, true]);
+    // NAT64 and 6to4 with a loopback or private address inside, and with a documentation one.
+    expect([privateV6('64:ff9b::7f00:1'), privateV6('64:ff9b::c000:20a'), privateV6('2002:a00:1::1'), privateV6('2002:c000:20a::1')]).toEqual([true, false, true, false]); // scan-forbidden: allow-addresses (prefix forms, not hosts)
+    expect(refuseUrl('http://[64:ff9b::127.0.0.1]/')).toBeDefined();
   });
 });
 
@@ -260,6 +263,26 @@ describe('live.requested', () => {
     await quiet(400);
     expect(h.seen).toHaveLength(0);
     expect(s.hits.size).toBe(0);
+  });
+
+  it('a stop or a job end during the retry delay starts no further try', async () => {
+    for (const how of ['stop', 'cancel'] as const) {
+      const s = await serve((_req, res, n) => {
+        if (n === 1) {
+          res.statusCode = 500;
+          res.end('down');
+        } // later tries would hang
+      });
+      const h = await setup();
+      h.fire('live.requested', live([{ url: `${s.base}/`, expectStatus: 200, timeoutMs: 60_000 }], { retryDelayMs: 300 }));
+      await until(() => s.hits.get('/') === 1);
+      await quiet(50);
+      if (how === 'stop') await h.stop();
+      else await h.k.jobs.setStatus(h.job.id, 'cancelled');
+      await quiet(400);
+      expect(s.hits.get('/'), how).toBe(1);
+      expect(h.seen, how).toHaveLength(0);
+    }
   });
 
   it('stop() ends a fetch in flight and leaves no socket open', async () => {

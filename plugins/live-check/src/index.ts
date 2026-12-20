@@ -32,7 +32,7 @@ const errText = (e: unknown): string => {
   return String(e);
 };
 
-/** Every running request, so a job that ends or a plugin stop can end it at once. One set per registered copy. */
+/** Every running request, so a plugin stop can end it at once. Shared by the module: stop() ends the requests of every copy. */
 const live = new Set<AbortController>();
 
 /**
@@ -108,6 +108,8 @@ export default definePlugin({
     /** One GET: no redirects, no cache, no cookies, at most MAX_BODY_BYTES of body, ended by the timeout or the signal. */
     const fetchOnce = async (url: string, timeoutMs: number, signal: AbortSignal): Promise<Fetched> => {
       const started = Date.now();
+      // A listener added to a signal that already fired never runs, so a fetch started now could not be stopped.
+      if (signal.aborted) return { error: 'stopped', ms: 0 };
       const c = new AbortController();
       const stopIt = () => c.abort();
       signal.addEventListener('abort', stopIt, { once: true });
@@ -237,6 +239,7 @@ export default definePlugin({
               return { ok: true, result: { url: c.url, status: got.status, ms: got.ms } };
             }
             if (n < attempts) await nap(retryDelayMs, signal);
+            if (signal.aborted) return { ok: false, result };
           }
           return { ok: false, result };
         };

@@ -168,6 +168,9 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 | `pr.requested` | `{ cwd, branch, title, body, expectSha }` | experimental |
 | `pr.opened` | `{ url, number, headSha }` | `url`, `number`, `headSha` stable (channels read them) |
 | `pr.failed` | `{ error }` | `error` stable |
+| `checks.requested` | `{ cwd, number, headSha }` | experimental |
+| `checks.passed` | `{ count }` | experimental |
+| `checks.failed` | `{ kind: 'failing' \| 'pending' \| 'nochecks' \| 'error', reason, failing?: { name, link? }[] }` | experimental |
 | `merge.requested` (needs `merge.request`) | `{ cwd, branch, number, headSha }` | experimental |
 | `merge.refused` | `{ reason }` | `reason` stable. Means "asking again may work". |
 | `merge.failed` | `{ reason, checks?: { name, link? }[] }` | `reason` stable, `checks` experimental. Means "do not ask again". |
@@ -177,7 +180,7 @@ The names and the refused/failed meaning are stable because channels depend on t
 
 ### Internal protocol (not for third parties yet)
 
-`worktree.requested`, `worktree.ready`, `worktree.failed`, `worktree.reset.requested`, `worktree.reset.done`, `worktree.reset.failed`, `worktree.cleanup.requested`, `worktree.cleaned`, `worktree.cleanup.failed`, `commit.requested`, `commit.done`, `commit.failed`, `pipeline.failed`. All **experimental**. They are the private conversation between `pipeline-dev` and `github`. The payloads are in the plugins' tests; they are not frozen here. A second pipeline or a second git host would be the point to freeze them.
+`worktree.requested`, `worktree.ready`, `worktree.failed`, `worktree.reset.requested`, `worktree.reset.done`, `worktree.reset.failed`, `worktree.cleanup.requested`, `worktree.cleaned`, `worktree.cleanup.failed`, `commit.requested`, `commit.done`, `commit.failed`, `sync.requested`, `sync.done`, `sync.failed`, `pipeline.failed`. All **experimental**. They are the private conversation between `pipeline-dev` and `github`. The payloads are in the plugins' tests; they are not frozen here. A second pipeline or a second git host would be the point to freeze them.
 
 ## 7. Versioning
 
@@ -259,7 +262,7 @@ Said plainly, so v1 is not read as more than it is:
 - **Capability enforcement** beyond `approval.grant`, `merge.request` and `jobs.write`. Everything else is a name checked by the plugin on itself.
 - **Plugin isolation.** Plugins share the process and the database file. The suite checks behaviour, it does not contain it.
 - **Config.** No schema in the manifest. Validation is per plugin and untested by the kernel.
-- **The pipeline and github conversation** (`worktree.*`, `commit.*`, `pr.requested`, `merge.requested`). One producer, one consumer.
+- **The pipeline and github conversation** (`worktree.*`, `commit.*`, `sync.*`, `pr.requested`, `checks.*`, `merge.requested`). One producer, one consumer.
 - **Stage names and `Stage.output`.** The `approve-` prefix carries a permission. That needs a real field.
 - **`provides`.** Declared, never read.
 - **Third-party use.** Nobody outside this repo has written a plugin against it. The first one will find things this page missed. Hence a release candidate, not a final.

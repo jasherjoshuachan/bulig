@@ -21,8 +21,8 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
   plugins/
     channel-telegram   chat in and out
     worker-claude-code runs `claude -p` in a git worktree, one fresh session per stage
-    github             branches, PRs, checks, merge
-    pipeline-dev       plan, critique, build, test, docs, review, approve, merge
+    github             branches, sync with the base, PRs, checks, merge
+    pipeline-dev       plan, critique, approve, build, sync, test, docs, review, PR, checks, approve, merge
     gate-promise       blocks "I'll follow up" without a job ID (stage.checked -> stage.screened)
     gate-evidence      replies must cite what was read that turn (stage.completed -> stage.checked, from tool-use records)
     memory             lessons that fade, per repo
@@ -130,6 +130,9 @@ you          bulig approve <jobId> plan <stageId>
 channel      approval.granted
 pipeline     stage.requested build (sonnet, edit)
 worker       stage.completed build
+pipeline     sync.requested                      before every test stage, in every build round
+github       sync.done { merged, sha, base }     fetches and merges the latest base into the branch, so the test sees what CI will see
+github       sync.failed { error, conflicts }    instead, on a conflict: the merge is aborted and the job fails, naming the files
 pipeline     stage.requested test (sonnet, edit)      ends with VERDICT: PASS or FAIL
 worker       stage.completed test
 pipeline     stage.requested docs (sonnet, edit)
@@ -141,7 +144,10 @@ pipeline     stage.requested review (opus, readonly)  an independent session, en
 worker       stage.completed review              a FAIL here loops back to build, once. Nothing edits the code after this.
 pipeline     pr.requested { expectSha }
 github       pr.opened { url, number, headSha }  pushes the branch and opens the PR, but only if HEAD is the reviewed commit
-pipeline     approval.requested merge            job -> awaiting_approval, the process exits
+pipeline     checks.requested { number, headSha }
+github       checks.passed { count }             waits for the PR's checks to finish, on the pushed head
+github       checks.failed { kind, reason }      instead: failing checks go back to build (the next round pushes to the same PR), anything else fails the job
+pipeline     approval.requested merge            job -> awaiting_approval, the process exits. The card says how many checks passed
 you          bulig approve <jobId> merge <stageId>
 channel      approval.granted
 pipeline     merge.requested
@@ -216,7 +222,14 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
-Pending checks are waited for: the github plugin looks again every `checksPollMs` (default 15000) for up to `checksWaitMs` (default 900000, 15 minutes), on the one approval you gave. The wait ends at once if the job is cancelled or fails, or if the plugin stops. A refusal, `merge.refused { reason }`, is kept for things that can pass by themselves, such as a merge call that gh rejected for a passing reason; the pipeline then asks for the merge approval again. Everything else is `merge.failed { reason }` and the job fails instead of asking again: failing checks (the reason names them, and Telegram shows their links), a PR with no checks while `allowNoChecks` is off, checks still pending when the wait runs out, checks that cannot be read after the retries, a PR that is not open, a head that moved after the review, and a merge that gh says has a conflict or that branch protection blocks (policy, missing reviews or required checks). Each gh call is killed after `ghTimeoutMs` (default 120000) and tried again like any temporary failure; cancelling the job or stopping the plugin ends a running call at once. Telegram shows a check link only when it is a plain https URL. Telegram sends the reason for every refusal and every failed merge. If the PR was already merged at the approved commit (a crash after the merge), that counts as done. If it was closed without merging, or merged at a different commit, the job fails too.
+### Base sync and checks before the merge card
+
+CI runs on the PR merged with its base, not on the branch alone, and the base can move while a job runs. So two steps run without Claude ([ADR 0014](docs/adr/0014-sync-the-base-and-wait-for-checks.md)):
+
+- **sync**, before every test stage (once per build round). The github plugin fetches origin, finds the base the same way the worktree step does, and merges it into the job branch with a merge commit (`git merge --no-ff`, signed with `authorName` and `authorEmail` when set). A base already in the branch, or a repo with no origin, changes nothing. A conflict aborts the merge, leaves the branch as it was, and fails the job with the conflicting files named. The merge commit adds no file of the job's own: the scope guard reads only what is not yet committed, and the reviewer's diff and a remote worker's patch start from where the branch leaves the base, which after the merge is the base tip.
+- **checks**, after the PR step and before the merge card. The github plugin waits for the checks of the pushed head, with the same loop the merge step uses. A head with no checks yet is waited on for `checksGraceMs` (default 60000) first, because GitHub takes a moment to register a workflow's runs; after that, no checks fails the job unless `allowNoChecks` is on. Failing checks go back to the build stage with the check names and links, while `maxBuildAttempts` lasts: the new round syncs, tests, reviews and pushes its commits to the same PR (never a force push), then waits for the checks again. Checks still pending when the wait runs out, checks that cannot be read, a PR that was closed or whose head moved: the job fails with the reason. The merge card only goes out once the checks passed, and says how many.
+
+The merge step reads the checks once more when you approve, as a second line of defence: a check can be re-run and fail between the card and the tap. It looks again every `checksPollMs` (default 15000) for up to `checksWaitMs` (default 900000, 15 minutes), on the one approval you gave; so does the checks step. Either wait ends at once if the job is cancelled or fails, or if the plugin stops. A refusal, `merge.refused { reason }`, is kept for things that can pass by themselves, such as a merge call that gh rejected for a passing reason; the pipeline then asks for the merge approval again. Everything else is `merge.failed { reason }` and the job fails instead of asking again: failing checks (the reason names them, and Telegram shows their links), a PR with no checks while `allowNoChecks` is off, checks still pending when the wait runs out, checks that cannot be read after the retries, a PR that is not open, a head that moved after the review, and a merge that gh says has a conflict or that branch protection blocks (policy, missing reviews or required checks). Each gh call is killed after `ghTimeoutMs` (default 120000) and tried again like any temporary failure; cancelling the job or stopping the plugin ends a running call at once. Telegram shows a check link only when it is a plain https URL. Telegram sends the reason for every refusal and every failed merge. If the PR was already merged at the approved commit (a crash after the merge), that counts as done. If it was closed without merging, or merged at a different commit, the job fails too.
 
 ## Run it from Telegram
 

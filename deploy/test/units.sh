@@ -36,6 +36,10 @@ for u in bulig.service bulig-worker.service; do
   if has "$u" ExecStartPre || has "$u" ExecStartPost || has "$u" PermissionsStartOnly; then bad "$u runs a helper around ExecStart"; else ok "$u: no helper steps around ExecStart"; fi
 done
 
+echo "the kernel's runtime folder, for serve's host control socket (#104)"
+want bulig.service RuntimeDirectory bulig
+want bulig.service RuntimeDirectoryMode 0700
+
 echo "the kernel keeps every /proc protection"
 for k in ProtectKernelTunables ProtectKernelLogs ProtectHostname; do want bulig.service "$k" true; done
 

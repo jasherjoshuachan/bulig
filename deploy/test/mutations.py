@@ -114,6 +114,8 @@ M = [
     ("unit: the home is visible to the kernel", "units.sh", "systemd/bulig.service", "ProtectHome=yes", "ProtectHome=no"),
     ("unit: the kernel unit gets a writable path of its own", "units.sh", "systemd/bulig.service", "\nProtectSystem=strict\n", "\nProtectSystem=strict\nReadWritePaths=/var/lib/bulig\n"),
     ("unit: the kernel's folder is not 0700", "units.sh", "systemd/bulig.service", "StateDirectoryMode=0700", "StateDirectoryMode=0750"),
+    ("unit: the kernel has no runtime folder for the control socket", "units.sh", "systemd/bulig.service", "RuntimeDirectory=bulig\n", ""),
+    ("unit: the control socket's folder is open to others", "units.sh", "systemd/bulig.service", "RuntimeDirectoryMode=0700", "RuntimeDirectoryMode=0755"),
     ("unit: the worker's folder is group-readable", "units.sh", "systemd/bulig-worker.service", "StateDirectoryMode=0700", "StateDirectoryMode=0755"),
     ("unit: a flag the worker CLI does not have", "units.sh", "systemd/bulig-worker.service", "--work-dir %S/bulig-worker/work --slots 4", "--work-dir %S/bulig-worker/work --slots 4 --config /etc/bulig/config.json"),
     ("unit: the worker's repos are not read", "units.sh", "systemd/bulig-worker.service", "--slots 4 $BULIG_WORKER_REPOS\n", "--slots 4\n"),

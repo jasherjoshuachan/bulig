@@ -1,6 +1,6 @@
 # 0014. Test on the latest base, and wait for the PR's checks before the merge card
 
-Status: proposed, 20 Dec 2026. Tracks #123.
+Status: accepted, 21 Dec 2026 (Jasher). Tracks #123.
 
 ## Context
 

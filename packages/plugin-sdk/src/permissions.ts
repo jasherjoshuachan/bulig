@@ -9,6 +9,8 @@ export const DEFAULT_EVENT_CAPABILITIES: Readonly<Record<string, string>> = {
   'approval.granted': 'approval.grant',
   'approval.denied': 'approval.grant',
   'merge.requested': 'merge.request',
+  // Opening a revert PR after a failed live check (ADR 0015). Only the pipeline holds it, and only after a person's tap.
+  'revert.requested': 'revert.request',
   // Ending a job on a person's say-so. Without this, any plugin could cancel a job and skip jobs.write.
   'cancel.requested': 'approval.grant',
 };

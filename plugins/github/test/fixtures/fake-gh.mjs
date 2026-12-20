@@ -75,6 +75,14 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
   pages.forEach((p, i) => {
     if (i !== state.dropPage) console.log(JSON.stringify([total, p]));
   });
+} else if (group === 'pr' && sub === 'list') {
+  // prList: [{ number, url, headRefOid, state, head }]. Filtered by --head, as gh does.
+  const want = args[args.indexOf('--head') + 1];
+  if (state.prListExit) {
+    console.error('HTTP 502: Bad Gateway');
+    process.exit(1);
+  }
+  console.log(JSON.stringify((state.prList ?? []).filter((x) => !args.includes('--head') || x.head === want).map(({ head: _h, ...rest }) => rest)));
 } else if (group === 'pr' && sub === 'view') {
   const json = args[args.indexOf('--json') + 1] ?? '';
   const all = { number: 7, url: 'https://github.com/example/repo/pull/7', headRefOid: head(), baseRefName: 'main', state: state.prState ?? 'OPEN' };

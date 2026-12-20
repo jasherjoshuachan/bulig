@@ -46,6 +46,7 @@ function repos() {
 const ANSWERS = [
   'worktree.ready', 'worktree.failed', 'worktree.cleaned', 'worktree.cleanup.failed', 'worktree.reset.done', 'worktree.reset.failed', 'commit.done', 'commit.failed',
   'sync.done', 'sync.failed', 'pr.opened', 'pr.failed', 'checks.passed', 'checks.failed', 'pr.merged', 'merge.refused', 'merge.failed',
+  'revert.opened', 'revert.failed',
 ];
 
 /** `store` wraps the kernel's SQLite store, for tests that need slow or stuck store calls. */
@@ -70,8 +71,8 @@ async function setup(
       sdk: '1',
       description: 'test driver',
       subscribes: ANSWERS,
-      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
-      needs: ['merge.request'],
+      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested', 'revert.requested'],
+      needs: ['merge.request', 'revert.request'],
     },
     register(ctx) {
       for (const t of ANSWERS) {
@@ -85,7 +86,7 @@ async function setup(
     ...(kernelExtra.storeTimeoutMs !== undefined && { storeTimeoutMs: kernelExtra.storeTimeoutMs }),
     plugins: [github, driver],
     enabled: ['github', 'driver'],
-    grants: { github: grants, driver: ['merge.request'] },
+    grants: { github: grants, driver: ['merge.request', 'revert.request'] },
     pluginConfig: { github: { ghBin: FAKE_GH, ...config } },
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
@@ -2097,5 +2098,174 @@ describe('scope guard on commit.requested', () => {
     write(cwd, 'README.md');
     const r = await commit(h, cwd, { scope: ['README.md'], scopeMode: 'off' });
     expect(r.type).toBe('commit.failed');
+  });
+});
+
+describe('revert.requested', () => {
+  /** Land a squash-merge-like commit on origin/main, as GitHub would after merging PR #7. */
+  const landMerge = (h: Awaited<ReturnType<typeof setup>>, files: Record<string, string> = { 'b.txt': 'two\n' }) => {
+    for (const [f, body] of Object.entries(files)) writeFileSync(join(h.repo, f), body);
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'Add b (#7)');
+    git(h.repo, 'push', 'origin', 'main');
+    return git(h.repo, 'rev-parse', 'HEAD');
+  };
+  const approve = async (h: Awaited<ReturnType<typeof setup>>, status: 'passed' | 'failed' = 'passed') => {
+    const st = await h.k.jobs.startStage(h.job.id, 'approve-revert');
+    await h.k.jobs.finishStage(st.id, status, status === 'passed' ? { approvedBy: 'test' } : { deniedBy: 'test' });
+  };
+  const branchOf = (h: Awaited<ReturnType<typeof setup>>) => `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+  const ask = (h: Awaited<ReturnType<typeof setup>>, mergeSha: string, over: Record<string, unknown> = {}) =>
+    h.fire('revert.requested', { repoPath: h.repo, number: 7, mergeSha, base: 'main', branch: branchOf(h), title: 'Revert "Add b (#7)"', body: 'The live check failed.', ...over });
+  const remoteHas = (h: Awaited<ReturnType<typeof setup>>, branch: string) => git(h.origin, 'branch', '--list', branch) !== '';
+
+  it('reverts the merge on a fresh branch from the base tip, pushes, opens the PR against the base, and leaves nothing local', async () => {
+    const h = await setup({ authorName: 'Bulig Bot', authorEmail: 'bot@example.com' });
+    const sha = landMerge(h);
+    await approve(h);
+    ask(h, sha);
+    const opened = await h.waitFor('revert.opened');
+    const branch = branchOf(h);
+    const tip = git(h.origin, 'rev-parse', branch);
+    expect(opened.payload).toEqual({ url: 'https://github.com/example/repo/pull/7', number: 7, headSha: tip });
+    expect(git(h.origin, 'rev-parse', `${branch}^`)).toBe(sha);
+    expect(git(h.origin, 'log', '-1', '--format=%an <%ae>%n%B', branch)).toMatch(new RegExp(`^Bulig Bot <bot@example.com>\\nRevert "Add b \\(#7\\)"[\\s\\S]*This reverts commit ${sha}`));
+    expect(git(h.origin, 'diff', '--name-only', `${branch}^`, branch)).toBe('b.txt');
+    const create = h.calls().find((c) => c.args[0] === 'pr' && c.args[1] === 'create')!;
+    expect(create.args).toEqual(expect.arrayContaining(['--head', branch, '--base', 'main', '--title', 'Revert "Add b (#7)"']));
+    expect(existsSync(join(h.repo, '.worktrees', `${h.job.id}-revert`))).toBe(false);
+    expect(git(h.repo, 'branch', '--list', branch)).toBe('');
+    expect(git(h.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false); // never merges the revert
+  });
+
+  it('refuses without an approved revert on record, before touching git or GitHub', async () => {
+    for (const how of ['none', 'denied'] as const) {
+      const h = await setup();
+      const sha = landMerge(h);
+      if (how === 'denied') await approve(h, 'failed');
+      ask(h, sha);
+      const failed = await h.waitFor('revert.failed');
+      expect((failed.payload as { error: string }).error).toMatch(/no approved revert on record/);
+      expect(h.calls()).toHaveLength(0);
+      expect(remoteHas(h, branchOf(h))).toBe(false);
+    }
+  });
+
+  it('looks only at the latest approve-revert stage: an older yes does not cover a newer no', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h, 'passed');
+    await approve(h, 'failed');
+    ask(h, sha);
+    expect(((await h.waitFor('revert.failed')).payload as { error: string }).error).toMatch(/latest approve-revert: failed/);
+  });
+
+  it('answers with the PR it already opened, on a second ask, without pushing again', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h);
+    h.setState({ log: join(h.root, 'gh.log'), prList: [{ number: 9, url: 'https://github.com/example/repo/pull/9', headRefOid: 'e'.repeat(40), state: 'OPEN', head: branchOf(h) }] });
+    ask(h, sha);
+    expect((await h.waitFor('revert.opened')).payload).toEqual({ url: 'https://github.com/example/repo/pull/9', number: 9, headSha: 'e'.repeat(40) });
+    expect(h.calls().some((c) => c.args[1] === 'create')).toBe(false);
+    expect(remoteHas(h, branchOf(h))).toBe(false);
+  });
+
+  it('does not open a new PR when the revert PR was closed without merging', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h);
+    h.setState({ log: join(h.root, 'gh.log'), prList: [{ number: 9, url: 'u', headRefOid: 'e'.repeat(40), state: 'CLOSED', head: branchOf(h) }] });
+    ask(h, sha);
+    expect(((await h.waitFor('revert.failed')).payload as { error: string }).error).toMatch(/#9 .*closed without merging/);
+    expect(h.calls().some((c) => c.args[1] === 'create')).toBe(false);
+  });
+
+  it('lists the conflicting files, aborts, and leaves no worktree, local branch or pushed branch', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    writeFileSync(join(h.repo, 'b.txt'), 'two, changed again\n');
+    git(h.repo, 'commit', '-am', 'Change b');
+    git(h.repo, 'push', 'origin', 'main');
+    await approve(h);
+    ask(h, sha);
+    const failed = await h.waitFor('revert.failed');
+    expect(failed.payload).toEqual({ error: expect.stringMatching(/conflicts in b\.txt\. Revert it by hand/), conflicts: ['b.txt'] });
+    expect(existsSync(join(h.repo, '.worktrees', `${h.job.id}-revert`))).toBe(false);
+    expect(git(h.repo, 'branch', '--list', branchOf(h))).toBe('');
+    expect(remoteHas(h, branchOf(h))).toBe(false);
+    expect(h.calls().some((c) => c.args[1] === 'create')).toBe(false);
+  });
+
+  it('refuses a merge commit that is not on the base', async () => {
+    const h = await setup();
+    landMerge(h);
+    await approve(h);
+    ask(h, 'f'.repeat(40));
+    expect(((await h.waitFor('revert.failed')).payload as { error: string }).error).toMatch(/not on origin\/main/);
+  });
+
+  it('refuses a commit with two parents: only a squash merge is reverted', async () => {
+    const h = await setup();
+    git(h.repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(h.repo, 'c.txt'), 'c\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'side');
+    git(h.repo, 'checkout', '-q', 'main');
+    writeFileSync(join(h.repo, 'd.txt'), 'd\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'main moves');
+    git(h.repo, 'merge', '--no-ff', '-m', 'merge side', 'side');
+    git(h.repo, 'push', 'origin', 'main');
+    await approve(h);
+    ask(h, git(h.repo, 'rev-parse', 'HEAD'));
+    expect(((await h.waitFor('revert.failed')).payload as { error: string }).error).toMatch(/2 parents/);
+  });
+
+  it('starts over after a restart: a half-made worktree and a pushed branch with no PR are replaced', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h);
+    const branch = branchOf(h);
+    const half = join(h.repo, '.worktrees', `${h.job.id}-revert`);
+    git(h.repo, 'worktree', 'add', '-q', '-b', branch, half, 'main~1');
+    writeFileSync(join(half, 'junk.txt'), 'half done\n');
+    git(half, 'add', '-A');
+    git(half, 'commit', '-qm', 'half');
+    git(half, 'push', '-q', 'origin', `${branch}:${branch}`);
+    ask(h, sha);
+    await h.waitFor('revert.opened');
+    expect(git(h.origin, 'rev-parse', `${branch}^`)).toBe(sha);
+    expect(git(h.origin, 'diff', '--name-only', `${branch}^`, branch)).toBe('b.txt');
+    expect(existsSync(half)).toBe(false);
+  });
+
+  it('runs no hook the repo carries (hooks are off for kernel git)', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    const hooks = join(h.repo, '.git', 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    for (const name of ['commit-msg', 'pre-commit', 'prepare-commit-msg', 'pre-push']) {
+      writeFileSync(join(hooks, name), `#!/bin/sh\necho ran >> "${join(h.root, 'hook-ran')}"\nexit 1\n`);
+      chmodSync(join(hooks, name), 0o755);
+    }
+    await approve(h);
+    ask(h, sha);
+    await h.waitFor('revert.opened');
+    expect(existsSync(join(h.root, 'hook-ran'))).toBe(false);
+  });
+
+  it('refuses a branch name that is not this job\'s revert branch, or a base that is not a plain name', async () => {
+    const h = await setup();
+    const sha = landMerge(h);
+    await approve(h);
+    ask(h, sha, { branch: 'main' });
+    expect(((await h.waitFor('revert.failed')).payload as { error: string }).error).toMatch(/is not <prefix>\/revert-7-/);
+    ask(h, sha, { branch: `bulig/revert-7-${'0'.repeat(8)}` });
+    expect(((await h.waitFor('revert.failed', 2)).payload as { error: string }).error).toMatch(/is not <prefix>\/revert-7-/);
+    ask(h, sha, { base: '--upload-pack=x' });
+    expect(((await h.waitFor('revert.failed', 3)).payload as { error: string }).error).toMatch(/not a plain branch name/);
+    expect(h.calls()).toHaveLength(0);
   });
 });

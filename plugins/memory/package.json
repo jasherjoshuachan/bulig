@@ -1,0 +1,9 @@
+{
+  "name": "@bulig/memory",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@bulig/plugin-sdk": "workspace:*", "@bulig/secret-scan": "workspace:*", "@bulig/text": "workspace:*" },
+  "devDependencies": { "@bulig/core": "workspace:*" }
+}

@@ -202,6 +202,9 @@ export class StoreQueue {
   private breakWith(err: StoreBrokenError): void {
     if (this.broken) return;
     this.broken = err;
+    // abort() is called first and not awaited, then onBroken runs in the same synchronous turn. The kernel's heartbeat relies on
+    // that (kernel.ts, startHeartbeat, PR #135): onBroken clears the heartbeat before any renewal that abort() tears down can
+    // reject, so the heartbeat sees it was stopped and does not report a lost lease. Do not put an await between the two.
     try {
       void Promise.resolve(this.store.abort?.()).catch(() => {});
     } catch {

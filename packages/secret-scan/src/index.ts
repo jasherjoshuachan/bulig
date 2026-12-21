@@ -132,9 +132,13 @@ const RULES: readonly Rule[] = [
   { kind: 'slack-token', re: /\bxox[abeprs]-[\w-]{10,}/gi },
   { kind: 'aws-access-key-id', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   { kind: 'google-api-key', re: /\bAIza[\w-]{35}(?![\w-])/g },
+  // Known limit: the lookbehind keeps it linear, but it also means a JWT right after a dash or word character ("x-eyJ...") is
+  // not reported as `jwt`. A real token there is usually still a `random-string` hit, since its parts mix case and digits.
   { kind: 'jwt', re: /(?<![\w-])eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g },
   { kind: 'auth-header', re: /\b(?:bearer|basic)\s+([\w.~+/-]{8,}=*)/gi, ok: headerValue },
   { kind: 'token-value', re: /\btoken\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}/gi },
+  // Known limit: the scheme is bounded to 32 characters to keep the scan linear, so a URL whose scheme is longer than that
+  // is not matched. Real schemes are far shorter.
   { kind: 'url-credentials', re: /:\/\/(?<=\b[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/:@]{1,256}:[^\s/@]{1,256}@/gi },
   {
     kind: 'secret-assignment',

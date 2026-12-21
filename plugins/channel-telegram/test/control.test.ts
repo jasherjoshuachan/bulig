@@ -157,6 +157,10 @@ describe('channel-telegram with controlSocket', () => {
     const reply = await sendControl(path, { action: 'deny', jobId: job.id, stageId: job.stageId });
     expect(reply.ok).toBe(true);
     expect(b.d.seen.map((e) => [e.type, e.payload])).toEqual([['approval.denied', { jobId: job.id, kind: 'revert', stageId: job.stageId, via: 'host' }]]);
+    // A denied revert keeps the change: the job ends done, and neither the reply nor the chat says cancelled (ADR 0015).
+    expect(reply.message).toBe(`denied the revert approval of job ${job.id}; the change is kept and the job ends done`);
+    await until(() => fake.of('sendMessage').some((m) => String(m.params.text).includes('revert approval denied from the host. The change is kept and the job ends done.')), 'host deny note');
+    expect(fake.of('sendMessage').some((m) => /cancel/.test(String(m.params.text)))).toBe(false);
   });
 
   it('refuses a deny for another stage, and anything for a job not waiting', async () => {

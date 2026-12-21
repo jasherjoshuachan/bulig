@@ -41,6 +41,9 @@ describe('starting up', () => {
     fake.say(CHAT, '/help');
     await until(() => fake.texts(CHAT).length === 1, 'help text');
     expect(fake.texts(CHAT)[0]).toMatch(/\/dev <repo> <title>/);
+    // ADR 0015: revert offers arrive here too, and a deny keeps the change.
+    expect(fake.texts(CHAT)[0]).toContain('Plan, merge and revert approvals arrive here');
+    expect(fake.texts(CHAT)[0]).toContain('Denying a revert keeps the change.');
   });
 });
 
@@ -606,6 +609,20 @@ describe('/status, /history, /cancel', () => {
     fake.say(CHAT, `/cancel ${job.id}`);
     await until(() => b.d.seen.length === 1, 'denied event');
     expect(b.d.seen[0]).toMatchObject({ type: 'approval.denied', payload: { jobId: job.id, kind: 'plan', stageId: job.stageId } });
+  });
+
+  it('/cancel after the merge stops the watching: it asks the pipeline, even with a revert offer open, and says the change stays', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: 'c'.repeat(40) });
+    const merge = await b.d.ctx.jobs.startStage(job.id, 'merge');
+    await b.d.ctx.jobs.finishStage(merge.id, 'passed', { number: 7 });
+    fake.say(CHAT, `/cancel ${job.id}`);
+    // The driver plays the pipeline and ends the job on cancel.requested; nothing was denied.
+    await until(async () => (await b.d.ctx.jobs.get(job.id))!.status === 'cancelled', 'cancel.requested reached the pipeline');
+    expect(b.d.seen).toEqual([]);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.')), 'reply');
+    expect(fake.texts(CHAT).some((t) => t.includes(' cancelled. A stage'))).toBe(false);
   });
 
   it('/cancel on a finished job changes nothing', async () => {

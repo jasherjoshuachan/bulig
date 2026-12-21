@@ -102,6 +102,8 @@ export interface GithubBehaviour {
   hangChecks?: boolean;
   /** How many checks a passing checks request reports. Default 1. */
   checksCount?: number;
+  /** What pr.merged carries besides the number: the merge commit and base, as the real github plugin adds them (ADR 0015). */
+  merged?: { mergeSha?: string; base?: string };
 }
 
 /** The event types the fake github answers, and the ones it says. */
@@ -178,7 +180,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         if (b.failMerge) return ctx.emit('merge.failed', { reason: b.failMerge }, e.jobId);
         const refusal = b.refuseMerge?.[merges++];
         if (refusal) return ctx.emit('merge.refused', { reason: refusal }, e.jobId);
-        ctx.emit('pr.merged', { number: 1 }, e.jobId);
+        ctx.emit('pr.merged', { number: 1, ...b.merged }, e.jobId);
       });
     },
   });
@@ -226,7 +228,7 @@ export function boot(dbPath: string, plugins: Plugin[], config: PipelineConfig =
     dbPath,
     plugins: [pipeline, ...plugins],
     enabled: ['pipeline-dev', ...plugins.map((p) => p.manifest.name)],
-    grants: { 'pipeline-dev': ['merge.request', 'jobs.write'], 'fake-human': ['approval.grant'] },
+    grants: { 'pipeline-dev': ['merge.request', 'jobs.write', 'revert.request'], 'fake-human': ['approval.grant'] },
     pluginConfig: { 'pipeline-dev': config as Record<string, unknown> },
     logger,
     ...kernelExtra,
@@ -243,3 +245,50 @@ export const stageNames = async (k: Kernel, jobId: string) => (await k.jobs.stag
 
 /** Wait until every handler has finished. Plugin job calls are async, so the pipeline needs a few ticks to come to rest after a trigger. */
 export const settle = (k: Kernel): Promise<void> => k.bus.idle();
+
+/** How the fake Eyes answer each request after a merge (ADR 0015). 'hang' never answers, as a process that died would. */
+export interface EyesBehaviour {
+  deploy?: ({ kind: 'failed' | 'timeout' | 'error'; reason: string } | 'hang' | undefined)[];
+  live?: ({ kind: 'failing' | 'error'; reason: string } | 'hang' | undefined)[];
+  revert?: ({ error: string; conflicts?: string[] } | 'hang' | undefined)[];
+}
+
+/** Stands in for the github plugin's deploy wait and revert, and for live-check. Every request lands in `sent`. */
+export function fakeEyes(sent: { type: string; payload: unknown }[], b: EyesBehaviour = {}): Plugin {
+  const n = { deploy: 0, live: 0, revert: 0 };
+  return definePlugin({
+    manifest: {
+      name: 'fake-eyes',
+      version: '0.1.0',
+      sdk: '1',
+      description: 'test eyes',
+      subscribes: ['deploy.requested', 'live.requested', 'revert.requested'],
+      emits: ['deploy.done', 'deploy.failed', 'live.passed', 'live.failed', 'revert.opened', 'revert.failed'],
+    },
+    register(ctx) {
+      ctx.on('deploy.requested', (e) => {
+        sent.push({ type: e.type, payload: e.payload });
+        const how = b.deploy?.[n.deploy++];
+        if (how === 'hang') return;
+        if (how) return ctx.emit('deploy.failed', how, e.jobId);
+        const sha = (e.payload as { sha: string }).sha;
+        ctx.emit('deploy.done', { sha, deployedSha: sha, via: 'exact', environmentUrl: 'https://example.test' }, e.jobId);
+      });
+      ctx.on('live.requested', (e) => {
+        sent.push({ type: e.type, payload: e.payload });
+        const how = b.live?.[n.live++];
+        if (how === 'hang') return;
+        const urls = ((e.payload as { checks: { url: string }[] }).checks ?? []).map((c) => c.url);
+        if (how) return ctx.emit('live.failed', { ...how, results: urls.map((url) => ({ url, status: 500, error: 'answered 500, expected 200' })) }, e.jobId);
+        ctx.emit('live.passed', { results: urls.map((url) => ({ url, status: 200, ms: 5 })) }, e.jobId);
+      });
+      ctx.on('revert.requested', (e) => {
+        sent.push({ type: e.type, payload: e.payload });
+        const how = b.revert?.[n.revert++];
+        if (how === 'hang') return;
+        if (how) return ctx.emit('revert.failed', how, e.jobId);
+        ctx.emit('revert.opened', { url: 'https://example.test/pull/2', number: 2, headSha: 'b'.repeat(40) }, e.jobId);
+      });
+    },
+  });
+}

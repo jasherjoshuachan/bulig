@@ -160,11 +160,11 @@ const HELP = [
   '/dev <repo> <title>   start a job. Put the issue text on the next lines.',
   '/status [jobId]       your jobs, newest first, or one job',
   '/history <jobId>      the stages of a job',
-  '/cancel [jobId]       stop a job. Without an id, stops the only active one.',
+  '/cancel [jobId]       stop a job. Without an id, stops the only active one. After a merge it stops the watching; the change stays.',
   '/retry <jobId>        run a failed or cancelled job again, with a new plan approval',
   '/help                 this text',
   '',
-  'Plan and merge approvals arrive here with Approve and Deny buttons.',
+  'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
 ].join('\n');
 
 /** A link from a check is shown only if it is a plain https URL: no other scheme, no spaces, no control or bidi characters, no user@host. */
@@ -704,14 +704,18 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           job = active[0]!;
         }
         if (ENDED.includes(job.status)) return say([chat], `Job ${short(job.id)} is already ${job.status}.`);
-        const waiting = (await ctx.jobs.stages(job.id)).find((s) => s.name.startsWith('approve-') && s.status === 'running');
-        if (waiting) {
+        const stages = await ctx.jobs.stages(job.id);
+        const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
+        // After the merge (ADR 0015) the change is on the base: a cancel only stops the watching, and the job ends done.
+        const merged = [...stages].reverse().find((s) => s.name === 'merge')?.status === 'passed';
+        if (waiting && !merged) {
           // Same path as pressing Deny, so the pipeline closes the approval stage itself.
           ctx.emit('approval.denied', { jobId: job.id, kind: waiting.name.slice(8), stageId: waiting.id }, job.id);
         } else {
           // Ending a job needs jobs.write, which the pipeline holds and this channel does not. Ask it.
           ctx.emit('cancel.requested', { jobId: job.id }, job.id);
         }
+        if (merged) return say([chat], `Job ${short(job.id)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
         say([chat], `Job ${short(job.id)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
       }
 
@@ -904,6 +908,11 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           }
           await ctx.emitCommitted('approval.denied', { jobId: job.id, kind, stageId: open.id, via: 'host' }, job.id);
           ctx.log.info(`channel-telegram: denied the ${kind} approval of job ${job.id} (stage ${open.id}) on a request from the host`);
+          // A denied revert keeps the change, which is already merged: the job ends done, not cancelled (ADR 0015).
+          if (kind === 'revert') {
+            sayJob(job.id, `[${short(job.id)}] revert approval denied from the host. The change is kept and the job ends done.`);
+            return { ok: true, message: `denied the revert approval of job ${job.id}; the change is kept and the job ends done` };
+          }
           sayJob(job.id, `[${short(job.id)}] ${kind} approval denied from the host, so the job is cancelled.`);
           return { ok: true, message: `denied the ${kind} approval of job ${job.id}; the pipeline cancels the job` };
         }

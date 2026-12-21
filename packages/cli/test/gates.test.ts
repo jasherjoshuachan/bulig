@@ -19,9 +19,10 @@ describe('gate wiring', () => {
     expect(promiseInput(['gate-evidence', 'gate-promise'])).toBe('stage.checked');
   });
 
-  it('the gates are on by default, Telegram is still opt-in', () => {
+  it('the gates are on by default, Telegram and live-check are opt-in', () => {
     expect(BUILTIN_PLUGINS).toEqual(expect.arrayContaining(['gate-evidence', 'gate-promise']));
-    expect(OPT_IN_PLUGINS).toEqual(['channel-telegram']);
+    expect(BUILTIN_PLUGINS).not.toContain('live-check');
+    expect(OPT_IN_PLUGINS).toEqual(['channel-telegram', 'live-check']);
   });
 
   it('the default list wires the pipeline to stage.screened and chains the gates, and every opt-out combination stays wired', () => {

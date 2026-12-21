@@ -22,16 +22,17 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
     channel-telegram   chat in and out
     worker-claude-code runs `claude -p` in a git worktree, one fresh session per stage
     github             branches, sync with the base, PRs, checks, merge
-    pipeline-dev       plan, critique, approve, build, sync, test, docs, review, PR, checks, approve, merge
+    pipeline-dev       plan, critique, approve, build, sync, test, docs, review, PR, checks, approve, merge,
+                       then the Eyes: deploy wait, live check, revert offer
     gate-promise       blocks "I'll follow up" without a job ID (stage.checked -> stage.screened)
     gate-evidence      replies must cite what was read that turn (stage.completed -> stage.checked, from tool-use records)
     memory             lessons that fade, per repo
-    live-check         browser check after deploy
+    live-check         looks at the live site after the deploy: status and text over HTTP, no browser
     self-diagnosis     one draft fix at a time, never merges
     scorecard          public page of how the system is doing
 ```
 
-In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and the plugins `channel-cli` (a terminal channel), `channel-telegram`, `worker-claude-code`, `github` and `pipeline-dev`. v0.2 adds `gate-evidence` and `gate-promise` (both on by default in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)). The others are planned.
+In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and the plugins `channel-cli` (a terminal channel), `channel-telegram`, `worker-claude-code`, `github` and `pipeline-dev`. v0.2 adds `gate-evidence` and `gate-promise` (both on by default in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)). v0.5 adds `live-check` and the Eyes stages after the merge (opt-in per repo, see [Eyes](#eyes-after-the-merge)). The others are planned.
 
 ## Roadmap
 
@@ -151,9 +152,16 @@ pipeline     approval.requested merge            job -> awaiting_approval, the p
 you          bulig approve <jobId> merge <stageId>
 channel      approval.granted
 pipeline     merge.requested
-github       pr.merged                           only if the head is still headSha and no check is red or pending
+github       pr.merged { mergeSha, base }        only if the head is still headSha and no check is red or pending
+pipeline     deploy.requested                    the Eyes, for a repo with an eyes entry; any other repo skips them and ends here
+github       deploy.done                         or live-check, for a version URL: the host says the merge commit is live
+pipeline     live.requested
+live-check   live.passed                         every configured URL answered as expected
 kernel       job.status done
 ```
+
+If the live check keeps failing, or the host says the deploy failed, the pipeline asks `approval.requested revert`. A tap sends
+`revert.requested`, the github plugin opens a revert PR (it never merges it), and the job ends done. See [Eyes](#eyes-after-the-merge).
 
 ### Evidence gate
 
@@ -230,6 +238,19 @@ CI runs on the PR merged with its base, not on the branch alone, and the base ca
 - **checks**, after the PR step and before the merge card. The github plugin waits for the checks of the pushed head, with the same loop the merge step uses. A head with no checks yet is waited on for `checksGraceMs` (default 60000) first, because GitHub takes a moment to register a workflow's runs; after that, no checks fails the job unless `allowNoChecks` is on. Failing checks go back to the build stage with the check names and links, while `maxBuildAttempts` lasts: the new round syncs, tests, reviews and pushes its commits to the same PR (never a force push), then waits for the checks again. Checks still pending when the wait runs out, checks that cannot be read, a PR that was closed or whose head moved: the job fails with the reason. The merge card only goes out once the checks passed, and says how many.
 
 The merge step reads the checks once more when you approve, as a second line of defence: a check can be re-run and fail between the card and the tap. It looks again every `checksPollMs` (default 15000) for up to `checksWaitMs` (default 900000, 15 minutes), on the one approval you gave; so does the checks step. Either wait ends at once if the job is cancelled or fails, or if the plugin stops. A refusal, `merge.refused { reason }`, is kept for things that can pass by themselves, such as a merge call that gh rejected for a passing reason; the pipeline then asks for the merge approval again. Everything else is `merge.failed { reason }` and the job fails instead of asking again: failing checks (the reason names them, and Telegram shows their links), a PR with no checks while `allowNoChecks` is off, checks still pending when the wait runs out, checks that cannot be read after the retries, a PR that is not open, a head that moved after the review, and a merge that gh says has a conflict or that branch protection blocks (policy, missing reviews or required checks). Each gh call is killed after `ghTimeoutMs` (default 120000) and tried again like any temporary failure; cancelling the job or stopping the plugin ends a running call at once. Telegram shows a check link only when it is a plain https URL. Telegram sends the reason for every refusal and every failed merge. If the PR was already merged at the approved commit (a crash after the merge), that counts as done. If it was closed without merging, or merged at a different commit, the job fails too.
+
+### Eyes: after the merge
+
+A merge to a repo that deploys on every push to its base ships the change. The Eyes look at what shipped ([ADR 0015](docs/adr/0015-look-at-the-live-site-and-offer-a-revert.md)). None of it runs Claude, and none of it changes anything without a tap.
+
+- **deploy** waits until the host says the merge commit is live: a GitHub deployment of that commit in the named environment (`source: "github"`, answered by the github plugin; a later successful deploy whose commit contains ours counts too), or a version URL whose body shows the commit (`source: "url"`, answered by live-check). The deadline is the merge time plus `timeoutMs`, taken from the record, so a restart does not reset it.
+- **live** waits `settleMs`, then fetches each check URL with no cookies and no redirects followed. A check fails only after `attempts` failures in a row, `retryDelayMs` apart.
+- **approve-revert** is offered only on positive evidence: the live check kept failing, or the host said the deploy failed. A timeout or a check that could not run is reported and the job ends done. The card names the merged PR and the merge commit. Deny keeps the change and the job ends done, not cancelled. So does `/cancel` during any of these stages: it stops the watching.
+- **revert**, after a tap: the github plugin opens a revert PR against the base from a fresh worktree. Bulig never merges it. It goes through the repo's CI and you merge it on GitHub.
+
+A repo turns the Eyes on with an entry under `pluginConfig["pipeline-dev"].eyes`, keyed by the same alias as in Telegram's `repos` (see `bulig.config.example.json`): `path`, a `deploy` block, up to 5 `checks` (`url`, `expectStatus` default 200, `expectText`, `timeoutMs` default 10000), `settleMs` (default 30000), `attempts` (default 3) and `retryDelayMs` (default 20000). `deploy.timeoutMs` defaults to 900000 and `deploy.pollMs` to 15000, with a floor of 5000. Checks need a deploy block: without one they would look at the old site. URLs are `http` or `https` with no user or password, and live-check refuses loopback, link-local and private address literals. A repo with no entry gets one skipped `deploy` stage on the record and ends done at the merge, as before.
+
+`serve` and `run` refuse to start a config with `eyes` unless `live-check` is enabled and granted `net.http`, `pipeline-dev` is granted `revert.request`, and every alias that is also in Telegram's `repos` names the same path there.
 
 ## Run it from Telegram
 

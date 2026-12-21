@@ -41,6 +41,9 @@ importers:
       '@bulig/github':
         specifier: workspace:*
         version: link:../../plugins/github
+      '@bulig/live-check':
+        specifier: workspace:*
+        version: link:../../plugins/live-check
       '@bulig/pipeline-dev':
         specifier: workspace:*
         version: link:../../plugins/pipeline-dev

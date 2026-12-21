@@ -56,6 +56,7 @@ describePg('pipeline-dev on PostgresStore', () => {
     expect(await stageNames(r.k, job.id)).toEqual([
       'worktree:passed', 'plan:passed', 'critique:passed', 'approve-plan:passed', 'build:passed', 'sync:passed',
       'test:passed', 'docs:passed', 'review:passed', 'pr:passed', 'checks:passed', 'approve-merge:passed', 'merge:passed',
+      'deploy:passed', // skipped: no Eyes entry for this repo (ADR 0015)
     ]);
 
     // The log is in order and complete: seq only goes up, and the job's story reads start to finish.

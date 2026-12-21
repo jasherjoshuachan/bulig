@@ -2,10 +2,12 @@ import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage
 import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
+import { eyesFor, parseEyes } from './eyes.ts';
 import { clipText } from '@bulig/text';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { renderPrompt } from './prompts.ts';
+export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 
 export interface PipelineConfig {
   models?: { strong?: string; standard?: string };
@@ -30,16 +32,25 @@ export interface PipelineConfig {
    * are on, so only one event reaches this plugin). The CLI sets it for you. Default "stage.completed".
    */
   stageResultEvent?: 'stage.completed' | 'stage.checked' | 'stage.screened';
+  /**
+   * After the merge (ADR 0015): per repo alias, how to tell the merge commit is live and which URLs to look at then. A repo with no
+   * entry skips the Eyes and its job ends done at the merge, as before. Setting this needs the revert.request grant.
+   */
+  eyes?: Record<string, unknown>;
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
 /** Stages that can leave half-written files behind if the process dies in them. A sync cut off mid-merge leaves a half-done merge. */
 const EDITING = new Set(['build', 'sync', 'test', 'docs', 'reset']);
 /**
- * Stages with no process behind them that writes into the worktree: a person's approval, and the wait for the PR's checks (the
- * github plugin only reads GitHub). They do not hold up the cleanup of a job that ended.
+ * Stages with no process behind them that writes into the worktree: a person's approval, the wait for the PR's checks (the
+ * github plugin only reads GitHub), and the deploy wait and the live check after the merge (they only read). They do not hold up
+ * the cleanup of a job that ended.
  */
-const idleWhileRunning = (name: string) => name.startsWith('approve-') || name === 'checks';
+const idleWhileRunning = (name: string) => name.startsWith('approve-') || name === 'checks' || name === 'deploy' || name === 'live';
+/** The stages after the merge (ADR 0015). A /cancel during one stops the watching; the change stays merged and the job ends done. */
+const EYES_STAGES = new Set(['deploy', 'live', 'approve-revert', 'revert']);
+const SHA40 = /^[0-9a-f]{40}$/;
 const STRONG = new Set<ClaudeStage>(['plan', 'critique', 'review']);
 const MAX_PROMPT_TEXT = 12_000;
 
@@ -56,7 +67,7 @@ export default definePlugin({
     name: 'pipeline-dev',
     version: '0.1.0',
     sdk: '1',
-    description: 'The dev pipeline: plan, critique, approve, build, sync with the base, test, docs, commit, review, PR, checks, approve, merge.',
+    description: 'The dev pipeline: plan, critique, approve, build, sync with the base, test, docs, commit, review, PR, checks, approve, merge, then the Eyes: deploy, live check, and a revert offer.',
     provides: { stages: ['plan', 'critique', 'build', 'test', 'review', 'docs'] },
     subscribes: [
       'kernel.started',
@@ -85,6 +96,12 @@ export default definePlugin({
       'pr.merged',
       'merge.refused',
       'merge.failed',
+      'deploy.done',
+      'deploy.failed',
+      'live.passed',
+      'live.failed',
+      'revert.opened',
+      'revert.failed',
     ],
     emits: [
       'worktree.requested',
@@ -97,9 +114,12 @@ export default definePlugin({
       'pr.requested',
       'checks.requested',
       'merge.requested',
+      'deploy.requested',
+      'live.requested',
+      'revert.requested',
       'pipeline.failed',
     ],
-    needs: ['merge.request', 'jobs.write'],
+    needs: ['merge.request', 'jobs.write', 'revert.request'],
   },
   register(ctx: PluginContext) {
     ctx.require('merge.request');
@@ -117,6 +137,9 @@ export default definePlugin({
     if (resultEvent !== 'stage.completed' && resultEvent !== 'stage.checked' && resultEvent !== 'stage.screened') {
       throw new Error(`pipeline-dev: stageResultEvent must be "stage.completed", "stage.checked" or "stage.screened", not ${JSON.stringify(resultEvent)}`);
     }
+    // Checked here, so a bad entry stops the start instead of a job after its merge. Only a config with Eyes needs the revert grant.
+    const eyes = parseEyes(cfg.eyes);
+    if (eyes) ctx.require('revert.request');
 
     /**
      * A running stage whose claim was taken under an older lease generation than this kernel's was left by a kernel that is gone
@@ -400,6 +423,16 @@ export default definePlugin({
             const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}\n\nCRITIQUE\n${textOf(stages, 'critique')}`);
             await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [] }, job.id);
             await markAsked(job.id, asked.id);
+          } else if (action.which === 'revert') {
+            // The url is the merged PR and headSha the merge commit: the card names what would be reverted.
+            const pr = outputOf(lastOf(stages, 'pr')!);
+            const merged = outputOf(lastOf(stages, 'merge')!);
+            await announce(
+              'approval.requested',
+              { jobId: job.id, kind: 'revert', stageId: asked.id, url: pr.url, headSha: merged.mergeSha, summary: clip(revertSummary(stages), 4000) },
+              job.id,
+            );
+            await markAsked(job.id, asked.id);
           } else {
             const pr = outputOf(lastOf(stages, 'pr')!);
             const review = textOf(stages, 'review');
@@ -465,7 +498,87 @@ export default definePlugin({
           await announceStage(opened, 'merge.requested', { cwd: String(wt.cwd), branch: String(wt.branch), number: pr.number, headSha: pr.headSha }, job.id);
           return;
         }
+        case 'deploy': {
+          const mergeStage = lastOf(stages, 'merge')!;
+          const merged = outputOf(mergeStage);
+          const entry = eyesFor(eyes, job.repo);
+          const sha = typeof merged.mergeSha === 'string' && SHA40.test(merged.mergeSha) ? merged.mergeSha : undefined;
+          const base = typeof merged.base === 'string' && merged.base ? merged.base : undefined;
+          const opened = await ctx.jobs.startStage(job.id, 'deploy');
+          // Nothing to watch: say why on the record, and decide() ends the job done.
+          const skipped = !entry ? 'no Eyes entry for this repo' : !sha ? 'the merge commit is not on record' : !base ? 'the base branch of the merge is not on record' : undefined;
+          if (skipped) {
+            await finish(opened, 'passed', { skipped });
+            return await advance(job.id);
+          }
+          // From the record, not the clock at this moment: a restart keeps the deadline the first ask had.
+          const endedAt = Date.parse(mergeStage.endedAt ?? '');
+          const deadline = (Number.isFinite(endedAt) ? endedAt : Date.now()) + entry!.deploy.timeoutMs;
+          const d = entry!.deploy;
+          const payload =
+            d.source === 'github'
+              ? { source: 'github', repoPath: job.repo, sha, environment: d.environment, deadline, pollMs: d.pollMs }
+              : { source: 'url', url: d.url, sha, deadline, pollMs: d.pollMs };
+          await announceStage(opened, 'deploy.requested', payload, job.id);
+          return;
+        }
+        case 'live': {
+          const merged = outputOf(lastOf(stages, 'merge')!);
+          const entry = eyesFor(eyes, job.repo);
+          const opened = await ctx.jobs.startStage(job.id, 'live');
+          if (!entry || entry.checks.length === 0) {
+            await finish(opened, 'passed', { skipped: entry ? 'no checks are set for this repo' : 'the Eyes entry for this repo is gone' });
+            return await advance(job.id);
+          }
+          await announceStage(
+            opened,
+            'live.requested',
+            { sha: merged.mergeSha, checks: entry.checks, settleMs: entry.settleMs, attempts: entry.attempts, retryDelayMs: entry.retryDelayMs },
+            job.id,
+          );
+          return;
+        }
+        case 'revert': {
+          const pr = outputOf(lastOf(stages, 'pr')!);
+          const merged = outputOf(lastOf(stages, 'merge')!);
+          const number = typeof pr.number === 'number' ? pr.number : Number(merged.number);
+          const opened = await ctx.jobs.startStage(job.id, 'revert');
+          // The github plugin checks the name: it must be this job's revert branch for this PR.
+          const branch = `${prefix}/revert-${number}-${job.id.slice(0, 8)}`;
+          const body = [
+            `This reverts PR #${number} (merge commit ${String(merged.mergeSha)}).`,
+            '',
+            revertSummary(stages),
+            '',
+            `Opened by Bulig, job ${job.id}, after a person approved the revert. Bulig does not merge it: merge it here once its checks pass.`,
+          ].join('\n');
+          await announceStage(
+            opened,
+            'revert.requested',
+            { repoPath: job.repo, number, mergeSha: merged.mergeSha, base: merged.base, branch, title: `Revert "${shortLine(job.title, 200)}" (#${number})`, body: clip(body, 6000) },
+            job.id,
+          );
+          return;
+        }
       }
+    }
+
+    /** What failed after the merge, for the revert card and the revert PR: the host's word on the deploy, or the checks that kept failing. */
+    function revertSummary(stages: Stage[]): string {
+      const deploy = lastOf(stages, 'deploy');
+      const look = lastOf(stages, 'live');
+      if (look && look.status === 'failed') {
+        const out = outputOf(look);
+        const rows = (Array.isArray(out.results) ? out.results : []).flatMap((r) => {
+          const x = r as { url?: unknown; status?: unknown; error?: unknown; missingText?: unknown };
+          if (typeof x.url !== 'string') return [];
+          const what = typeof x.error === 'string' ? x.error : x.missingText ? 'the expected text is missing' : typeof x.status === 'number' ? `answered ${x.status}` : 'ok';
+          return [`- ${x.url}: ${what}`];
+        });
+        return [`The live check failed after the merge: ${String(out.reason ?? 'no reason given')}`, ...(rows.length ? ['', ...rows] : [])].join('\n');
+      }
+      if (deploy && deploy.status === 'failed') return `The host said the deploy of the merge failed: ${String(outputOf(deploy).reason ?? 'no reason given')}`;
+      return 'Something failed after the merge.';
     }
 
     // ----- resume -----
@@ -585,6 +698,12 @@ export default definePlugin({
       return guard(e.jobId, async () => {
         const job = e.jobId ? await ctx.jobs.get(e.jobId) : undefined;
         if (!job || job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') return;
+        // After the merge the change is on the base: a cancel stops the watching and the job ends done, not cancelled (ADR 0015).
+        if (lastOf(await stagesOf(job.id), 'merge')?.status === 'passed') {
+          for (const s of await ctx.jobs.stages(job.id)) if (s.status === 'running' && EYES_STAGES.has(s.name)) await finish(s, 'failed', { stopped: true });
+          await ctx.jobs.setStatus(job.id, 'done');
+          return;
+        }
         // A stage waiting for a person is closed here. A running Claude is stopped by the worker, which also hears job.status.
         for (const s of await ctx.jobs.stages(job.id)) if (s.status === 'running' && s.name.startsWith('approve-')) await finish(s, 'failed', { cancelled: true });
         await ctx.jobs.setStatus(job.id, 'cancelled');
@@ -738,7 +857,8 @@ export default definePlugin({
         if (!jobId || !s) return;
         if (p.stageId !== s.id) return void ignoreStale('deny', jobId, s, p.stageId, e.source);
         await finish(s, 'failed', { deniedBy: e.source });
-        await ctx.jobs.setStatus(jobId, 'cancelled');
+        // A denied revert keeps the change, which is on the base: the job ends done. Any other no stops the job.
+        await ctx.jobs.setStatus(jobId, s.name === 'approve-revert' ? 'done' : 'cancelled');
       });
     });
 
@@ -853,6 +973,57 @@ export default definePlugin({
         await finish(s, 'passed', e.payload);
         await advance(e.jobId);
       });
+    });
+
+    // ----- after the merge (ADR 0015). Each answer closes its stage and decide() says what comes next; none of them fails the job. -----
+
+    /** One answer: close the running stage of this name with what the answer said, then go on. */
+    const answer = (type: string, stage: string, status: 'passed' | 'failed', read: (p: Record<string, unknown>) => Record<string, unknown>) =>
+      ctx.on(type, (e) =>
+        guard(e.jobId, async () => {
+          const s = e.jobId && await runningStage(e.jobId, stage);
+          if (!e.jobId || !s) return;
+          const p = e.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : {};
+          await finish(s, status, read(p));
+          await advance(e.jobId);
+        }),
+      );
+    const str = (v: unknown, n: number) => (typeof v === 'string' && v ? { value: shortLine(v, n) } : undefined);
+    const results = (v: unknown) =>
+      (Array.isArray(v) ? v : []).slice(0, 10).flatMap((r) => {
+        const x = (r ?? {}) as { url?: unknown; status?: unknown; ms?: unknown; error?: unknown; missingText?: unknown };
+        if (typeof x.url !== 'string' || !x.url) return [];
+        return [{
+          url: shortLine(x.url, 500),
+          ...(typeof x.status === 'number' && { status: x.status }),
+          ...(typeof x.ms === 'number' && { ms: x.ms }),
+          ...(typeof x.error === 'string' && x.error && { error: shortLine(x.error, 300) }),
+          ...(x.missingText === true && { missingText: true }),
+        }];
+      });
+    answer('deploy.done', 'deploy', 'passed', (p) => ({
+      ...(typeof p.deployedSha === 'string' && SHA40.test(p.deployedSha) && { deployedSha: p.deployedSha }),
+      via: p.via === 'later' ? 'later' : 'exact',
+      ...(str(p.environmentUrl, 500) && { environmentUrl: str(p.environmentUrl, 500)!.value }),
+    }));
+    answer('deploy.failed', 'deploy', 'failed', (p) => ({
+      kind: p.kind === 'failed' || p.kind === 'timeout' ? p.kind : 'error',
+      reason: str(p.reason, 1000)?.value ?? 'unknown',
+    }));
+    answer('live.passed', 'live', 'passed', (p) => ({ results: results(p.results) }));
+    answer('live.failed', 'live', 'failed', (p) => ({
+      kind: p.kind === 'failing' ? 'failing' : 'error',
+      reason: str(p.reason, 1000)?.value ?? 'unknown',
+      results: results(p.results),
+    }));
+    answer('revert.opened', 'revert', 'passed', (p) => ({
+      ...(str(p.url, 500) && { url: str(p.url, 500)!.value }),
+      ...(typeof p.number === 'number' && { number: p.number }),
+      ...(typeof p.headSha === 'string' && SHA40.test(p.headSha) && { headSha: p.headSha }),
+    }));
+    answer('revert.failed', 'revert', 'failed', (p) => {
+      const conflicts = lines(p.conflicts, 200, 300);
+      return { reason: str(p.error, 1000)?.value ?? 'unknown', ...(conflicts.length && { conflicts }) };
     });
   },
 });

@@ -12,6 +12,7 @@
     "@bulig/gate-evidence": "workspace:*",
     "@bulig/gate-promise": "workspace:*",
     "@bulig/github": "workspace:*",
+    "@bulig/live-check": "workspace:*",
     "@bulig/pipeline-dev": "workspace:*",
     "@bulig/plugin-sdk": "workspace:*",
     "@bulig/text": "workspace:*",

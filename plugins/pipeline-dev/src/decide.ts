@@ -9,11 +9,14 @@ export type Action =
   | { kind: 'wait' }
   | { kind: 'worktree' }
   | { kind: 'stage'; name: ClaudeStage; feedback?: string }
-  | { kind: 'approve'; which: 'plan' | 'merge'; renewed?: boolean }
+  | { kind: 'approve'; which: 'plan' | 'merge' | 'revert'; renewed?: boolean }
   | { kind: 'sync' }
   | { kind: 'pr' }
   | { kind: 'checks' }
   | { kind: 'merge' }
+  | { kind: 'deploy' }
+  | { kind: 'live' }
+  | { kind: 'revert' }
   | { kind: 'done' }
   | { kind: 'cancelled' }
   | { kind: 'fail'; reason: string; outOfScope?: string[]; checks?: FailingCheck[] };
@@ -50,10 +53,14 @@ export interface StageOutput {
   conflicts?: string[];
   /** On a checks stage that failed: why, what kind of failure, and the failing checks. */
   reason?: string;
-  kind?: 'failing' | 'pending' | 'nochecks' | 'error';
+  kind?: 'failing' | 'pending' | 'nochecks' | 'error' | 'failed' | 'timeout';
   failing?: FailingCheck[];
   /** On a checks stage that passed: how many checks the PR head has. */
   count?: number;
+  /** On a deploy or live stage that was not run, closed as passed: why (ADR 0015). */
+  skipped?: string;
+  /** On an Eyes stage closed by /cancel: the watching was stopped. The change stays merged. */
+  stopped?: boolean;
   [key: string]: unknown;
 }
 
@@ -269,7 +276,7 @@ export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: 
   if (ok.status === 'failed') return { kind: 'cancelled' };
   if (merge && at(merge) > at(ok)) {
     if (merge.status === 'running') return { kind: 'wait' };
-    if (merge.status === 'passed') return { kind: 'done' };
+    if (merge.status === 'passed') return eyes(merge);
     // A merge that failed for good (not just refused) ends the job. Asking again would loop on the same commit.
     const hard = broke(merge);
     if (hard) return hard;
@@ -277,4 +284,35 @@ export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: 
     return refusedSince(ok) ? { kind: 'approve', which: 'merge', renewed: true } : { kind: 'wait' };
   }
   return { kind: 'merge' };
+
+  /**
+   * After the merge (ADR 0015): wait for the deploy, look at the live site, and offer a revert only on positive evidence that
+   * the merge broke something (the host said the build failed, or a check kept failing). Every way out ends the job done:
+   * the change is on the base whatever the Eyes found, so nothing here fails or cancels the job.
+   */
+  function eyes(merged: Stage): Action {
+    const deploy = after('deploy', merged);
+    if (!deploy) return { kind: 'deploy' };
+    if (deploy.status === 'running') return { kind: 'wait' };
+    let broken: Stage;
+    if (deploy.status === 'failed') {
+      if (outputOf(deploy).kind !== 'failed') return { kind: 'done' };
+      broken = deploy;
+    } else {
+      if (outputOf(deploy).skipped) return { kind: 'done' };
+      const look = after('live', deploy);
+      if (!look) return { kind: 'live' };
+      if (look.status === 'running') return { kind: 'wait' };
+      if (look.status === 'passed' || outputOf(look).kind !== 'failing') return { kind: 'done' };
+      broken = look;
+    }
+    const asked = after('approve-revert', broken);
+    if (!asked) return { kind: 'approve', which: 'revert' };
+    if (asked.status === 'running') return { kind: 'wait' };
+    if (asked.status === 'failed') return { kind: 'done' };
+    const revert = after('revert', asked);
+    if (!revert) return { kind: 'revert' };
+    if (revert.status === 'running') return { kind: 'wait' };
+    return { kind: 'done' };
+  }
 }

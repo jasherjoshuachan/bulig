@@ -371,6 +371,23 @@ describe('loader', () => {
     expect(await a.box.ctx!.state.get('fn')).toBeUndefined();
     await k.stop();
   });
+
+  it('state.list and state.delete see only the plugin own keys (ADR 0016)', async () => {
+    const a = probe({ name: 'one' });
+    const b = probe({ name: 'two' });
+    const k = kernelWith({ dbPath: tempDb(), plugins: [a.plugin, b.plugin] });
+    await k.start();
+    await a.box.ctx!.state.set('mem:1', 'a1');
+    await a.box.ctx!.state.set('mem:2', 'a2');
+    await b.box.ctx!.state.set('mem:1', 'b1');
+    expect(await a.box.ctx!.state.list('mem:')).toEqual([{ key: 'mem:1', value: 'a1' }, { key: 'mem:2', value: 'a2' }]);
+    expect(await b.box.ctx!.state.list('')).toEqual([{ key: 'mem:1', value: 'b1' }]);
+    expect(await b.box.ctx!.state.delete('mem:2')).toBe(false); // another plugin's key is not there for it
+    expect(await a.box.ctx!.state.delete('mem:1')).toBe(true);
+    expect(await a.box.ctx!.state.list('mem:')).toEqual([{ key: 'mem:2', value: 'a2' }]);
+    expect(await b.box.ctx!.state.get('mem:1')).toBe('b1');
+    await k.stop();
+  });
 });
 
 describe('jobs.write gates the writes that decide an outcome', () => {

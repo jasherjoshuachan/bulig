@@ -46,7 +46,12 @@ export interface LoadOptions {
   bus: Bus;
   jobs: KernelJobs;
   /** Reads and writes one plugin's state. The kernel passes the store. */
-  state: { get(plugin: string, key: string): Promise<unknown>; set(plugin: string, key: string, value: unknown): Promise<void> };
+  state: {
+    get(plugin: string, key: string): Promise<unknown>;
+    set(plugin: string, key: string, value: unknown): Promise<void>;
+    list(plugin: string, prefix: string): Promise<Array<{ key: string; value: unknown }>>;
+    delete(plugin: string, key: string): Promise<boolean>;
+  };
   logger: Logger;
   /** The executor-lease generation of this kernel (ADR 0010). Plugins read it as `ctx.generation`. */
   generation: number;
@@ -167,6 +172,9 @@ export function buildContext(manifest: Manifest, opts: Omit<LoadOptions, 'plugin
       set: async (key: string, value: unknown) => {
         await opts.state.set(name, key, value);
       },
+      // The kernel fills in the plugin name, so a plugin lists and deletes only its own keys.
+      list: async (prefix: string) => opts.state.list(name, prefix),
+      delete: async (key: string) => opts.state.delete(name, key),
     } as StateApi,
     log: opts.logger,
     config: opts.pluginConfig[name] ?? {},

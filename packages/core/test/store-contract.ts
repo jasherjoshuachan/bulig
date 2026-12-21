@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DuplicateEventError, LeaseHeldError, LeaseLostError, StageClaimedError, StageNotClaimedError, StoreBrokenError, StoreQueue, type Store } from '../src/index.ts';
+import { describeStateListDelete } from './store-contract-state.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -146,6 +147,8 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
       await expect(store.setState('p', 'k', () => 1)).rejects.toThrow(/not JSON/);
       expect(await store.getState('p', 'k')).toBe(1);
     });
+
+    describeStateListDelete(make);
 
     it('appends events with a seq that only goes up, and gives back what was written', async () => {
       const { store } = await fresh();

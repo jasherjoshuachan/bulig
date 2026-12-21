@@ -47,7 +47,7 @@ const METHODS = [
   'schemaVersion',
   'createJob', 'getJob', 'listJobs', 'setJobStatus',
   'startStage', 'getStage', 'listStages', 'finishStage',
-  'getState', 'setState',
+  'getState', 'setState', 'listState', 'deleteState',
   'appendEvent', 'eventsAfter', 'eventsForJob',
 ] as const satisfies readonly (keyof StoreTx)[];
 

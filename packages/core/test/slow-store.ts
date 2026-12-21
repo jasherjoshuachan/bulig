@@ -20,7 +20,7 @@ export type SlowStore = Store & {
 
 const METHODS = [
   'schemaVersion', 'createJob', 'getJob', 'listJobs', 'setJobStatus', 'startStage', 'getStage', 'listStages', 'finishStage',
-  'getState', 'setState', 'appendEvent', 'eventsAfter', 'eventsForJob',
+  'getState', 'setState', 'listState', 'deleteState', 'appendEvent', 'eventsAfter', 'eventsForJob',
 ] as const;
 
 const at = (v: number | ((m: string, n: number, a: unknown[]) => number) | undefined, m: string, n: number, a: unknown[]) => (typeof v === 'function' ? v(m, n, a) : (v ?? 0));

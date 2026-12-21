@@ -7,7 +7,7 @@ import { z } from 'zod';
 export const SDK_VERSION = '1';
 
 /** The full release of the contract. v1 candidate until the freeze is tagged. */
-export const SDK_RELEASE = '1.0.0-rc.8';
+export const SDK_RELEASE = '1.0.0-rc.9';
 
 /**
  * Majors the kernel loads. "0" is the pre-freeze contract: it loads unchanged, with a deprecation warning, and is
@@ -179,6 +179,14 @@ export interface JobsApi {
 export interface StateApi {
   get<T = unknown>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
+  /**
+   * This plugin's own entries whose key starts with `prefix`, ordered by key (byte order of the UTF-8 text). The prefix is
+   * literal: `%` and `_` are plain characters. An empty prefix lists every key. No cap and no paging, so keep a narrow
+   * prefix if the plugin keeps many keys. Experimental. Added in `1.0.0-rc.9` (ADR 0016).
+   */
+  list<T = unknown>(prefix: string): Promise<Array<{ key: string; value: T }>>;
+  /** Remove one of this plugin's keys. Resolves true if it was there, false if not; a missing key is not an error. Experimental. Added in `1.0.0-rc.9` (ADR 0016). */
+  delete(key: string): Promise<boolean>;
 }
 
 export interface Logger {

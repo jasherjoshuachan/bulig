@@ -245,6 +245,8 @@ export function createKernel(options: KernelOptions) {
         state: {
           get: (p: string, k: string) => queue.run('state get', (tx) => tx.getState(p, k)),
           set: (p: string, k: string, v: unknown) => queue.run('state set', (tx) => tx.setState(p, k, v)),
+          list: (p: string, prefix: string) => queue.run('state list', (tx) => tx.listState(p, prefix)),
+          delete: (p: string, k: string) => queue.run('state delete', (tx) => tx.deleteState(p, k)),
         },
         logger,
       };

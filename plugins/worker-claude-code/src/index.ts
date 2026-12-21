@@ -6,10 +6,13 @@ import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
+import { MIN_SECRET_CHARS, blankSecrets, blankTokens } from '@bulig/secret-scan';
 import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, git, NoOriginError, resolveBaseCommit } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
+/** The shortest environment value blanked by its exact text. It lives in @bulig/secret-scan (ADR 0016) and is re-exported here as before. */
+export { MIN_SECRET_CHARS } from '@bulig/secret-scan';
 
 export type StageMode = 'readonly' | 'edit';
 
@@ -408,22 +411,7 @@ const resultText = (content: unknown): string =>
       ? content.map((b) => (typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).join('\n')
       : '';
 
-/**
- * Anything in a command's output shaped like a credential: known token prefixes, an Authorization header, and any unbroken run of 32 or
- * more token characters (a key, a hash, a base64 blob). Blanking too much costs nothing here; the text is only there to read.
- * After the word `token` only a value that looks like one is blanked (8 or more token characters, at least one a digit), so a plain
- * error such as "Unexpected token } in JSON" or "Unexpected token 'export'" stays readable.
- */
-const TOKEN_SHAPED =
-  /\b(?:sk-ant-[\w-]+|gh[pousr]_\w+|github_pat_\w+|xox[abpr]-[\w-]+)|\b(?:bearer|basic)\s+\S+|\btoken\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}|[A-Za-z0-9_+/=-]{32,}/gi;
 const OUT_HEAD = 80;
-/**
- * The shortest environment value blanked by its exact text. A secret the run was handed (a `passEnv` value, a Claude login) is blanked
- * wherever it shows, whatever its shape, but a value of 1 to 5 characters ("1", "true", "prod") would blank that text all through the
- * output and leave nothing readable. Real credentials are longer than that; a shorter one is no secret worth hiding.
- */
-export const MIN_SECRET_CHARS = 6;
-
 const flatOut = (s: string): string => s.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
 
 /**
@@ -440,13 +428,6 @@ export function secretValuesOf(env: NodeJS.ProcessEnv): string[] {
   return [...out];
 }
 
-/** `text` with every secret in it blanked, the longest first so a secret that holds another is blanked whole. */
-function blankSecrets(text: string, secrets: readonly string[]): string {
-  let t = text;
-  for (const v of [...secrets].filter((v) => v.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length)) t = t.split(v).join('[blanked]');
-  return t;
-}
-
 /**
  * The output of a failed command, as kept in its record: start and end, at most MAX_TARGET characters, credentials blanked. `secrets`
  * are blanked by their exact text (see MIN_SECRET_CHARS), before and after flattening, so one with a line break in it goes too. The cut
@@ -454,7 +435,7 @@ function blankSecrets(text: string, secrets: readonly string[]): string {
  */
 export function failureOut(output: string, secrets: readonly string[] = []): string {
   const flatSecrets = secrets.map(flatOut);
-  const t = blankSecrets(flatOut(blankSecrets(output, secrets)), flatSecrets).replace(TOKEN_SHAPED, '[blanked]');
+  const t = blankTokens(blankSecrets(flatOut(blankSecrets(output, secrets)), flatSecrets));
   if (t.length <= MAX_TARGET) return t;
   const head = clipText(t, OUT_HEAD);
   let from = t.length - (MAX_TARGET - head.length - 3);

@@ -18,6 +18,7 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
                        capability enforcer (a plugin gets only what its manifest declares and the config grants)
   packages/plugin-sdk  THE STUDS: manifest check (validateManifest), plugin interface, error types
   packages/scope       SCOPE GUARD helpers: read a plan's SCOPE block, match paths against it (used by pipeline-dev and github)
+  packages/secret-scan credential checks: blank token-shaped text (worker-claude-code), find credential-shaped text by kind (memory)
   plugins/
     channel-telegram   chat in and out
     worker-claude-code runs `claude -p` in a git worktree, one fresh session per stage

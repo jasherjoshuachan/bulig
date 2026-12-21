@@ -177,6 +177,8 @@ const HELP = [
  * MEMORY_REPLIES carrying the `ref` this channel sent. No memory plugin: nothing answers, and the wait says so.
  */
 const MEMORY_REPLIES = ['memory.added', 'memory.removed', 'memory.refused'];
+/** Answers are believed only from the plugin of this name. Any plugin that listens to the requests sees their ref. */
+const MEMORY_PLUGIN = 'memory';
 /** The longest note the memory plugin keeps, after it is flattened to one line. */
 export const MAX_NOTE = 500;
 /** A record id as the memory plugin makes them. */
@@ -211,11 +213,12 @@ export function memoryReply(type: string, p: Record<string, unknown>, asked: 'ad
     return id ? `Remembered ${scope}, id ${id}. Send /forget ${id} to remove it.` : `Remembered ${scope}.`;
   }
   if (type === 'memory.removed') return p.removed === true ? `Forgot ${id ?? 'that note'}.` : `No note has the id ${id ?? 'you sent'}, so nothing was removed.`;
-  const not = asked === 'add' ? 'Not saved' : 'Not removed';
+  const not = asked === 'add' ? 'Not saved to memory' : 'Not removed';
   const kinds = Array.isArray(p.kinds) ? p.kinds.filter((k): k is string => typeof k === 'string' && KIND.test(k)).slice(0, 10) : [];
   switch (p.reason) {
     case 'credential':
-      return `${not}: it looks like a credential${kinds.length ? ` (${kinds.join(', ')})` : ''}. Nothing was stored.`;
+      // The note did travel: the request event that carried it is in Bulig's event log like every event, and the chat keeps it.
+      return `${not}: it looks like a credential${kinds.length ? ` (${kinds.join(', ')})` : ''}. The message is still in this chat and in Bulig's event log, so rotate it.`;
     case 'too-long':
       return `${not}: the note is too long (at most ${MAX_NOTE} characters).`;
     case 'full':
@@ -472,9 +475,10 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // ----- what Bulig tells you -----
 
       // The memory plugin's answer to a /remember or /forget sent from here. Answers with no ref, or one this run did not send
-      // (lessons written at job end, another channel's notes), are not ours and are ignored.
+      // (lessons written at job end, another channel's notes), are not ours and are ignored, and so is any answer not from memory.
       for (const type of MEMORY_REPLIES) {
         ctx.on(type, (e) => {
+          if (e.source !== MEMORY_PLUGIN) return;
           const p = (e.payload ?? {}) as Record<string, unknown>;
           const wait = typeof p.ref === 'string' ? memoryWaits.get(p.ref) : undefined;
           if (!wait) return;

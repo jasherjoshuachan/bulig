@@ -12,11 +12,11 @@ const NOTE_ID = 'ab12cd34ef567890';
  * Plays the memory plugin from the outside: it takes the two request events and answers by name, as the event contract
  * says. `answer` picks the reply. It holds none of the real plugin's code.
  */
-function memoryStandIn(answer: 'accept' | 'refuse' | 'unrelated') {
+function memoryStandIn(answer: 'accept' | 'refuse' | 'unrelated', name = 'memory') {
   const asked: BuligEvent[] = [];
   const plugin: Plugin = definePlugin({
     manifest: {
-      name: 'memory-stand-in',
+      name,
       version: '0.1.0',
       sdk: '1',
       description: 'test stand-in for the memory plugin',
@@ -59,7 +59,7 @@ describe('parseRemember', () => {
 
   it('a refusal reply names the kinds only, and drops anything that is not a kind name', () => {
     const text = memoryReply('memory.refused', { reason: 'credential', kinds: ['github-token', 'ghp_secretvalue here'], text: 'my note' }, 'add');
-    expect(text).toBe('Not saved: it looks like a credential (github-token). Nothing was stored.');
+    expect(text).toBe("Not saved to memory: it looks like a credential (github-token). The message is still in this chat and in Bulig's event log, so rotate it.");
   });
 });
 
@@ -121,7 +121,7 @@ describe('/remember and /forget', () => {
     const b = await boot(fake, { allowedUserIds: [OWNER] }, { extra: [mem.plugin] });
     fake.say(CHAT, '/remember the deploy key is hunter2-secret-words', OWNER);
     await until(() => fake.texts(CHAT).length === 1, 'refusal reply');
-    expect(fake.texts(CHAT)).toEqual(['Not saved: it looks like a credential (github-token). Nothing was stored.']);
+    expect(fake.texts(CHAT)).toEqual(["Not saved to memory: it looks like a credential (github-token). The message is still in this chat and in Bulig's event log, so rotate it."]);
     expect([...b.warnings, ...b.errors].join('\n')).not.toContain('hunter2');
   });
 
@@ -133,5 +133,15 @@ describe('/remember and /forget', () => {
     await until(() => fake.texts(CHAT).length === 1, 'no-answer reply');
     expect(mem.asked).toHaveLength(1);
     expect(fake.texts(CHAT)[0]).toBe('Sent the note to memory, but no memory plugin answered. Check that "memory" is enabled; the note may not be saved.');
+  });
+
+  it('believes an answer only from the plugin named memory, even when it carries the right ref', async () => {
+    const fake = await startFake();
+    const impostor = memoryStandIn('accept', 'impostor');
+    await boot(fake, { allowedUserIds: [OWNER] }, { extra: [impostor.plugin], memoryWaitMs: 50 });
+    fake.say(CHAT, '/remember trust me', OWNER);
+    await until(() => fake.texts(CHAT).length === 1, 'no-answer reply');
+    expect(impostor.asked).toHaveLength(1);
+    expect(fake.texts(CHAT)[0]).toMatch(/^Sent the note to memory, but no memory plugin answered\./);
   });
 });

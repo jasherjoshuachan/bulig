@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readCredential } from '@bulig/credentials';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -63,6 +63,8 @@ export interface TelegramChannelOptions {
   sleep?: Sleep;
   /** The clock, in milliseconds. Tests set it so job ages are fixed. */
   now?: () => number;
+  /** How long /remember and /forget wait for the memory plugin to answer before saying none did. Default 10000. */
+  memoryWaitMs?: number;
 }
 
 interface Update {
@@ -162,10 +164,70 @@ const HELP = [
   '/history <jobId>      the stages of a job',
   '/cancel [jobId]       stop a job. Without an id, stops the only active one. After a merge it stops the watching; the change stays.',
   '/retry <jobId>        run a failed or cancelled job again, with a new plan approval',
+  '/remember [repo] <note>  keep a note for every repo, or for one repo when its name comes first',
+  '/forget <id>          remove a note by the id /remember gave',
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
 ].join('\n');
+
+/**
+ * A person's notes (ADR 0016 point 3). /remember and /forget are turned into `memory.add.requested` and
+ * `memory.remove.requested`; the memory plugin, which holds `memory.write`, does the change and answers with one of
+ * MEMORY_REPLIES carrying the `ref` this channel sent. No memory plugin: nothing answers, and the wait says so.
+ */
+const MEMORY_REPLIES = ['memory.added', 'memory.removed', 'memory.refused'];
+/** The longest note the memory plugin keeps, after it is flattened to one line. */
+export const MAX_NOTE = 500;
+/** A record id as the memory plugin makes them. */
+const NOTE_ID = /^[0-9a-f]{1,32}$/;
+/** Credential kind names (from the memory plugin's screen) are shown only when they look like one. */
+const KIND = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const DEFAULT_MEMORY_WAIT_MS = 10_000;
+/** The note as the memory plugin will store it: control characters and runs of space become one space. */
+const flattenNote = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * What `/remember` asked for. `<repo> <note>` when the first word is a repo alias from the config, otherwise the whole text
+ * is a note for every repo. A string is the reply to send instead (usage, or too long).
+ */
+export function parseRemember(text: string, repos: Readonly<Record<string, string>>): { note: string; alias?: string } | string {
+  const usage = 'Usage: /remember <note>, or /remember <repo> <note> for one repo.';
+  const flat = flattenNote(text);
+  if (!flat) return usage;
+  const [first = '', ...rest] = flat.split(' ');
+  const alias = Object.hasOwn(repos, first) ? first : undefined;
+  const note = alias ? rest.join(' ') : flat;
+  if (!note) return usage;
+  if (note.length > MAX_NOTE) return `That note is ${note.length} characters. A note can be at most ${MAX_NOTE}, so it was not sent.`;
+  return alias ? { note, alias } : { note };
+}
+
+/** The reply to the person for a memory plugin's answer. Never carries the note text: the answers do not have it. */
+export function memoryReply(type: string, p: Record<string, unknown>, asked: 'add' | 'remove'): string {
+  const id = typeof p.id === 'string' && NOTE_ID.test(p.id) ? p.id : undefined;
+  if (type === 'memory.added') {
+    const scope = typeof p.scope === 'string' && p.scope.startsWith('repo:') ? `for ${one(p.scope.slice(5), 64)}` : 'for every repo';
+    return id ? `Remembered ${scope}, id ${id}. Send /forget ${id} to remove it.` : `Remembered ${scope}.`;
+  }
+  if (type === 'memory.removed') return p.removed === true ? `Forgot ${id ?? 'that note'}.` : `No note has the id ${id ?? 'you sent'}, so nothing was removed.`;
+  const not = asked === 'add' ? 'Not saved' : 'Not removed';
+  const kinds = Array.isArray(p.kinds) ? p.kinds.filter((k): k is string => typeof k === 'string' && KIND.test(k)).slice(0, 10) : [];
+  switch (p.reason) {
+    case 'credential':
+      return `${not}: it looks like a credential${kinds.length ? ` (${kinds.join(', ')})` : ''}. Nothing was stored.`;
+    case 'too-long':
+      return `${not}: the note is too long (at most ${MAX_NOTE} characters).`;
+    case 'full':
+      return `${not}: that repo, or the notes for every repo, already holds as many notes as it can.`;
+    case 'not-granted':
+      return `${not}: the memory plugin is not granted memory.write.`;
+    case 'not-a-channel':
+      return `${not}: the memory plugin does not take notes from this channel (see its personSources).`;
+    default:
+      return `${not}: the memory plugin refused it as invalid.`;
+  }
+}
 
 /** A link from a check is shown only if it is a plain https URL: no other scheme, no spaces, no control or bidi characters, no user@host. */
 export function safeLink(link: unknown): boolean {
@@ -321,6 +383,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
   let loop: Promise<void> | undefined;
   let controlServer: Server | undefined;
   let controlPath: string | undefined;
+  /** /remember and /forget waiting for the memory plugin's answer, by the ref they sent. Cleared on stop. */
+  const memoryWaits = new Map<string, { chat: number; asked: 'add' | 'remove'; timer: ReturnType<typeof setTimeout> }>();
 
   return definePlugin({
     manifest: {
@@ -328,9 +392,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       version: '0.1.0',
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
-      provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'help'] },
-      subscribes: SUBSCRIPTIONS,
-      emits: ['approval.granted', 'approval.denied', 'cancel.requested'],
+      provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES],
+      emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
 
@@ -406,6 +470,19 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
 
       // ----- what Bulig tells you -----
+
+      // The memory plugin's answer to a /remember or /forget sent from here. Answers with no ref, or one this run did not send
+      // (lessons written at job end, another channel's notes), are not ours and are ignored.
+      for (const type of MEMORY_REPLIES) {
+        ctx.on(type, (e) => {
+          const p = (e.payload ?? {}) as Record<string, unknown>;
+          const wait = typeof p.ref === 'string' ? memoryWaits.get(p.ref) : undefined;
+          if (!wait) return;
+          clearTimeout(wait.timer);
+          memoryWaits.delete(p.ref as string);
+          say([wait.chat], memoryReply(e.type, p, wait.asked));
+        });
+      }
 
       for (const pattern of SUBSCRIPTIONS) {
         ctx.on(pattern, (e) => {
@@ -628,9 +705,61 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             return cancel(chat, args);
           case 'retry':
             return retry(chat, args);
+          case 'remember':
+            return remember(chat, [args, ...restLines].join('\n'));
+          case 'forget':
+            return forget(chat, args);
           default:
             return say([chat], `I don't know /${cmd}. Send /help.`);
         }
+      }
+
+      // ----- a person's notes (ADR 0016 point 3) -----
+
+      const memoryWaitMs = options.memoryWaitMs ?? DEFAULT_MEMORY_WAIT_MS;
+      /**
+       * A note never fades, so only a person named in allowedUserIds may add or remove one. Without that list anyone in an
+       * allowed chat could, so the commands are off until it is set. (A user not on the list never gets here: handleUpdate
+       * ignores them, as for every command.)
+       */
+      const notesAllowed = (chat: number): boolean => {
+        if (users !== undefined) return true;
+        say([chat], 'Notes are off: set allowedUserIds in the channel-telegram config, so only the people listed there can add or remove them.');
+        return false;
+      };
+      /** Emit a request to the memory plugin and wait for its answer. The text of a note is never logged. */
+      function askMemory(chat: number, asked: 'add' | 'remove', type: string, payload: Record<string, unknown>, sent: string): void {
+        const ref = randomUUID();
+        const timer = setTimeout(() => {
+          if (!memoryWaits.delete(ref)) return;
+          say([chat], `${sent}, but no memory plugin answered. Check that "memory" is enabled; the note may not be ${asked === 'add' ? 'saved' : 'removed'}.`);
+        }, memoryWaitMs);
+        timer.unref();
+        memoryWaits.set(ref, { chat, asked, timer });
+        try {
+          ctx.emit(type, { ...payload, ref });
+        } catch (err) {
+          clearTimeout(timer);
+          memoryWaits.delete(ref);
+          ctx.log.warn(`channel-telegram: could not send ${type}: ${err instanceof Error ? err.message : String(err)}`);
+          say([chat], `${sent.replace(/^Sent/, 'Could not send')}: it did not reach the record.`);
+        }
+      }
+
+      function remember(chat: number, text: string): void {
+        if (!notesAllowed(chat)) return;
+        const parsed = parseRemember(text, repos);
+        if (typeof parsed === 'string') return say([chat], parsed);
+        // The memory plugin names a repo's notes the way it names a job's lessons, from the repo path, so the two meet.
+        const repo = parsed.alias !== undefined ? expandHome(repos[parsed.alias]!) : undefined;
+        askMemory(chat, 'add', 'memory.add.requested', { text: parsed.note, ...(repo !== undefined && { repo }) }, 'Sent the note to memory');
+      }
+
+      function forget(chat: number, arg: string): void {
+        if (!notesAllowed(chat)) return;
+        const id = arg.trim().toLowerCase();
+        if (!NOTE_ID.test(id)) return say([chat], 'Usage: /forget <id>, with the id /remember gave.');
+        askMemory(chat, 'remove', 'memory.remove.requested', { id }, `Sent /forget ${id} to memory`);
       }
 
       async function startJob(chat: number, args: string, body: string): Promise<void> {
@@ -959,6 +1088,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
     },
 
     async stop() {
+      for (const w of memoryWaits.values()) clearTimeout(w.timer);
+      memoryWaits.clear();
       await stopControlSocket(controlServer, controlPath);
       controlServer = undefined;
       ac.abort();

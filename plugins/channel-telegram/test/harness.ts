@@ -98,17 +98,17 @@ export interface Booted {
 export async function boot(
   fake: FakeTelegram,
   over: Partial<TelegramConfig> = {},
-  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean } = {},
+  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean; extra?: Plugin[] } = {},
 ): Promise<Booted> {
   const d = driver();
   const warnings: string[] = [];
   const errors: string[] = [];
   const dbPath = opts.dbPath ?? join(tempDir(), 'bulig.sqlite');
-  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }) });
+  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }) });
   const kernel = createKernel({
     dbPath,
-    plugins: [d.plugin, plugin],
-    enabled: ['driver', 'channel-telegram'],
+    plugins: [d.plugin, plugin, ...(opts.extra ?? [])],
+    enabled: ['driver', 'channel-telegram', ...(opts.extra ?? []).map((p) => p.manifest.name)],
     grants: opts.grants === false ? {} : { 'channel-telegram': ['channel.send:telegram', 'approval.grant'], driver: ['jobs.write'] },
     pluginConfig: {
       'channel-telegram': {

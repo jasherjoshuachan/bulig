@@ -6,6 +6,7 @@ import { readCredential } from '@bulig/credentials';
 import { kernelGit } from '@bulig/git';
 import { exec, type ExecResult } from './exec.ts';
 import { onDeployRequested } from './deploy.ts';
+import { onRevertRequested } from './revert.ts';
 import { clipText } from '@bulig/text';
 
 export interface GithubConfig {
@@ -259,7 +260,7 @@ export default definePlugin({
     version: '0.1.0',
     sdk: '1',
     description: 'Branches, pull requests, checks and merging, through git and the gh CLI.',
-    provides: { stages: ['worktree', 'commit', 'sync', 'pr', 'checks', 'merge', 'deploy'] },
+    provides: { stages: ['worktree', 'commit', 'sync', 'pr', 'checks', 'merge', 'deploy', 'revert'] },
     subscribes: [
       'worktree.requested',
       'worktree.reset.requested',
@@ -270,6 +271,7 @@ export default definePlugin({
       'checks.requested',
       'merge.requested',
       'deploy.requested',
+      'revert.requested',
       'job.status',
     ],
     emits: [
@@ -292,6 +294,8 @@ export default definePlugin({
       'merge.failed',
       'deploy.done',
       'deploy.failed',
+      'revert.opened',
+      'revert.failed',
     ],
     needs: ['git.push', 'gh.pr'],
   },
@@ -330,9 +334,9 @@ export default definePlugin({
     const IDENTITY = cfg.authorName && cfg.authorEmail ? ['-c', `user.name=${cfg.authorName}`, '-c', `user.email=${cfg.authorEmail}`] : [];
     // `withToken` calls talk to the remote, so they keep the user's global git config (the credential helper lives there). A commit made
     // without a configured bot identity keeps it too: the author then comes from the machine user, as it always has. A merge makes a
-    // commit, so it is treated the same way.
+    // commit, so it is treated the same way, and so does a revert.
     const runGit = (cwd: string, args: string[], withToken = false) => {
-      const ambient = withToken || ((args.includes('commit') || args.includes('merge')) && IDENTITY.length === 0);
+      const ambient = withToken || ((args.includes('commit') || args.includes('merge') || args.includes('revert')) && IDENTITY.length === 0);
       const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv: env(withToken) });
       return exec(git, cmd.args, { cwd, env: cmd.env });
     };
@@ -828,6 +832,9 @@ export default definePlugin({
     };
 
     ctx.on('deploy.requested', onDeployRequested({ ctx, runGh, again, nap, waits }));
+
+    // After a person approved it: a revert PR for the merge, never merged by Bulig (ADR 0015). Code in revert.ts.
+    ctx.on('revert.requested', onRevertRequested({ ctx, runGit, runGh, again: (call) => again(call), identity: IDENTITY, assertPlainWorktree }));
 
     ctx.on('merge.requested', async (event: BuligEvent) => {
       // Refused: the merge did not happen but asking again may work without anything changing. Failed: it never

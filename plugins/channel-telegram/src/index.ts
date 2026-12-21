@@ -715,7 +715,13 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           // Ending a job needs jobs.write, which the pipeline holds and this channel does not. Ask it.
           ctx.emit('cancel.requested', { jobId: job.id }, job.id);
         }
-        if (merged) return say([chat], `Job ${short(job.id)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
+        if (merged) {
+          // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens.
+          const reverting = [...stages].reverse().find((s) => s.name === 'revert')?.status === 'running';
+          return say([chat], reverting
+            ? `Job ${short(job.id)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
+            : `Job ${short(job.id)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
+        }
         say([chat], `Job ${short(job.id)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
       }
 

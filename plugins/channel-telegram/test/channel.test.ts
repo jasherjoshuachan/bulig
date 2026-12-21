@@ -625,6 +625,19 @@ describe('/status, /history, /cancel', () => {
     expect(fake.texts(CHAT).some((t) => t.includes(' cancelled. A stage'))).toBe(false);
   });
 
+  it('/cancel while the revert is being opened says a revert PR may still appear, not that nothing is reverted', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: 'c'.repeat(40) });
+    const merge = await b.d.ctx.jobs.startStage(job.id, 'merge');
+    await b.d.ctx.jobs.finishStage(merge.id, 'passed', { number: 7 });
+    await b.d.ctx.jobs.finishStage(job.stageId, 'passed', { approvedBy: 'test' });
+    await b.d.ctx.jobs.startStage(job.id, 'revert');
+    fake.say(CHAT, `/cancel ${job.id}`);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('a revert PR may still open on GitHub. Bulig never merges it')), 'reply');
+    expect(fake.texts(CHAT).some((t) => t.includes('nothing is reverted'))).toBe(false);
+  });
+
   it('/cancel on a finished job changes nothing', async () => {
     const fake = await startFake();
     const b = await boot(fake);

@@ -10,6 +10,7 @@
     "@bulig/credentials": "workspace:*",
     "@bulig/git": "workspace:*",
     "@bulig/plugin-sdk": "workspace:*",
+    "@bulig/secret-scan": "workspace:*",
     "@bulig/text": "workspace:*"
   },
   "devDependencies": {

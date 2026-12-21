@@ -727,13 +727,16 @@ describe('the default runner (a stand-in npm on PATH)', () => {
     const out = tmp();
     const env = fakeNpm(`echo "$@" > ${out}/args; pwd > ${out}/cwd; ls -A > ${out}/files; env > ${out}/env; mkdir node_modules`);
     const cwd = folder();
-    const outcome = await installPackages(cwd, { env: { ...env, ANTHROPIC_API_KEY: 'secret', GH_TOKEN: 'secret' } });
+    // A value no path can hold: the checkout's own path is on PATH, and a folder named for a secret once made /secret/ match it.
+    const planted = 'planted-value-x9q';
+    const outcome = await installPackages(cwd, { env: { ...env, ANTHROPIC_API_KEY: planted, GH_TOKEN: planted } });
     expect(outcome).toMatchObject({ status: 'installed' });
     expect(readFileSync(join(out, 'args'), 'utf8').trim()).toBe('ci --ignore-scripts --no-audit --no-fund');
     expect(readFileSync(join(out, 'cwd'), 'utf8').trim()).not.toBe(cwd);
     expect(readFileSync(join(out, 'files'), 'utf8').trim().split('\n')).toEqual(['package-lock.json', 'package.json']);
     const seenEnv = readFileSync(join(out, 'env'), 'utf8');
-    expect(seenEnv).not.toMatch(/secret|ANTHROPIC|GH_TOKEN/);
+    expect(seenEnv).not.toMatch(/ANTHROPIC|GH_TOKEN/);
+    expect(seenEnv).not.toContain(planted);
     const cache = /npm_config_cache=(.*)/.exec(seenEnv)![1]!;
     expect(existsSync(cache)).toBe(false); // removed with the run
     expect(statSync(join(cwd, 'node_modules')).isDirectory()).toBe(true);

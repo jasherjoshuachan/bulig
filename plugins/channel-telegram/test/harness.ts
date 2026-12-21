@@ -76,7 +76,7 @@ export function driver() {
       return box.ctx!;
     },
     /** Put a job into the state the pipeline leaves it in when it asks for an approval. */
-    async waitForApproval(kind: 'plan' | 'merge', extra: Record<string, unknown> = {}) {
+    async waitForApproval(kind: 'plan' | 'merge' | 'revert', extra: Record<string, unknown> = {}) {
       const job = await box.ctx!.jobs.create({ repo: '/r', title: 'Fix the thing' });
       await box.ctx!.jobs.setStatus(job.id, 'running');
       const stage = await box.ctx!.jobs.startStage(job.id, `approve-${kind}`);

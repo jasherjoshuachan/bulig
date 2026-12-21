@@ -99,6 +99,12 @@ const SUBSCRIPTIONS = [
   'pr.merged',
   'merge.refused',
   'merge.failed',
+  'deploy.done',
+  'deploy.failed',
+  'live.passed',
+  'live.failed',
+  'revert.opened',
+  'revert.failed',
   'pipeline.failed',
 ];
 
@@ -183,6 +189,54 @@ const checkLinks = (checks: unknown): string =>
     .map((c) => `\n${one(c.name, 80)}: ${String(c.link)}`)
     .join('');
 
+const outOf = (s: Stage | undefined): Record<string, unknown> => (s?.output && typeof s.output === 'object' ? (s.output as Record<string, unknown>) : {});
+
+/**
+ * What the Eyes stages (ADR 0015) found after the merge, in one line for /status. Undefined when the job has none. Reads only the
+ * stages after the last merge stage that passed, and the newest of each name.
+ */
+export function eyesOutcome(stages: Stage[]): string | undefined {
+  let at = -1;
+  stages.forEach((s, i) => {
+    if (s.name === 'merge' && s.status === 'passed') at = i;
+  });
+  if (at < 0) return undefined;
+  const after = stages.slice(at + 1);
+  const last = (name: string) => [...after].reverse().find((s) => s.name === name);
+  const deploy = last('deploy');
+  if (!deploy) return undefined;
+  const parts: string[] = [];
+  const d = outOf(deploy);
+  if (deploy.status === 'running') parts.push('waiting for the deploy');
+  else if (d.stopped) parts.push('watching stopped');
+  else if (typeof d.skipped === 'string') parts.push(`no live check (${one(d.skipped, 120)})`);
+  else if (deploy.status === 'passed') parts.push(`deployed ${String(d.deployedSha ?? d.sha ?? '').slice(0, 7)}`.trim());
+  else parts.push(d.kind === 'failed' ? 'deploy FAILED' : `deploy not confirmed (${one(d.kind ?? 'error', 20)})`);
+  const live = last('live');
+  if (live) {
+    const l = outOf(live);
+    if (live.status === 'running') parts.push('checking the live site');
+    else if (l.stopped) parts.push('watching stopped');
+    else if (live.status === 'passed') parts.push('live check passed');
+    else parts.push(l.kind === 'failing' ? 'live check FAILED' : 'live check could not run');
+  }
+  const ask = last('approve-revert');
+  if (ask) {
+    const a = outOf(ask);
+    if (ask.status === 'running') parts.push('revert offered, waiting for your answer');
+    else if (ask.status === 'passed') parts.push('revert approved');
+    else parts.push(a.stopped ? 'revert offer stopped' : 'revert denied, change kept');
+  }
+  const revert = last('revert');
+  if (revert) {
+    const r = outOf(revert);
+    if (revert.status === 'running') parts.push('opening the revert PR');
+    else if (revert.status === 'passed') parts.push(`revert PR ${one(r.url, 200)} (not merged)`);
+    else parts.push(Array.isArray(r.conflicts) && r.conflicts.length ? 'revert conflicts, revert by hand' : 'revert PR not opened');
+  }
+  return `After the merge: ${parts.join(', ')}.`;
+}
+
 /** The one line to show for a progress event. Undefined means say nothing. */
 export function progressLine(e: BuligEvent): string | undefined {
   const p = (e.payload ?? {}) as Record<string, unknown>;
@@ -219,6 +273,26 @@ export function progressLine(e: BuligEvent): string | undefined {
     case 'merge.failed':
       // The reason says what to do. Failing checks come with their names (already in the reason) and links when GitHub gave them.
       return `${tag} merge failed: ${one(p.reason, 400)}${checkLinks(p.checks)}`;
+    // Eyes (ADR 0015): what happened after the merge.
+    case 'deploy.done': {
+      const sha = String(p.sha ?? '').slice(0, 7);
+      const via = p.via === 'later' ? ` (in a later deploy, ${String(p.deployedSha ?? '').slice(0, 7)})` : '';
+      return `${tag} deployed: ${sha} is live${via}${safeLink(p.environmentUrl) ? ` ${String(p.environmentUrl)}` : ''}`;
+    }
+    case 'deploy.failed':
+      return p.kind === 'failed' ? `${tag} deploy FAILED: ${one(p.reason, 300)}` : `${tag} deploy not confirmed (${one(p.kind, 20)}): ${one(p.reason, 300)}`;
+    case 'live.passed': {
+      const n = Array.isArray(p.results) ? p.results.length : 0;
+      return `${tag} live check passed (${n} URL${n === 1 ? '' : 's'})`;
+    }
+    case 'live.failed':
+      return p.kind === 'failing' ? `${tag} live check FAILED: ${one(p.reason, 400)}` : `${tag} live check could not run: ${one(p.reason, 300)}`;
+    case 'revert.opened':
+      return `${tag} revert PR opened: ${one(p.url)}\nIt is not merged. Merge it on GitHub once its checks pass.`;
+    case 'revert.failed': {
+      const files = bullets(p.conflicts, MAX_FILE_LINES);
+      return `${tag} revert PR not opened: ${one(p.error, 400)}${files.length ? `\nConflicting files (revert by hand):\n${files.join('\n')}` : ''}`;
+    }
     case 'pipeline.failed': {
       // A failed merge already said why, in its own message. Only the status line follows.
       if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
@@ -380,6 +454,10 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const stageId = String(p.stageId);
         const head = [`[${short(jobId)}] approval needed: ${kind}`];
         if (kind === 'merge' && p.url) head.push(`PR ${one(p.url)}`);
+        if (kind === 'revert') {
+          if (p.url) head.push(`Merged PR ${one(p.url)}${typeof p.headSha === 'string' && p.headSha ? ` (merge commit ${p.headSha.slice(0, 7)})` : ''}`);
+          head.push('Approve opens a revert PR. It does not merge it: you merge it on GitHub once its checks pass. Deny keeps the change.');
+        }
         const buttons = {
           reply_markup: {
             inline_keyboard: [
@@ -588,6 +666,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const waiting = await waitingFor(job);
         const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(job.title, 200), job.repo];
         if (waiting) lines.push(`Waiting for your ${waiting}.`);
+        const eyes = eyesOutcome(await ctx.jobs.stages(job.id));
+        if (eyes) lines.push(eyes);
         say([chat], lines.join('\n'));
         // A person who cannot find the card gets it again here, with buttons for the stage that is open now.
         if (waiting) {
@@ -716,7 +796,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       }
 
       // The stage part is optional only so that a card sent before stage ids existed is recognised and told it has expired.
-      const CALLBACK = /^(ap|dn):([0-9a-f-]{36}):(plan|merge)(?::([0-9A-Za-z_-]{12}))?$/;
+      const CALLBACK = /^(ap|dn):([0-9a-f-]{36}):(plan|merge|revert)(?::([0-9A-Za-z_-]{12}))?$/;
 
       async function handleButton(q: NonNullable<Update['callback_query']>): Promise<void> {
         const msg = q.message;

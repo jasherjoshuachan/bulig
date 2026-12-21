@@ -1,0 +1,108 @@
+# memory
+
+Bulig should not make the same mistake twice on the same repo. This plugin writes down what the record of a finished job proves,
+keeps notes a person adds through a channel, and answers a recall with the records that fit a task best. It is step 3 of
+[ADR 0016](../../docs/adr/0016-memory-monitors-and-reflections.md). Recall inside `pipeline-dev` (shadow mode first) is step 4 and is
+not wired yet, and the CLI does not ship this plugin yet, so today it runs only where a host enables it.
+
+## Records
+
+One key per record in the plugin's own state, `mem:<scope>:<id>`, where scope is `global` or `repo:<alias>`:
+
+```
+{ id, type, scope, text, source, importance, confidence, createdAt, lastUsedAt, uses, wins, data? }
+```
+
+- `type` is `correction`, `decision`, `preference` or `fact`, and sets `importance` (1.0, 0.8, 0.7, 0.5).
+- `source` is `lesson` (written by this plugin at job end) or `person` (added through a channel).
+- `confidence` starts at 0.5. A record that was recalled for a job moves up 0.1 when that job ends done (and `wins` goes up by one),
+  and down 0.1 when it fails. A cancelled job changes nothing.
+- `uses` and `lastUsedAt` change on each recall.
+- `data.command` is the one value a model chose that is kept: a check command's text, flattened and cut at 200 characters. It is
+  never part of `text`.
+
+The alias is the name under `repos` in this plugin's config when the job's repo path is listed there, and otherwise the last part of
+the path, limited to letters, digits, `.`, `_` and `-`. Two repos with the same folder name share an alias unless `repos` tells them
+apart. A job's path never goes into a key or a file name.
+
+## Nothing credential-shaped is stored
+
+Every write runs `findSecrets` from `@bulig/secret-scan` over the text, the scope and the command. On any hit the whole record is
+refused and the plugin emits `memory.refused { reason: "credential", kinds }`. The kinds are names such as `github-token`; the refused
+text is never emitted or logged.
+
+## Lessons at job end
+
+When a job ends (`job.status` done, failed or cancelled) the plugin reads the job's stages and its own notes, and writes repo-scoped
+lessons. Each is a fixed sentence filled with stage names, attempts and counts. Text a model wrote is never read into a sentence:
+not the review, not the plan, not a gate's warning lines, not a command's output.
+
+| Kind | Type | From | Example |
+|---|---|---|---|
+| A check command that failed and later passed | fact | `stage.completed` evidence from an evidence source: a `run` record that failed, then the same command passing | A check command failed in the build stage and later passed in the test stage of the same job. (command in `data`) |
+| A review stage that sent the job back to build | fact | a failed `test` or `review` stage with a later `build` stage | The review stage sent the job back to build 2 times (review attempts 1 and 2). |
+| A person's deny of a named stage | correction | an `approve-*` stage closed failed with `deniedBy` (a cancel is not a deny) | A person denied the approve-plan stage. |
+| A revert offered by Eyes | fact | an `approve-revert` stage, and the `live` or `deploy` stage that failed before it | Eyes offered a revert after the live stage failed. |
+| A gate warning that repeated | fact | two or more attempts of one stage whose output kept gate warnings (`unverified` for gate-evidence, `promises` for gate-promise) | gate-evidence warned on the build stage 2 times in one job. |
+
+A check command is one whose words include `test`, `lint`, `tsc`, `typecheck`, `build`, `check`, `verify` or a known test runner.
+The same lesson from a later job is the same record (its id is a hash of what it says); it is made fresh again (`lastUsedAt`).
+
+## A person's notes
+
+`memory.add.requested { text, type?, repo?, ref? }` adds a note with `source: "person"`; `type` defaults to `preference`, and a `repo`
+makes it repo-scoped (global otherwise). The text is flattened to one line and must be 1 to 500 characters. `memory.remove.requested
+{ id, ref? }` removes a record by id. Both are accepted only when the event's source, which the kernel stamps with the sending
+plugin's name, is in `personSources` (default `channel-telegram` and `channel-cli`, and every entry must be a channel). A person's
+record never fades, so no other plugin may plant or remove one. The answer is `memory.added { id, scope, type, source, ref? }`,
+`memory.removed { id, removed, ref? }` or `memory.refused { reason, kinds?, ref? }`, with `ref` echoed when it is a short plain token.
+
+The Telegram `/remember` and `/forget` commands that send these are a separate change.
+
+## Recall and ranking
+
+`memory.recall.requested { repo, task, limit? }` is answered with `memory.recalled { items }` on the same job: at most `limit`
+(default 5, at most 20) records from `global` and the job's repo, best first, each `{ id, type, scope, source, text, score, data? }`.
+Anything that goes wrong answers with no items, so a caller never waits out its timeout. Any plugin may ask, but only a recall from a
+plugin in `recallSources` (default `pipeline-dev`) counts as a use: it bumps `uses` and `lastUsedAt` and ties the records to the job's
+outcome. Otherwise any plugin could keep records fresh, or recall them for a job it knows will fail and drag their confidence down.
+
+score = relevance x importance x confidence x recency
+
+- **relevance** is word overlap with the task title plus the repo alias: 0.4 when the record belongs to this repo (or its text names
+  the alias), plus 0.6 times the share of the title's words found in the record. Words are lower-cased runs of letters and digits,
+  common English stop words dropped.
+- **recency** halves every 30 days from `lastUsedAt`. A person's record does not fade.
+- Records below 0.05 are not recalled.
+
+The 0.4 and 0.6 split and the 30-day half-life are guesses until there is a month of jobs to look at.
+
+## Readable export
+
+With `exportDir` set, after each change the plugin writes one Markdown file per changed scope (`global.md`, `repo-<alias>.md`),
+sorted by importance x confidence x recency, with each record's id, type, source, dates and counts. The command, if any, is shown as
+an indented code line. The files are a view; the state is the record, and edits to the files are not read back.
+
+## Config
+
+```json
+"memory": {
+  "exportDir": "~/.bulig/memory",
+  "repos": { "my-project": "~/Projects/my-project" },
+  "personSources": ["channel-telegram"],
+  "evidenceSources": ["worker-claude-code", "worker-gateway"],
+  "recallSources": ["pipeline-dev"],
+  "recallLimit": 5
+}
+```
+
+Grants: `memory.write` (store anything) and `fs.export` (write the readable files). Neither is enforced by the kernel; the plugin
+checks both on itself and stores or writes nothing without them.
+
+## Limits
+
+- Text is bounded before any work: a note over 2,000 characters is refused before it is even flattened, a task title is read to its
+  first 1,000 characters, and a command to 200. The timing test feeds 1 MB of adversarial text to every step that runs on a write or a
+  recall, with the caps taken off.
+- At most 500 records per scope. A write to a full scope is refused (`reason: "full"`) until upkeep (ADR 0016 point 8) makes room.
+- Confidence moves on any recall, including a recall that pipeline-dev makes in shadow mode, where the records are not in the prompt.

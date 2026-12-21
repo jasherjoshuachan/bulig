@@ -198,6 +198,22 @@ importers:
         specifier: workspace:*
         version: link:../../packages/core
 
+  plugins/memory:
+    dependencies:
+      '@bulig/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../../packages/secret-scan
+      '@bulig/text':
+        specifier: workspace:*
+        version: link:../../packages/text
+    devDependencies:
+      '@bulig/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   plugins/pipeline-dev:
     dependencies:
       '@bulig/plugin-sdk':

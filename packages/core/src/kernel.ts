@@ -204,27 +204,35 @@ export function createKernel(options: KernelOptions) {
   }
 
   function startHeartbeat(gen: number): void {
-    heartbeat = setInterval(() => {
+    const beat: NodeJS.Timeout = setInterval(() => {
       if (beating) return;
       beating = true;
       // The renewal goes straight to the store, not through the queue: a long task must not be able to hold it up. A renewal
       // that has not come back by the next beat counts as failed, because the lease would soon run out behind it.
       let timer: NodeJS.Timeout | undefined;
       const stuck = new Promise<'stuck'>((resolve) => (timer = setTimeout(() => resolve('stuck'), heartbeatMs)));
+      // An answer that comes after this heartbeat was stopped says nothing about the lease. The usual case: the queue broke for
+      // another reason (a store call that never came back), onBroken stopped the beat, and abort() destroyed the lease
+      // connection under a renewal in flight, which then rejects. Counting that as a lost lease would report the wrong failure.
+      const live = () => heartbeat === beat;
       Promise.race([record.renewLease(holder, gen, ttlMs), stuck])
         .then(
           (ok) => {
+            if (!live()) return;
             if (ok === 'stuck') loseLease(`the renewal did not come back within ${heartbeatMs} ms`);
             else if (!ok) loseLease('it ran out or another kernel took it, so the renewal was refused');
           },
-          (err: unknown) => loseLease(`the renewal failed: ${err instanceof Error ? err.message : String(err)}`),
+          (err: unknown) => {
+            if (live()) loseLease(`the renewal failed: ${err instanceof Error ? err.message : String(err)}`);
+          },
         )
         .finally(() => {
           clearTimeout(timer);
           beating = false;
         });
     }, heartbeatMs);
-    heartbeat.unref();
+    beat.unref();
+    heartbeat = beat;
   }
 
   return {

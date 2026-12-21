@@ -346,6 +346,34 @@ for (const adapter of ADAPTERS) {
       expect(lost).toEqual([]); // and this was not a lost lease
     });
 
+    it('a renewal that fails only because the broken queue tore its connection down is not a lost lease (order forced)', async () => {
+      // The race behind a CI failure of the test above: a renewal is in flight when the queue breaks, abort() destroys the
+      // lease connection, and the renewal then rejects ("Connection terminated unexpectedly"). Here the renewal is held until
+      // abort() runs and rejected by it, so the order is fixed and not left to timing.
+      const real = await adapter.make();
+      let stuck = false;
+      let trap = false;
+      let reject: ((err: Error) => void) | undefined;
+      const store = slowStore(real, { hang: (m) => stuck && m === 'getJob' });
+      store.renewLease = (h, g, t) => (trap ? new Promise<boolean>((_, no) => (reject = no)) : real.renewLease(h, g, t));
+      store.abort = () => {
+        reject?.(new Error('Connection terminated unexpectedly'));
+        return real.abort?.();
+      };
+      const lost: string[] = [];
+      // The queue breaks well inside one heartbeat, so the held renewal is answered by abort() and never by the "stuck" timer.
+      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: room(2_000), leaseHeartbeatMs: room(200), storeTimeoutMs: room(20), storeBrokenMs: room(40), onLeaseLost: (r) => void lost.push(r) });
+      await k.start();
+      trap = true;
+      for (let i = 0; i < 200 && !reject; i++) await sleep(room(5));
+      expect(reject).toBeDefined(); // a renewal is in flight, held
+      stuck = true;
+      await expect(k.jobs.get('nope')).rejects.toThrow();
+      await sleep(room(100));
+      expect(errors.join('\n')).toMatch(/Nothing more will be written/);
+      expect(lost).toEqual([]);
+    });
+
     it('refuses a heartbeat that is not well inside the lease', () => {
       expect(() => createKernel({ dbPath: tempDb(), plugins: [], enabled: [], leaseTtlMs: 1_000, leaseHeartbeatMs: 600 })).toThrow(/less than half/);
     });

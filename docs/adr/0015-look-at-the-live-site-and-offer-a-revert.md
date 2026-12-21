@@ -1,6 +1,6 @@
 # 0015. Look at the live site after the merge, and offer a revert
 
-Status: proposed, 21 Dec 2026. Roadmap v0.5 "Eyes". Build order step 5 in the target spec.
+Status: accepted, 21 Dec 2026 (Jasher). Shipped in #126 to #131 (8220b9b). Roadmap v0.5 "Eyes". Build order step 5 in the target spec.
 
 ## Context
 
@@ -140,6 +140,14 @@ start, `serve` refuses a config that has `eyes` but no `live-check` plugin enabl
 or an alias whose `path` differs from the same alias in `channel-telegram.repos`. The live-check plugin also refuses a URL whose host
 is a loopback, link-local or private address literal. On a server, the kernel unit's address deny list blocks the rest. URLs come
 only from the config file. A plan, an issue or a PR can never name one.
+
+## In my words (Jasher)
+
+On a repo that deploys itself, the merge isn't the end of a change. It's the moment the change goes live, and until now nobody looked. Now Bulig waits until the host says this commit is live (or a later one that contains it), checks the pages I listed, and tells me what it saw.
+
+If a page keeps failing, or the host says the build failed, Bulig offers a revert and does nothing else. My tap opens a revert PR, and I still merge that myself on GitHub. A deploy that times out, or a check that couldn't run, is reported, never offered a revert. I'd rather miss a revert than undo good work on a guess.
+
+It's off for every repo until I give it an eyes entry.
 
 ## Choices made on the way
 

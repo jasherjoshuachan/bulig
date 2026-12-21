@@ -1,6 +1,6 @@
 # 0016. Memory, monitors and reflections
 
-Status: proposed, 21 Dec 2026. Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
+Status: accepted, 22 Dec 2026 (Jasher). Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
 order wins over the README table).
 
 ## Context
@@ -35,9 +35,13 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
    plugin writes repo-scoped lessons from structured fields only, never from free text a model wrote: a check command that failed and
    later passed (fact), a review stage that sent the job back to build, counted by stage and attempt and not quoting the reviewer
    (fact), a person's deny of a named stage (correction; today's `approval.denied` carries no reason, so the lesson says which stage
-   was denied and nothing more), a revert offered by Eyes (fact), a gate warning that repeated (fact). Each lesson is a short template
-   sentence built from those fields, then screened (point 2). A person
-   can add or remove records through a channel command; those carry `source: "person"`. Model-written lessons can come later as their
+   was denied and nothing more), a revert offered by Eyes (fact), a gate warning that repeated (fact; the lesson names only the gate,
+   the stage and the count, because the warning lines quote the model's own claims). Each lesson is a short template sentence built
+   from those fields, then screened (point 2). A field a model chose, such as the check command's text, is kept as data: capped at 200
+   characters and shown only inside the fenced block of point 5. A person can add or remove records through a channel command: the
+   channel plugin (Telegram first) turns its owner's `/remember` and `/forget` into `memory.add.requested` and
+   `memory.remove.requested`, and only the memory plugin, holding `memory.write`, changes the record. Those records carry
+   `source: "person"`. Model-written lessons can come later as their
    own stage; they are out of scope here.
 
 4. **Ranking and fading.** Recall scores each record as relevance (word overlap between the record and the task title plus repo alias)
@@ -107,7 +111,7 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
 
 ## In my words (Jasher)
 
-(Draft for Jasher's OK.) Bulig should stop making the same mistake twice on the same repo. After a job it writes down what the record
+Bulig should stop making the same mistake twice on the same repo. After a job it writes down what the record
 proves, not what a model guesses, and before the next job it reads its notes, first only into the log until I'm happy with them, then
 into the prompt. Nothing that looks like a password is ever kept. Monitors and reflections tell me what changed or what is stuck; they
 never fix it on their own.

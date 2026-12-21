@@ -15,7 +15,7 @@ const say = (id: number, text: string) => ({ update_id: id, message: { message_i
 // Telegram answers the first getUpdates with the taps and commands below, and holds every later poll open.
 // The seeded job's approve-plan stage is the fake store's first stage.
 const S1 = '00000000-0000-4000-9000-000000000001';
-const updates = [button(`ap:${J1}:plan:${stageRef(S1)}`), button(`dn:${J1}:plan:${stageRef(S1)}`), say(11, '/dev demo Add a thing'), say(12, `/cancel ${J2}`)];
+const updates = [button(`ap:${J1}:plan:${stageRef(S1)}`), button(`dn:${J1}:plan:${stageRef(S1)}`), say(11, '/dev demo Add a thing'), say(12, `/cancel ${J2}`), say(13, '/remember demo Use pnpm'), say(14, '/forget 0123abcd')];
 const respondToFetch = (url: string, _init: unknown, n: number) => {
   if (url.endsWith('/getUpdates')) return n === 1 ? { ok: true, result: updates } : undefined;
   return { ok: true, result: { message_id: 1 } };

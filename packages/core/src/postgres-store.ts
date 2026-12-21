@@ -609,6 +609,21 @@ export class PostgresStore implements Store {
     );
   }
 
+  async listState(plugin: string, prefix: string): Promise<Array<{ key: string; value: unknown }>> {
+    plugin = text('plugin name', plugin); prefix = text('state prefix', prefix);
+    // starts_with, not LIKE, so % and _ are plain characters. COLLATE "C" orders by byte, as SQLite does, whatever the database locale.
+    const res = await this.query<{ key: string; value: unknown }>(
+      'SELECT key, value FROM plugin_state WHERE plugin = $1 AND starts_with(key, $2) ORDER BY key COLLATE "C"',
+      [plugin, prefix],
+    );
+    return res.rows.map((r) => ({ key: r.key, value: r.value }));
+  }
+
+  async deleteState(plugin: string, key: string): Promise<boolean> {
+    plugin = text('plugin name', plugin); key = text('state key', key);
+    return ((await this.query('DELETE FROM plugin_state WHERE plugin = $1 AND key = $2', [plugin, key])).rowCount ?? 0) > 0;
+  }
+
   // ----- events -----
 
   async appendEvent(e: { id?: string; type: string; jobId?: string; source: string; payload: unknown }): Promise<BuligEvent> {

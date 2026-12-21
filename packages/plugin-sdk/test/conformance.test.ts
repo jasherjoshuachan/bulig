@@ -276,4 +276,16 @@ describe('state rule', () => {
     });
     expect(await broken({ load })).toEqual(['state']);
   });
+  it('lets a plugin list and delete its own keys, in byte order, with no finding', async () => {
+    const seen: unknown[] = [];
+    const load = () => make({}, async (ctx) => {
+      for (const key of ['m:b', 'm:\u{1F600}', 'm:a', 'm:\uFF5E', 'other']) await ctx.state.set(key, key.length);
+      seen.push((await ctx.state.list('m:')).map((e) => e.key));
+      seen.push(await ctx.state.delete('m:a'), await ctx.state.delete('m:a'));
+      seen.push(await ctx.state.list('m:a'));
+    });
+    const report = await checkPlugin({ load });
+    expect(report.findings).toEqual([]);
+    expect(seen.slice(0, 4)).toEqual([['m:a', 'm:b', 'm:\uFF5E', 'm:\u{1F600}'], true, false, []]);
+  });
 });

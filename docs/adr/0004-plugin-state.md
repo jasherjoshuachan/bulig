@@ -12,7 +12,7 @@ The kernel keeps one table, `plugin_state(plugin, key, value)`, added as schema 
 
 - A plugin can keep a cursor, a cache key or a counter without touching the schema.
 - State is not part of the event log, so it is not replayed. Plugins that need history should emit events.
-- There is no delete and no listing yet. Add them when a plugin needs them.
+- There is no delete and no listing yet. Add them when a plugin needs them. (Addendum, 22 Dec 2026: [ADR 0016](0016-memory-monitors-and-reflections.md) adds `list(prefix)` and `delete(key)` for the memory plugin, on both store adapters, experimental from SDK `1.0.0-rc.9`.)
 - One plugin cannot see another's keys. Sharing data still goes through events.
 - The Telegram channel stores `offset` (the next update id) and `chat:<jobId>` (which chat started a job). It saves the offset before it runs a command, so a crash skips a command instead of running it twice.
 

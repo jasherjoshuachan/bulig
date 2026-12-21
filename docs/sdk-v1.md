@@ -1,6 +1,6 @@
 # Plugin SDK v1 (release candidate)
 
-This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.8`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
+This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.9`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
 
 The page is split by how much Bulig is willing to promise:
 
@@ -55,6 +55,7 @@ Rules the kernel applies when it loads a manifest, and the conformance suite app
 | `jobs.stages(jobId)` | stable | Every stage of a job, oldest first. Async. |
 | `jobs.startStage/finishStage` | experimental | Open or close a stage. Stages whose name starts with `approve-` need `jobs.write`. That prefix is a string convention the permission check relies on. It should become a field. Async: a refused call rejects. Always `await` both, because a write resolves only when it is durable. From `1.0.0-rc.6` (ADR 0010) a stage is claimed while it runs. `startStage` rejects with an error named `StageClaimedError` when the same stage of the same job has a live claim of the same or a newer generation than the caller's; check `err.name`, and treat it as "somebody is already doing this", not as a failure of the job. A live claim of an older generation belongs to a kernel that lost its lease: it is taken over (its stage is closed as failed and interrupted) and the caller gets the next attempt. A stage that began before claims existed has no claim row, so a claim does not fence it: `startStage` opens the next attempt beside it, and `finishStage` closes it as it always did. `finishStage` releases the claim and rejects with `StageNotClaimedError` for an attempt whose claim is already released (it finished, or another kernel took it over), so a stage cannot be finished twice. Both are subclasses of `Error` that live in `@bulig/core`, not in this package. |
 | `state.get/set` | stable | The plugin's own key-value store. Both calls are async (`Promise`), because the record behind them can be a database server. `set` resolves only when the value is durable, so a plugin that awaits it can save a position and then act. JSON values only: a value that is not JSON rejects. Survives a restart. Other plugins' keys are invisible. Always `await` `set`: a rejection nobody handles ends a Node 22 process, and the conformance suite cannot see a forgotten `await`. Made async before the freeze, while one plugin used it. |
+| `state.list(prefix)` / `state.delete(key)` | experimental | `list` resolves to this plugin's own `{ key, value }` entries whose key starts with `prefix`, ordered by key in byte order of the UTF-8 text (the same on SQLite and Postgres, whatever the database locale). The prefix is literal: `%`, `_` and `\` are plain characters, and case is not folded. An empty prefix lists every key. There is no cap and no paging: state is meant to be small, so a plugin that keeps many keys lists with a narrow prefix. `delete` removes one key and resolves `true` if it was there, `false` if not; a missing key is not an error, and a delete never matches a pattern or a prefix. Like `get` and `set`, the kernel fills in the plugin name, so neither can reach another plugin's keys, and both go through the kernel's one store queue. Always `await` them. Added in `1.0.0-rc.9` (ADR 0016) for the memory plugin; experimental until a second plugin uses them. |
 | `log.debug/info/warn/error` | stable | |
 | `config` | experimental | The plugin's own object from `pluginConfig`, untyped. The manifest has no config schema yet, so every plugin validates its own config in `register()`. The conformance suite checks that an invalid config is refused clearly. A `configSchema` manifest field is the likely fix. |
 
@@ -198,8 +199,9 @@ The names and the refused/failed meaning are stable because channels depend on t
 
 - The kernel loads a plugin whose `sdk` is in `SUPPORTED_SDK_MAJORS` (today `0` and `1`) and refuses any other with `SdkVersionMismatchError`.
 - A plugin written for major N keeps working on every release of major N, unchanged, without edits to its manifest.
-- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.8`). The minor and patch numbers are for humans and release notes; plugins never declare them.
+- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.9`). The minor and patch numbers are for humans and release notes; plugins never declare them.
 - A plugin that needs something added in a later minor checks for it at runtime, or says so in its own docs. There is no `sdkMin` field. Add one only if that turns out to hurt.
+- `1.0.0-rc.9` is a minor addition: `ctx.state.list` and `ctx.state.delete` (ADR 0016), both experimental. Adding a method breaks nobody, so no plugin changes. A plugin that must also run on an older kernel checks `typeof ctx.state.list === 'function'` first.
 
 A **breaking change** (needs major 2) is any of these, for something marked stable:
 
@@ -252,6 +254,8 @@ describeConformance('my-plugin', {
 | `state` | `ctx.state.set` is given something that is not JSON |
 
 Every rule has a negative test in `packages/plugin-sdk/test/conformance.test.ts`: a deliberately bad plugin that must fail it.
+
+The fake kernel's `ctx.state` lives in memory and has all four calls. `list` sorts in the same byte order as the real stores, so a plugin tested here sees the order it will get from the kernel.
 
 What it cannot see, so do not read a pass as more than it is:
 

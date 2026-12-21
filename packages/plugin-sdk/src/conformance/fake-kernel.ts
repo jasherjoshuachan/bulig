@@ -204,6 +204,13 @@ export function createFakeKernel(manifest: Manifest, config: Record<string, unkn
         if (!jsonOk(value) || value === undefined) rec.findings.push({ rule: 'state', message: `state.set("${key}") was given a value that is not JSON` });
         else state.set(key, JSON.parse(JSON.stringify(value)));
       },
+      // Byte order of the UTF-8 text, as the real stores sort, not JavaScript's UTF-16 order.
+      list: async (prefix) =>
+        [...state.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+          .map((key) => ({ key, value: JSON.parse(JSON.stringify(state.get(key))) as never })),
+      delete: async (key) => state.delete(key),
     },
     log: {
       debug() {},

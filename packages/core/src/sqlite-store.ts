@@ -383,6 +383,20 @@ export class SqliteStore implements Store {
       .run(plugin, key, json);
   }
 
+  async listState(plugin: string, prefix: string): Promise<Array<{ key: string; value: unknown }>> {
+    plugin = text('plugin name', plugin); prefix = text('state prefix', prefix);
+    // substr, not LIKE: LIKE would read % and _ as wildcards and ignores ASCII case. SQLite's default ordering of TEXT is byte order.
+    const rows = this.db
+      .prepare('SELECT key, value FROM plugin_state WHERE plugin = ? AND substr(key, 1, length(?)) = ? ORDER BY key')
+      .all(plugin, prefix, prefix) as Array<{ key: string; value: string }>;
+    return rows.map((r) => ({ key: r.key, value: JSON.parse(r.value) }));
+  }
+
+  async deleteState(plugin: string, key: string): Promise<boolean> {
+    plugin = text('plugin name', plugin); key = text('state key', key);
+    return this.db.prepare('DELETE FROM plugin_state WHERE plugin = ? AND key = ?').run(plugin, key).changes > 0;
+  }
+
   // ----- events -----
 
   async appendEvent(e: { id?: string; type: string; jobId?: string; source: string; payload: unknown }): Promise<BuligEvent> {

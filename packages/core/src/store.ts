@@ -8,7 +8,8 @@ import type { BuligEvent, Job, JobStatus, Stage, StageStatus } from '@bulig/plug
  * - A call that fails rejects. It never throws before it returns a promise.
  * - Calls made one after another from the same caller take effect in that order. The kernel makes sure of the rest
  *   by sending every call through one queue (see StoreQueue), so an adapter never has to cope with its caller racing itself.
- * - Lists come back oldest first: jobs and stages by creation, events by `seq`.
+ * - Lists come back oldest first: jobs and stages by creation, events by `seq`. Plugin state is the exception: `listState`
+ *   orders by key.
  * - `seq` only goes up, and an event is readable as soon as `appendEvent` resolves.
  * - Opening a store that already has data runs only the migrations it has not seen.
  * - Values that go in as JSON (event payloads, stage output, plugin state) must have a JSON form. A call with one that
@@ -91,6 +92,14 @@ export interface Store {
   getState(plugin: string, key: string): Promise<unknown>;
   /** Rejects if the value has no JSON form. */
   setState(plugin: string, key: string, value: unknown): Promise<void>;
+  /**
+   * The plugin's entries whose key starts with `prefix`, taken literally (no wildcards), ordered by key as UTF-8 bytes
+   * compare, the same on every engine. An empty prefix lists every key of the plugin. No cap and no paging: state is
+   * meant to be small (ADR 0016).
+   */
+  listState(plugin: string, prefix: string): Promise<Array<{ key: string; value: unknown }>>;
+  /** Remove one key. Resolves true if it was there, false if not; a missing key is not an error. */
+  deleteState(plugin: string, key: string): Promise<boolean>;
 
   // ----- events -----
   /** `id` is for an event whose id is known in advance. Rejects with DuplicateEventError if the log already has it. Without one, a new id is made. */

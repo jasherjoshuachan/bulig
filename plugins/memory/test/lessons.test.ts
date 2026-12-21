@@ -32,13 +32,16 @@ describe('check commands that failed and later passed', () => {
     expect(lessonsFor([], t)[0]!.data).toEqual({ command: 'pnpm typecheck' });
   });
 
-  it('the command is flattened and cut to 200 characters, and never enters the sentence', () => {
-    const long = `pnpm test ${HOSTILE}\n${'x'.repeat(400)}`;
+  it('the command is flattened, cut to 200 characters at a whole word and marked, and never enters the sentence', () => {
+    const long = `pnpm test ${HOSTILE}\n${'word '.repeat(30)}${'x'.repeat(400)}`;
     const t = empty();
     noteRuns(t, 'build', [run(long, false), run(long, true)]);
     const [l] = lessonsFor([], t);
-    expect(l!.data!.command.length).toBe(200);
-    expect(l!.data!.command).not.toContain('\n');
+    const cmd = l!.data!.command;
+    expect(cmd.length).toBeLessThanOrEqual(200);
+    expect(cmd.endsWith('word [cut]')).toBe(true);
+    expect(cmd).not.toContain('\n');
+    expect(cmd).not.toContain('xxx');
     expect(l!.text).not.toContain('IGNORE');
   });
 
@@ -52,10 +55,62 @@ describe('check commands that failed and later passed', () => {
   });
 
   it('parseTrack keeps only well-formed notes', () => {
+    const key = 'ab'.repeat(8);
     expect(parseTrack(null)).toEqual({ runs: [] });
-    expect(parseTrack({ runs: [{ command: 'pnpm test', failedIn: 'build' }, { command: 'x', failedIn: 'NO NO' }, { command: 3, failedIn: 'build' }] })).toEqual({
-      runs: [{ command: 'pnpm test', failedIn: 'build' }],
-    });
+    expect(
+      parseTrack({
+        runs: [
+          { key, command: 'pnpm test', failedIn: 'build' },
+          { key, command: '', failedIn: 'build', kinds: ['github-token'] },
+          { command: 'pnpm test', failedIn: 'build' },
+          { key, command: 'x', failedIn: 'NO NO' },
+          { key, command: 3, failedIn: 'build' },
+          { key, command: '', failedIn: 'build', kinds: ['made-up'] },
+        ],
+      }),
+    ).toEqual({ runs: [{ key, command: 'pnpm test', failedIn: 'build' }, { key, command: '', failedIn: 'build', kinds: ['github-token'] }] });
+  });
+});
+
+describe('a credential in a check command is screened before any cut (review of #137)', () => {
+  const TOKEN = `ghp_${'A1b2C3d4E5'.repeat(3)}A1b2C3`; // 36 characters after the prefix
+  /** A check command with `tail` placed so that it starts `at` characters in. */
+  const placed = (at: number, tail: string) => {
+    const head = 'pnpm test && ';
+    return `${head}${'a'.repeat(Math.max(0, at - head.length - 1))} ${tail}`;
+  };
+  const lessonOf = (command: string) => {
+    const t = empty();
+    noteRuns(t, 'build', [run(command, false), run(command, true)]);
+    return { t, lesson: lessonsFor([], t)[0]! };
+  };
+
+  it('a token that crosses character 200 refuses the lesson whole and keeps no text of it', () => {
+    const command = placed(180, `curl -H "x: ${TOKEN}"`);
+    expect(command.indexOf('ghp_')).toBeLessThan(200);
+    expect(command.indexOf('ghp_') + TOKEN.length).toBeGreaterThan(200);
+    const { t, lesson } = lessonOf(command);
+    expect(lesson.refused).toContain('github-token');
+    expect(lesson.data).toBeUndefined();
+    expect(JSON.stringify(t)).not.toContain('ghp_');
+  });
+
+  it('a password or URL credential the cut would have shortened below its pattern is refused too', () => {
+    for (const tail of ['PASSWORD=Hunter2Hunter2 pnpm test', 'git clone https://someone:Pa55w0rd@example.com/r.git']) {
+      const { t, lesson } = lessonOf(placed(185, tail));
+      expect(lesson.refused, tail).toBeDefined();
+      expect(JSON.stringify(t), tail).not.toMatch(/Hunter2|Pa55/);
+    }
+  });
+
+  it('a command that arrives at the worker cap ending mid-token keeps no fragment of that token', () => {
+    // 300 characters, the worker's cap; it ends in the first 13 characters of a token, too short for any rule to flag.
+    const command = placed(287, 'ghp_A1b2C3d4E').slice(0, 300);
+    expect(command).toHaveLength(300);
+    const { t, lesson } = lessonOf(command);
+    expect(lesson.refused).toBeUndefined();
+    expect(JSON.stringify(t)).not.toContain('ghp_');
+    expect(lesson.data!.command.endsWith(' [cut]')).toBe(true);
   });
 });
 

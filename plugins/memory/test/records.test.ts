@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   HALF_LIFE_DAYS,
+  MAX_REPO_CHARS,
   MAX_TOKENS,
+  cutWhole,
+  screenRepo,
   MIN_SCORE,
   aliasOf,
   flatten,
@@ -36,6 +39,23 @@ describe('words and names', () => {
     expect([...tokenize('alpha beta gamma', 10)]).toEqual(['alpha', 'beta']);
     const many = Array.from({ length: 500 }, (_, i) => `w${i}`).join(' ');
     expect(tokenize(many, 100_000).size).toBe(MAX_TOKENS);
+  });
+
+  it('cutWhole never keeps a partial word, and marks a cut', () => {
+    expect(cutWhole('pnpm test', 200)).toBe('pnpm test');
+    expect(cutWhole('pnpm test --filter alpha', 20)).toBe('pnpm test [cut]');
+    // The cut falls just before a space: the last word is whole and stays.
+    expect(cutWhole('pnpm test-all xyzxyzxyz', 19)).toBe('pnpm test-all [cut]');
+    // Arrived cut by someone else: the last word may be a fragment, so it goes even though the text fits.
+    expect(cutWhole('pnpm test ghp_A1b2', 200, true)).toBe('pnpm test [cut]');
+    expect(cutWhole('one-long-word-with-no-space', 10)).toBe('');
+    for (let n = 1; n < 40; n++) expect(cutWhole('pnpm test --filter alpha beta', n).length).toBeLessThanOrEqual(n);
+  });
+
+  it('screenRepo reads a repo path whole, and aliasOf names nothing past MAX_REPO_CHARS', () => {
+    expect(screenRepo('/srv/work/shop')).toEqual([]);
+    expect(screenRepo(`/srv/work/ghp_${'A1b2C3d4E5'.repeat(3)}`)).toContain('github-token');
+    expect(aliasOf(`/x/${'a'.repeat(MAX_REPO_CHARS)}`)).toBe('unnamed');
   });
 
   it('flatten makes one clean line', () => {

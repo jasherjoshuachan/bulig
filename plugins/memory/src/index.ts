@@ -1,4 +1,5 @@
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
+import { findSecrets } from '@bulig/secret-scan';
 import { writeScopeFile } from './export.ts';
 import { lessonsFor, noteRuns, parseTrack, type Lesson } from './lessons.ts';
 import {
@@ -18,6 +19,7 @@ import {
   repoScope,
   scopePrefix,
   screenRecord,
+  screenRepo,
   stepConfidence,
   type MemoryRecord,
   type MemoryType,
@@ -213,11 +215,21 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
           const jobId = e.jobId;
           const changed = new Set<string>();
           const job = await ctx.jobs.get(jobId);
-          if (job) {
+          const repoKinds = job ? screenRepo(job.repo) : [];
+          if (repoKinds.length) {
+            // The repo path names the scope. Screened whole before it is cut to an alias; a hit stores nothing for this job.
+            ctx.log.warn(`memory: refused the lessons of job ${jobId}: its repo path looks like a credential (${repoKinds.join(', ')})`);
+            refuse('credential', { kinds: repoKinds }, jobId);
+          } else if (job) {
             const scope = repoScope(aliasOf(job.repo, repos));
             const lessons: Lesson[] = lessonsFor(await ctx.jobs.stages(jobId), parseTrack(await ctx.state.get(jobKey(jobId))));
             const at = new Date(now());
             for (const l of lessons) {
+              if (l.refused) {
+                ctx.log.warn(`memory: refused a lesson for ${scope}: a field behind it looks like a credential (${l.refused.join(', ')})`);
+                refuse('credential', { kinds: l.refused }, jobId);
+                continue;
+              }
               const rec = newRecord({ id: lessonId(scope, l.type, l.text, l.data), type: l.type, scope, text: l.text, source: 'lesson', ...(l.data && { data: l.data }) }, at);
               if (await write(rec, { jobId })) changed.add(scope);
             }
@@ -265,6 +277,12 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
           const text = flatten(p.text);
           if (!text) return refuse('invalid', extra, e.jobId);
           if (text.length > MAX_TEXT) return refuse('too-long', extra, e.jobId);
+          // Screened as sent too, not only as flattened: the stored text is never cut, but flattening must not hide anything either.
+          const sentKinds = [...new Set([...findSecrets(p.text), ...(typeof p.repo === 'string' ? screenRepo(p.repo) : [])])];
+          if (sentKinds.length) {
+            ctx.log.warn(`memory: refused a person record: it looks like a credential (${sentKinds.join(', ')})`);
+            return refuse('credential', { kinds: sentKinds, ...extra }, e.jobId);
+          }
           const type = p.type ?? 'preference';
           if (!(MEMORY_TYPES as readonly unknown[]).includes(type)) return refuse('invalid', extra, e.jobId);
           if (p.repo !== undefined && (typeof p.repo !== 'string' || !p.repo.trim())) return refuse('invalid', extra, e.jobId);

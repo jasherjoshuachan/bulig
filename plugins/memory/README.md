@@ -17,9 +17,9 @@ One key per record in the plugin's own state, `mem:<scope>:<id>`, where scope is
 - `source` is `lesson` (written by this plugin at job end) or `person` (added through a channel).
 - `confidence` starts at 0.5. A record that was recalled for a job moves up 0.1 when that job ends done (and `wins` goes up by one),
   and down 0.1 when it fails. A cancelled job changes nothing.
-- `uses` and `lastUsedAt` change on each recall.
-- `data.command` is the one value a model chose that is kept: a check command's text, flattened and cut at 200 characters. It is
-  never part of `text`.
+- `uses` and `lastUsedAt` change on each counted recall (see Recall).
+- `data.command` is the one value a model chose that is kept: a check command's text, screened whole, then flattened and cut to at most
+  200 characters at a whole word (see below). It is never part of `text`.
 
 The alias is the name under `repos` in this plugin's config when the job's repo path is listed there, and otherwise the last part of
 the path, limited to letters, digits, `.`, `_` and `-`. Two repos with the same folder name share an alias unless `repos` tells them
@@ -27,9 +27,19 @@ apart. A job's path never goes into a key or a file name.
 
 ## Nothing credential-shaped is stored
 
-Every write runs `findSecrets` from `@bulig/secret-scan` over the text, the scope and the command. On any hit the whole record is
-refused and the plugin emits `memory.refused { reason: "credential", kinds }`. The kinds are names such as `github-token`; the refused
-text is never emitted or logged.
+Text is screened with `findSecrets` from `@bulig/secret-scan` before anything cuts it, and again as the record is written. On any hit
+the whole record is refused and the plugin emits `memory.refused { reason: "credential", kinds }`. The kinds are names such as
+`github-token`; the refused text is never emitted or logged.
+
+- **A check command** is screened whole as the worker recorded it (up to 1,000 characters, the gateway's cap), as sent and flattened,
+  before it is cut. A hit keeps no text of it at all, and its lesson is refused at job end.
+- **A cut never leaves a fragment.** A clean command longer than 200 characters is cut at a whole word and ends with ` [cut]`. A command
+  that arrived at the worker's 300-character cap may already end inside a word, so that last word always goes. A token that crosses
+  the cut is therefore either refused whole or dropped whole, never kept as a piece the screen no longer knows.
+- **A repo path** is screened whole before it is cut to an alias. A hit stores nothing for that job, or refuses that note. A path over
+  4,096 characters gets the alias `unnamed` and is not read.
+- **A person's note** is screened as sent and as flattened. It is never cut: one over 500 characters is refused.
+- **The export and recall** show records as stored and cut nothing.
 
 ## Lessons at job end
 
@@ -102,7 +112,9 @@ checks both on itself and stores or writes nothing without them.
 ## Limits
 
 - Text is bounded before any work: a note over 2,000 characters is refused before it is even flattened, a task title is read to its
-  first 1,000 characters, and a command to 200. The timing test feeds 1 MB of adversarial text to every step that runs on a write or a
-  recall, with the caps taken off.
+  first 1,000 characters, and a command is read to 1,000 and kept to 200. The timing test feeds 1 MB of adversarial text to every step
+  that runs on a write or a recall. Steps whose cap is a parameter (word splitting, the cut, the credential screen) run with it taken
+  off; steps that cap inside themselves run with their cap, and the test file lists which is which.
 - At most 500 records per scope. A write to a full scope is refused (`reason: "full"`) until upkeep (ADR 0016 point 8) makes room.
-- Confidence moves on any recall, including a recall that pipeline-dev makes in shadow mode, where the records are not in the prompt.
+- Confidence moves on any counted recall (one from `recallSources`), including a shadow-mode recall from pipeline-dev, where the
+  records are not in the prompt. Step 4 should settle that before pipeline-dev starts calling recall.

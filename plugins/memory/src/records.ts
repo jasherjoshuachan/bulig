@@ -80,13 +80,47 @@ export function tokenize(text: string, maxChars = MAX_QUERY_CHARS): Set<string> 
   return out;
 }
 
+/** What a cut value ends with, so a reader knows it is not the whole command. */
+export const CUT_MARK = ' [cut]';
+/** The worker cuts a command it records at this many characters (worker-claude-code's MAX_TARGET). A target this long may be cut already. */
+export const WORKER_TARGET_CAP = 300;
+
+/**
+ * `text` cut to at most `max` characters with no partial word left at the end, then marked with CUT_MARK. A word is a run of
+ * non-space characters, so the last word goes whenever the cut may have fallen inside it: always when `arrivedCut` (the text came
+ * already cut by someone else, who did not say where), and otherwise unless the character just past the cut is a space. So a
+ * credential that crosses the cut is dropped whole, never kept as a fragment the screen no longer knows. Text that fits and did not
+ * arrive cut comes back unchanged. Linear: one scan back from the cut.
+ */
+export function cutWhole(text: string, max: number, arrivedCut = false): string {
+  if (text.length <= max && !arrivedCut) return text;
+  const budget = Math.max(0, max - CUT_MARK.length);
+  let t = clipText(text, budget);
+  const atBoundary = !arrivedCut && t.length < text.length && /\s/.test(text.charAt(t.length));
+  if (!atBoundary) {
+    let i = t.length;
+    while (i > 0 && !/\s/.test(t.charAt(i - 1))) i--;
+    t = t.slice(0, i);
+  }
+  t = t.trimEnd();
+  return t ? `${t}${CUT_MARK}` : '';
+}
+
+/** Longest repo path read. A longer one is not named (alias `unnamed`), so nothing cut from it reaches a key or a file. */
+export const MAX_REPO_CHARS = 4096;
+
+/** Credential kinds in a repo path or alias, screened whole before aliasOf cuts it to a name. Over MAX_REPO_CHARS it is not read. */
+export const screenRepo = (repo: string): SecretKind[] => (repo.length > MAX_REPO_CHARS ? [] : findSecrets(repo));
+
 /**
  * The short name of a repo. A name listed in `repos` (alias to path, as in the Telegram config) wins; otherwise the last part of
  * the path. Cut to 64 characters of letters, digits, `.`, `_` and `-`, so it is safe in a state key and a file name. A job's `repo`
- * is a path on the host, which never goes into a key or a file name whole.
+ * is a path on the host, which never goes into a key or a file name whole. Callers that store the alias screen the whole path first
+ * (screenRepo), so the cut to 64 characters can never hide a credential the screen would have seen.
  */
 export function aliasOf(repo: string, repos: Readonly<Record<string, string>> = {}): string {
-  const r = clipText(repo, 4096);
+  if (repo.length > MAX_REPO_CHARS) return 'unnamed';
+  const r = repo;
   const listed = Object.entries(repos).find(([alias, path]) => alias === r || path === r || expandHome(path) === r);
   const raw = listed ? listed[0] : (r.split(/[\\/]/).filter(Boolean).pop() ?? '');
   const safe = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 64);

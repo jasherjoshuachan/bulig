@@ -2,23 +2,38 @@
  * Lessons at job end (ADR 0016 point 3). Each lesson is a fixed template sentence filled from structured fields on the record:
  * stage names, statuses, attempts, counts. Text a model wrote (a review, a plan, a gate's warning lines, a command's output) is
  * never read into a sentence. The one model-chosen value kept, a check command's text, goes into `data`, cut at MAX_DATA.
+ *
+ * The command is screened whole, before any cut (review of #137: a token crossing the cut was kept as a fragment the screen no longer
+ * flagged). A hit refuses the lesson; a clean command that must be cut loses its last partial word (cutWhole).
  */
+import { createHash } from 'node:crypto';
 import type { Stage } from '@bulig/plugin-sdk';
+import { SECRET_KINDS, findSecrets, type SecretKind } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
-import { MAX_DATA, flatten, type MemoryType } from './records.ts';
+import { MAX_DATA, WORKER_TARGET_CAP, cutWhole, flatten, type MemoryType } from './records.ts';
 
 export interface Lesson {
   type: MemoryType;
   text: string;
   data?: { command: string };
+  /** Set when a field behind the lesson held a credential: the kinds found. The lesson must be refused whole, never stored. */
+  refused?: SecretKind[];
 }
 
 /** One check command seen in a job: the stage where it first failed, and the stage where the same command later passed. */
 export interface RunNote {
+  /** A hash of the whole command as read, so two commands that share their first characters are never taken for one. */
+  key: string;
+  /** The command, cut to MAX_DATA with no partial word (cutWhole). Empty when it held a credential, or nothing whole was left. */
   command: string;
   failedIn: string;
   passedIn?: string;
+  /** Credential kinds found in the whole command. Its lesson is refused. */
+  kinds?: SecretKind[];
 }
+
+/** Most characters of a command read and screened: the gateway's cap on a remote worker's target. Anything past it is never kept. */
+export const MAX_COMMAND_READ = 1000;
 
 /** What the plugin keeps about a running job until it ends, in its own state. */
 export interface JobTrack {
@@ -53,11 +68,19 @@ export function noteRuns(track: JobTrack, stage: unknown, evidence: unknown): Jo
   if (!name || !Array.isArray(evidence)) return track;
   for (const r of evidence.slice(0, MAX_RECORDS_READ) as Array<Record<string, unknown> | null>) {
     if (typeof r !== 'object' || r === null || r.kind !== 'run' || typeof r.target !== 'string' || typeof r.ok !== 'boolean') continue;
-    const command = clipText(flatten(clipText(r.target, 1000)), MAX_DATA);
-    if (!command || !isCheckCommand(command)) continue;
-    const seen = track.runs.find((n) => n.command === command);
-    if (!r.ok && !seen && track.runs.length < MAX_TRACKED_RUNS) track.runs.push({ command, failedIn: name });
-    else if (r.ok && seen && seen.passedIn === undefined) seen.passedIn = name;
+    const raw = clipText(r.target, MAX_COMMAND_READ);
+    const full = flatten(raw);
+    if (!full || !isCheckCommand(full)) continue;
+    const key = createHash('sha256').update(full).digest('hex').slice(0, 16);
+    const seen = track.runs.find((n) => n.key === key);
+    if (!r.ok && !seen && track.runs.length < MAX_TRACKED_RUNS) {
+      // Screened as read and as flattened, before any cut. A hit keeps no text at all, only the kinds.
+      const kinds = [...new Set([...findSecrets(raw), ...findSecrets(full)])];
+      // It may have arrived cut: at the worker's cap, or past what is read here. Then its end is not known to be a whole word.
+      const arrivedCut = r.target.length >= WORKER_TARGET_CAP;
+      const command = kinds.length ? '' : cutWhole(full, MAX_DATA, arrivedCut);
+      track.runs.push({ key, command, failedIn: name, ...(kinds.length && { kinds }) });
+    } else if (r.ok && seen && seen.passedIn === undefined) seen.passedIn = name;
   }
   return track;
 }
@@ -68,8 +91,9 @@ export function parseTrack(v: unknown): JobTrack {
   if (!Array.isArray(runs)) return { runs: [] };
   const ok = runs.slice(0, MAX_TRACKED_RUNS).filter(
     (n): n is RunNote =>
-      typeof n === 'object' && n !== null && typeof n.command === 'string' && n.command.length <= MAX_DATA && stageName(n.failedIn) !== undefined &&
-      (n.passedIn === undefined || stageName(n.passedIn) !== undefined),
+      typeof n === 'object' && n !== null && typeof n.key === 'string' && /^[0-9a-f]{16}$/.test(n.key) && typeof n.command === 'string' &&
+      n.command.length <= MAX_DATA && stageName(n.failedIn) !== undefined && (n.passedIn === undefined || stageName(n.passedIn) !== undefined) &&
+      (n.kinds === undefined || (Array.isArray(n.kinds) && n.kinds.length > 0 && n.kinds.every((k: unknown) => (SECRET_KINDS as readonly unknown[]).includes(k)))),
   );
   return { runs: ok };
 }
@@ -94,7 +118,8 @@ export function lessonsFor(stages: readonly Stage[], track: JobTrack): Lesson[] 
     const text = n.failedIn === n.passedIn
       ? `A check command failed and later passed in the ${n.failedIn} stage of the same job.`
       : `A check command failed in the ${n.failedIn} stage and later passed in the ${n.passedIn} stage of the same job.`;
-    out.push({ type: 'fact', text, data: { command: n.command } });
+    if (n.kinds) out.push({ type: 'fact', text, refused: n.kinds });
+    else out.push({ type: 'fact', text, ...(n.command && { data: { command: n.command } }) });
   }
 
   // 2. A review stage that sent the job back to build, by stage and attempt (fact). The reviewer's words are not read.

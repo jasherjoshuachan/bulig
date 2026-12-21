@@ -94,6 +94,32 @@ describe('lessons at job end', () => {
   });
 });
 
+describe('nothing cut can hide a credential (review of #137)', () => {
+  it('a token crossing character 200 of a check command is refused, and no fragment reaches state, events or the export', async () => {
+    const dir = tmp();
+    const k = await fakeCtx(plugin(), { config: { exportDir: dir } });
+    const head = 'pnpm test && ';
+    const command = `${head}${'a'.repeat(180 - head.length)} curl -H "x: ${TOKEN}"`;
+    expect(command.indexOf('ghp_')).toBeLessThan(200);
+    await finishedJob(k, 'done', J, command);
+    expect(k.of('memory.refused').map((e) => e.payload)).toEqual([{ reason: 'credential', kinds: expect.arrayContaining(['github-token']) }]);
+    const everything = JSON.stringify([...k.state.entries(), k.emitted, k.warns]) + readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('');
+    expect(everything).not.toContain('ghp_');
+    expect(k.records().map(([, v]) => (v as MemoryRecord).text)).toEqual(['The review stage sent the job back to build once (review attempt 1).']);
+  });
+
+  it('a repo path holding a credential stores nothing for that job, and refuses a note for that repo', async () => {
+    const k = await fakeCtx(plugin());
+    const repo = `/srv/work/${TOKEN}`;
+    k.seedJob(J, repo, [{ name: 'review', status: 'failed' }, { name: 'build' }]);
+    await k.deliver('job.status', ended('done'), J);
+    await k.deliver('memory.add.requested', { text: 'Use pnpm.', repo }, undefined, 'channel-telegram');
+    expect(k.records()).toEqual([]);
+    expect(k.of('memory.refused').map((e) => e.payload.reason)).toEqual(['credential', 'credential']);
+    expect(JSON.stringify([k.emitted, k.warns])).not.toContain(TOKEN);
+  });
+});
+
 describe('a person\'s notes, only through a channel', () => {
   it('stores a note from channel-telegram as a person record, global or per repo', async () => {
     const k = await fakeCtx(plugin());

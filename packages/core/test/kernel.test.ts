@@ -241,6 +241,19 @@ describe('capabilities needed to emit an event', () => {
     expect(() => box.ctx!.emit('demo.free', {}, 'j')).not.toThrow();
   });
 
+  it('revert.requested needs revert.request: refused without the grant, allowed with it (ADR 0015)', async () => {
+    const without = probe({ emits: ['revert.requested'], needs: ['revert.request'] });
+    const k1 = kernelWith({ plugins: [without.plugin], grants: {} });
+    await k1.start();
+    expect(() => without.box.ctx!.emit('revert.requested', { number: 1 }, 'j')).toThrow(/revert\.request/);
+    expect(types(await k1.bus.replay())).not.toContain('revert.requested');
+
+    const granted = probe({ emits: ['revert.requested'], needs: ['revert.request'] });
+    const k2 = kernelWith({ plugins: [granted.plugin], grants: { demo: ['revert.request'] } });
+    await k2.start();
+    expect(() => granted.box.ctx!.emit('revert.requested', { number: 1 }, 'j')).not.toThrow();
+  });
+
   it('the map is configurable: a new rule is enforced, and a default can be replaced', async () => {
     const { plugin, box } = probe({ emits: ['demo.free', 'approval.granted'], needs: ['demo.special'] });
     const k = kernelWith({
@@ -257,11 +270,12 @@ describe('capabilities needed to emit an event', () => {
     expect(() => b2.ctx!.emit('demo.free', {}, 'j')).toThrow(/demo\.special/);
   });
 
-  it('the defaults cover approvals and merge requests', () => {
+  it('the defaults cover approvals, merge requests and revert requests', () => {
     expect(DEFAULT_EVENT_CAPABILITIES).toEqual({
       'approval.granted': 'approval.grant',
       'approval.denied': 'approval.grant',
       'merge.requested': 'merge.request',
+      'revert.requested': 'revert.request',
       'cancel.requested': 'approval.grant',
     });
   });

@@ -9,6 +9,7 @@
     "github": ["git.push", "gh.pr"],
     "pipeline-dev": ["merge.request", "jobs.write", "revert.request"],
     "live-check": ["net.http"],
+    "memory": ["memory.write", "fs.export"],
     "worker-gateway": ["net.listen", "git.apply", "fs.worktree"]
   },
   "pluginConfig": {
@@ -47,6 +48,11 @@
       "authorEmail": "<id>+<username>@users.noreply.github.com",
       "allowNoChecks": false
     },
+    "memory": {
+      "exportDir": "~/.bulig/memory",
+      "repos": { "my-project": "~/Projects/my-project" },
+      "recallLimit": 5
+    },
     "pipeline-dev": {
       "models": { "strong": "opus", "standard": "sonnet" },
       "maxBuildAttempts": 2,
@@ -55,6 +61,7 @@
       "scopeMode": "enforce",
       "scopeAlwaysAllow": [],
       "allowBroadScope": false,
+      "recall": "shadow",
       "eyes": {
         "my-project": {
           "path": "~/Projects/my-project",

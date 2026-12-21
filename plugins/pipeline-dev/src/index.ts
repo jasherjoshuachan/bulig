@@ -3,11 +3,13 @@ import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
+import { createRecaller, notesBlock, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText } from '@bulig/text';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { renderPrompt } from './prompts.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
+export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, longestBacktickRun, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
 
 export interface PipelineConfig {
   models?: { strong?: string; standard?: string };
@@ -37,6 +39,12 @@ export interface PipelineConfig {
    * entry skips the Eyes and its job ends done at the merge, as before. Setting this needs the revert.request grant.
    */
   eyes?: Record<string, unknown>;
+  /**
+   * Notes from past jobs, from the memory plugin, before the plan (ADR 0016 point 5). Needs the memory.read grant; without it no
+   * recall is asked. "shadow" stores the notes on the plan stage and shows them in `bulig history`, and puts them in no prompt.
+   * "inject" also puts them in the plan and build prompts, in one fenced block marked as data. Default "shadow".
+   */
+  recall?: 'shadow' | 'inject';
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
@@ -60,6 +68,9 @@ const shortLine = (s: string, n: number) => clipText(s.replace(/[\u0000-\u001f\u
 /** The strings in a list, as short lines: at most `max` of them, each cut at n. */
 const lines = (v: unknown, max: number, n: number): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => shortLine(x, n)) : [];
+/** Each register makes a recaller with its own timers; stop() clears them. */
+const recallers = new Set<Recaller>();
+
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '') || 'job';
 
 export default definePlugin({
@@ -102,6 +113,7 @@ export default definePlugin({
       'live.failed',
       'revert.opened',
       'revert.failed',
+      'memory.recalled',
     ],
     emits: [
       'worktree.requested',
@@ -117,9 +129,14 @@ export default definePlugin({
       'deploy.requested',
       'live.requested',
       'revert.requested',
+      'memory.recall.requested',
       'pipeline.failed',
     ],
-    needs: ['merge.request', 'jobs.write', 'revert.request'],
+    needs: ['merge.request', 'jobs.write', 'revert.request', 'memory.read'],
+  },
+  stop() {
+    for (const r of recallers) r.stop();
+    recallers.clear();
   },
   register(ctx: PluginContext) {
     ctx.require('merge.request');
@@ -140,6 +157,19 @@ export default definePlugin({
     // Checked here, so a bad entry stops the start instead of a job after its merge. Only a config with Eyes needs the revert grant.
     const eyes = parseEyes(cfg.eyes);
     if (eyes) ctx.require('revert.request');
+    const recallMode = parseRecallMode(cfg.recall);
+    const recaller = createRecaller({
+      ctx,
+      mode: recallMode,
+      self: 'pipeline-dev',
+      // The answer or the timeout arrives outside the queue. The job goes on in its turn, where perform() finds the recall settled.
+      resume: (jobId) => void guard(jobId, () => advance(jobId)).catch((err: unknown) => ctx.log.error(`pipeline-dev: job ${jobId} could not go on after its recall: ${err instanceof Error ? err.message : String(err)}`)),
+    });
+    recallers.add(recaller);
+    /** The notes block for a prompt: only in inject mode, and only when there are notes. */
+    const notesFor = (rec: RecallRecord | undefined) => (recallMode === 'inject' && rec ? notesBlock(rec.items) : '');
+    /** The recall stored on the approved plan, which the build prompt carries. */
+    const planRecall = (stages: Stage[]) => parseRecallRecord(outputOf([...stages].reverse().find((s) => s.name === 'plan' && s.status === 'passed') ?? ({ output: null } as Stage)).recall);
 
     /**
      * A running stage whose claim was taken under an older lease generation than this kernel's was left by a kernel that is gone
@@ -388,6 +418,14 @@ export default definePlugin({
           const scope = scopeOf(stages);
           // Nothing that edits files runs without an approved scope on record.
           if (!READONLY.has(name) && !scope) return await fail(job.id, `the approved plan has no recorded SCOPE, so ${name} was not run`);
+          // Before the plan, notes from memory (ADR 0016 point 5). Until they come, or the wait runs out, the plan is not opened.
+          let recalled: RecallRecord | undefined;
+          if (name === 'plan') {
+            const r = await recaller.forPlan(job, stages.filter((s) => s.name === 'plan').length);
+            if (!r.go) return;
+            recalled = r.record;
+          }
+          const notes = name === 'plan' ? notesFor(recalled) : name === 'build' ? notesFor(planRecall(stages)) : '';
           const prompt = renderPrompt(name, {
             scope: scopeLines(scope),
             title: job.title,
@@ -397,6 +435,7 @@ export default definePlugin({
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
             sha: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).sha ?? ''),
             feedback: action.feedback ? `\nThis is a retry. Fix these problems first:\n\n${clip(action.feedback)}\n` : '',
+            notes: notes ? `\n${notes}\n` : '',
           });
           const opened = await ctx.jobs.startStage(job.id, name);
           await announceStage(
@@ -679,6 +718,16 @@ export default definePlugin({
       });
     });
 
+    // The answer to a recall. Not on the queue: the recaller checks who sent it and hands the job back to the queue.
+    ctx.on('memory.recalled', (e) => recaller.heard(e));
+
+    // A job that ended needs no recall kept for it.
+    ctx.on('job.status', (e) => {
+      const to = (e.payload as { to?: string } | null)?.to;
+      if (!e.jobId || (to !== 'done' && to !== 'failed' && to !== 'cancelled')) return;
+      return guard(e.jobId, () => recaller.forget(e.jobId!));
+    });
+
     // The job ended. If nothing is running for it, clean up now; otherwise the last stage to close does it.
     ctx.on('job.status', (e) => {
       const to = (e.payload as { to?: string } | null)?.to;
@@ -773,6 +822,9 @@ export default definePlugin({
         if (promises.length) out.promises = promises;
         let status: 'passed' | 'failed' = 'passed';
         if (p.stage === 'plan') {
+          // What memory recalled for this plan goes on its record, in shadow mode too, so a person can read what would have gone in.
+          const recalled = await recaller.current(e.jobId);
+          if (recalled) out.recall = recalled;
           // The plan must declare every file the job will touch. A plan without a usable SCOPE block is not a plan.
           const parsed = parseScopeBlock(result, { allowBroad });
           if (parsed.ok) out.scope = parsed.scope;

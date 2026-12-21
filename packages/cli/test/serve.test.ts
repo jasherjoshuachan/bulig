@@ -356,5 +356,10 @@ describe('the shipped example config', () => {
     expect(config.grants['live-check']).toEqual(['net.http']);
     expect(() => assertEyesWiring(config, home)).not.toThrow();
     expect(config.pluginConfig['channel-telegram']).toMatchObject({ tokenEnv: 'BULIG_TELEGRAM_TOKEN', allowedChatIds: [123456789] });
+    // Memory (ADR 0016) ships off: its grants and config are there, but it is not enabled and pipeline-dev does not ask it for notes.
+    expect(config.enabled).not.toContain('memory');
+    expect(config.grants.memory).toEqual(['memory.write', 'fs.export']);
+    expect(config.pluginConfig.memory).toMatchObject({ exportDir: '~/.bulig/memory' });
+    expect(config.pluginConfig['pipeline-dev']).toMatchObject({ recall: 'shadow' });
   });
 });

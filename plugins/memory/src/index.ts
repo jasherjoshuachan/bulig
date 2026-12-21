@@ -4,6 +4,7 @@ import { writeScopeFile } from './export.ts';
 import { lessonsFor, noteRuns, parseTrack, type Lesson } from './lessons.ts';
 import {
   MAX_PER_SCOPE,
+  MAX_REPO_CHARS,
   MAX_TEXT,
   MEMORY_TYPES,
   aliasOf,
@@ -98,7 +99,8 @@ function checkConfig(cfg: MemoryConfig): void {
  *   stage.completed (an evidence source)  note check commands that fail and later pass, until the job ends
  *   memory.add.requested (a channel)      add a person's note, source "person" -> memory.added
  *   memory.remove.requested (a channel)   remove a record by id -> memory.removed
- *   memory.recall.requested               the best records for a repo and task -> memory.recalled { items }
+ *   memory.recall.requested               the best records for a repo and task -> memory.recalled { items, requestedBy, ref? }
+ *                                         (shadow: true answers the same and changes no counter)
  *
  * Every write is screened for credentials first; a hit refuses the whole record -> memory.refused { reason, kinds } with no text.
  * After each change the scope's readable file is written to `exportDir`.
@@ -135,7 +137,9 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
 
       const refuse = (reason: RefusalReason, extra: { kinds?: string[]; ref?: string } = {}, jobId?: string) =>
         ctx.emit('memory.refused', { reason, ...(extra.kinds && { kinds: extra.kinds }), ...(extra.ref && { ref: extra.ref }) }, jobId);
-      const refOf = (p: Record<string, unknown>): string | undefined => (typeof p.ref === 'string' && REF.test(p.ref) ? p.ref : undefined);
+      // A ref is echoed only when it is a short plain token that does not look like a credential: the answer goes back on the bus.
+      const refOf = (p: Record<string, unknown>): string | undefined =>
+        typeof p.ref === 'string' && REF.test(p.ref) && findSecrets(p.ref).length === 0 ? p.ref : undefined;
 
       async function recordsIn(scope: string): Promise<Array<{ key: string; record: MemoryRecord }>> {
         const out: Array<{ key: string; record: MemoryRecord }> = [];
@@ -277,6 +281,8 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
           const text = flatten(p.text);
           if (!text) return refuse('invalid', extra, e.jobId);
           if (text.length > MAX_TEXT) return refuse('too-long', extra, e.jobId);
+          // A repo path too long to read is refused, not filed under a made-up name.
+          if (typeof p.repo === 'string' && p.repo.length > MAX_REPO_CHARS) return refuse('too-long', extra, e.jobId);
           // Screened as sent too, not only as flattened: the stored text is never cut, but flattening must not hide anything either.
           const sentKinds = [...new Set([...findSecrets(p.text), ...(typeof p.repo === 'string' ? screenRepo(p.repo) : [])])];
           if (sentKinds.length) {
@@ -317,10 +323,13 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
           const p = (e.payload ?? {}) as Record<string, unknown>;
           const ref = refOf(p);
           let answered = false;
+          // requestedBy is the asking plugin as the kernel stamped it, so a caller can tell its own answer from one to someone else.
           const answer = (items: unknown[]) => {
             answered = true;
-            ctx.emit('memory.recalled', { items, ...(ref && { ref }) }, e.jobId);
+            ctx.emit('memory.recalled', { items, requestedBy: e.source, ...(ref && { ref }) }, e.jobId);
           };
+          // A shadow recall (pipeline-dev before a person turns on "inject") is answered but counts for nothing: the items reach no prompt.
+          const shadow = p.shadow === true;
           // Recall fails open: anything wrong here answers with no items, so the pipeline never waits out its timeout for us.
           try {
             const alias = typeof p.repo === 'string' && p.repo.trim() ? aliasOf(p.repo, repos) : undefined;
@@ -331,7 +340,8 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
             const best = rank(pool.map((r) => r.record), queryOf(task, alias), t, limit);
             answer(best.map(({ record: r, score }) => ({ id: r.id, type: r.type, scope: r.scope, source: r.source, text: r.text, score: Math.round(score * 1000) / 1000, ...(r.data && { data: r.data }) })));
             // Only a recall from the pipeline counts as a use; otherwise any plugin could keep records fresh or drag their confidence down.
-            if (!best.length || !recallSources.has(e.source) || !ctx.can('memory.write')) return;
+            // A shadow recall does not count either: records the job never saw must not gain or lose by how it ends.
+            if (shadow || !best.length || !recallSources.has(e.source) || !ctx.can('memory.write')) return;
             const at = new Date(t).toISOString();
             const keys = best.map(({ record: r }) => recordKey(r.scope, r.id));
             for (const { record: r } of best) await ctx.state.set(recordKey(r.scope, r.id), { ...r, uses: r.uses + 1, lastUsedAt: at });

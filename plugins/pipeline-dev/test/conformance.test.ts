@@ -6,6 +6,8 @@ const ev = (type: string, payload: unknown = {}) => ({ type, jobId: J1, payload 
 const done = (stage: string, result: string) => ev('stage.completed', { stage, ok: true, result });
 const SCOPE = 'PLAN\nSCOPE:\n- README.md';
 // The fake store numbers stages in the order they open. A grant names the approval stage it answers.
+// Memory's answer to the first recall of job 1 (ADR 0016 point 5): the plan waits for it, at most 5 s.
+const recalled = (source = 'memory') => ({ type: 'memory.recalled', jobId: J1, source, payload: { items: [{ id: 'a1', type: 'fact', scope: 'repo:none', source: 'lesson', text: 'A note.' }], requestedBy: 'pipeline-dev', ref: 'recall-1' } });
 const stageNo = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
 
 describeConformance('pipeline-dev', {
@@ -14,6 +16,8 @@ describeConformance('pipeline-dev', {
   invalidConfigs: [
     { config: { scopeMode: 'loose' }, reason: 'scopeMode is neither enforce nor warn' },
     { config: { stageResultEvent: 'stage.done' }, reason: 'stageResultEvent is not one of the three events' },
+    { config: { recall: 'always' }, reason: 'recall is neither shadow nor inject' },
+    { config: { recall: true }, reason: 'recall is not a string' },
     { config: { eyes: { site: { path: '/tmp/none', checks: [{ url: 'https://example.test/' }] } } }, reason: 'eyes checks with no deploy block' },
     { config: { eyes: { site: { path: '/tmp/none', deploy: { source: 'github', environment: 'P', pollMs: 10 } } } }, reason: 'eyes pollMs under the floor' },
   ],
@@ -24,6 +28,8 @@ describeConformance('pipeline-dev', {
       events: [
         ev('kernel.started', { plugins: ['pipeline-dev'] }),
         ev('worktree.ready', { cwd: '/tmp/none/.worktrees/x', branch: 'bulig/add-a-thing' }),
+        recalled('channel-telegram'), // not memory: ignored
+        recalled(),
         done('plan', SCOPE),
         done('critique', 'fine'),
         ev('approval.granted', { jobId: J1, kind: 'plan', stageId: stageNo(4) }),
@@ -89,6 +95,12 @@ describeConformance('pipeline-dev', {
       name: 'a person cancels a job',
       jobs: [{ repo: '/tmp/none', title: 'Cancelled', status: 'running', stages: [{ name: 'worktree', output: { cwd: '/tmp/none/.worktrees/x', branch: 'bulig/c' } }] }],
       events: [ev('cancel.requested', { jobId: J1 }), ev('job.status', { from: 'running', to: 'cancelled' })],
+    },
+    {
+      name: 'recall in inject mode: the notes go into the plan prompt',
+      config: { recall: 'inject' },
+      jobs: [{ repo: '/tmp/none', title: 'Inject', status: 'running', stages: [{ name: 'worktree', output: { cwd: '/tmp/none/.worktrees/x', branch: 'bulig/i' } }] }],
+      events: [ev('kernel.started'), recalled(), done('plan', SCOPE)],
     },
     {
       name: 'a gate sits in front of the pipeline',

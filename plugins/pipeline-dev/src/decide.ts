@@ -1,5 +1,6 @@
 import type { Job, Stage } from '@bulig/plugin-sdk';
 import { SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '@bulig/scope';
+import type { RecallRecord } from './recall.ts';
 
 /** The stages that run Claude, in graph order. */
 export const CLAUDE_STAGES = ['plan', 'critique', 'build', 'test', 'review', 'docs'] as const;
@@ -61,6 +62,8 @@ export interface StageOutput {
   skipped?: string;
   /** On an Eyes stage closed by /cancel: the watching was stopped. The change stays merged. */
   stopped?: boolean;
+  /** On a plan stage: what memory recalled for it (ADR 0016 point 5), in shadow mode as well as inject. */
+  recall?: RecallRecord;
   [key: string]: unknown;
 }
 

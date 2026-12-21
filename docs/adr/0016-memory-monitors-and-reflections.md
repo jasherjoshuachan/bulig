@@ -32,9 +32,11 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
    emits `memory.refused { reason }` with no text. The worker keeps using the same package for its blanking.
 
 3. **Lessons come from facts already on record, with no model.** When a job ends (`job.status` done, failed or cancelled), the memory
-   plugin writes repo-scoped lessons from structured facts only: a check command that failed and later passed (fact), a reviewer
-   finding that blocked a merge (correction), a person's deny with a reason (correction), a revert offered by Eyes (fact), a gate
-   warning that repeated (fact). Each lesson is a short template sentence built from those fields, then screened (point 2). A person
+   plugin writes repo-scoped lessons from structured fields only, never from free text a model wrote: a check command that failed and
+   later passed (fact), a review stage that sent the job back to build, counted by stage and attempt and not quoting the reviewer
+   (fact), a person's deny of a named stage (correction; today's `approval.denied` carries no reason, so the lesson says which stage
+   was denied and nothing more), a revert offered by Eyes (fact), a gate warning that repeated (fact). Each lesson is a short template
+   sentence built from those fields, then screened (point 2). A person
    can add or remove records through a channel command; those carry `source: "person"`. Model-written lessons can come later as their
    own stage; they are out of scope here.
 
@@ -51,18 +53,20 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
    the gates took (ADR 0013).
 
 6. **Readable export.** The memory plugin writes one Markdown file per scope to `pluginConfig.memory.exportDir` after each change,
-   sorted by score, with each record's type, source and dates. The files are a view; the state is the record.
+   sorted by score, with each record's type, source and dates. The files are a view; the state is the record. Writing them needs a
+   file-write capability (point 10), so the conformance `effects` check passes.
 
 7. **Monitors are a plugin with its own timer.** A `monitor` plugin reads a list of checks from its config: HTTP checks
    (`{ name, url, expectStatus?, expectText?, everyMin }`, default 15, no model, `net.http`), an idle check (a job `running` with no new
-   event for N minutes) and an error check (N failed stages in a window). It keeps each check's last state in `ctx.state` and emits
+   event for N minutes; plugins cannot read the event log, so the monitor subscribes to `job.status` and the stage events and keeps
+   each job's last-seen time in its own `ctx.state`) and an error check (N failed stages in a window). It keeps each check's last state in `ctx.state` and emits
    `monitor.changed { name, from, to, detail }` only when a state changes, which a channel posts. It never acts on what it finds.
    Monitors only help, so they fail open: a check that cannot run is reported once as `unknown`, not as down.
 
 8. **Reflections are scheduled reports, not actions.** The same timer pattern, daily: memory upkeep (drop faded non-person records
-   older than 90 days, recompute export), a stale-job sweep (jobs `running` or `awaiting_approval` with no event for 24 hours are
-   listed, not cancelled), and a failure-loop detector (three failed jobs in a row for one repo and similar task text are reported with
-   their ids). Anything that would change the world (cancel, pause a repo) is offered as a tap, and only a person's tap does it, as in
+   older than 90 days, recompute export), a stale-job sweep (jobs `running` or `awaiting_approval` with no event for 24 hours, using the
+   same last-seen times as the idle check, are listed, not cancelled), and a failure-loop detector (three failed jobs in a row for one
+   repo whose task titles share at least half their words, after lower-casing and dropping stop words, are reported with their ids). Anything that would change the world (cancel, pause a repo) is offered as a tap, and only a person's tap does it, as in
    ADR 0015.
 
 9. **The watchdog lives outside the kernel.** A small systemd unit and timer, shipped generic in the deploy kit, checks every 5 minutes
@@ -71,7 +75,8 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
    in host config.
 
 10. **Capabilities.** New names, self-checked like the other conventions: `memory.write` (the memory plugin) and `memory.read` (a plugin
-    that requests recall). `net.http` for the monitor's HTTP checks. None is kernel-enforced at this step.
+    that requests recall). `fs.export` for the memory plugin's readable files. `net.http` for the monitor's HTTP checks. None is
+    kernel-enforced at this step.
 
 ## Order of work
 
@@ -86,6 +91,8 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
 
 ## Consequences
 
+- The README's v0.4 row says "no changes to the others". That no longer holds: this adds two store methods, moves the worker's
+  blanker to a shared package and adds recall to `pipeline-dev`. The README row is corrected in step 8.
 - A repo's jobs get cheaper as Bulig learns its quirks, and the record says which lessons a job saw.
 - The kernel grows by two store methods. Memory, monitors and reflections can each be turned off by leaving the plugin out of `enabled`.
 - Lessons are templates over facts, so they are plain and sometimes clumsy. That trades eloquence for no injected text and no model cost.

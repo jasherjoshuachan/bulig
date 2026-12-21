@@ -46,6 +46,7 @@ function repos() {
 const ANSWERS = [
   'worktree.ready', 'worktree.failed', 'worktree.cleaned', 'worktree.cleanup.failed', 'worktree.reset.done', 'worktree.reset.failed', 'commit.done', 'commit.failed',
   'sync.done', 'sync.failed', 'pr.opened', 'pr.failed', 'checks.passed', 'checks.failed', 'pr.merged', 'merge.refused', 'merge.failed',
+  'deploy.done', 'deploy.failed',
 ];
 
 /** `store` wraps the kernel's SQLite store, for tests that need slow or stuck store calls. */
@@ -70,7 +71,7 @@ async function setup(
       sdk: '1',
       description: 'test driver',
       subscribes: ANSWERS,
-      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
+      emits: ['worktree.requested', 'worktree.cleanup.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested', 'deploy.requested'],
       needs: ['merge.request'],
     },
     register(ctx) {
@@ -642,7 +643,7 @@ describe('merge.requested', () => {
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }] });
     h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
     const merged = await h.waitFor('pr.merged');
-    expect(merged.payload).toEqual({ number: 7 });
+    expect(merged.payload).toEqual({ number: 7, mergeSha: 'c'.repeat(40), base: 'main' });
     expect(h.calls().some((c) => c.args[1] === 'merge' && c.args.includes('--squash') && c.args.includes('--delete-branch'))).toBe(true);
     expect(existsSync(pr.cwd)).toBe(false);
     expect(git(h.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
@@ -1094,7 +1095,7 @@ describe('merge.requested', () => {
     h.setState({ log: join(h.root, 'gh.log'), prState: 'MERGED' });
     h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
     const merged = await h.waitFor('pr.merged');
-    expect(merged.payload).toEqual({ number: 7 });
+    expect(merged.payload).toEqual({ number: 7, mergeSha: 'c'.repeat(40), base: 'main' });
     expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
     expect(h.seen.some((e) => e.type === 'merge.refused' || e.type === 'merge.failed')).toBe(false);
     expect(existsSync(pr.cwd)).toBe(false);
@@ -1113,7 +1114,7 @@ describe('merge.requested', () => {
     h.setState({ log: join(h.root, 'gh.log'), prState: 'MERGED', headRefOid: pr.headSha });
     h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha, branch: pr.branch });
     const again = await h.waitFor('pr.merged');
-    expect(again.payload).toEqual({ number: 7 });
+    expect(again.payload).toEqual({ number: 7, mergeSha: 'c'.repeat(40), base: 'main' });
     expect(h.seen.some((e) => e.type === 'merge.refused' || e.type === 'merge.failed')).toBe(false);
   });
 
@@ -2097,5 +2098,182 @@ describe('scope guard on commit.requested', () => {
     write(cwd, 'README.md');
     const r = await commit(h, cwd, { scope: ['README.md'], scopeMode: 'off' });
     expect(r.type).toBe('commit.failed');
+  });
+});
+
+describe('pr.merged carries the merge commit (ADR 0015)', () => {
+  it('adds mergeSha and base from GitHub after a squash merge', async () => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), mergeOid: 'a1'.repeat(20) });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const merged = await h.waitFor('pr.merged');
+    expect(merged.payload).toEqual({ number: 7, mergeSha: 'a1'.repeat(20), base: 'main' });
+    expect(h.calls().some((c) => c.args[1] === 'view' && c.args.includes('mergeCommit,baseRefName'))).toBe(true);
+  });
+
+  it('adds them on the crash-after-merge path too, without merging again', async () => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), prState: 'MERGED', mergeOid: 'b2'.repeat(20) });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const merged = await h.waitFor('pr.merged');
+    expect(merged.payload).toEqual({ number: 7, mergeSha: 'b2'.repeat(20), base: 'main' });
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('still says merged, with only the number, when the merge commit cannot be read', async () => {
+    const h = await setup({ allowNoChecks: true, tries: 1 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), mergeViewExit: 1 });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const merged = await h.waitFor('pr.merged');
+    expect(merged.payload).toEqual({ number: 7 });
+    expect(h.seen.some((e) => e.type === 'merge.refused' || e.type === 'merge.failed')).toBe(false);
+  });
+
+  it('leaves mergeSha out when GitHub has no merge commit to show', async () => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), mergeCommitNull: true });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const merged = await h.waitFor('pr.merged');
+    expect(merged.payload).toEqual({ number: 7, base: 'main' });
+  });
+});
+
+describe('deploy.requested (source github)', () => {
+  const OURS = '1'.repeat(40);
+  const LATER = '2'.repeat(40);
+  const OLDER = '3'.repeat(40);
+  const ask = (h: Awaited<ReturnType<typeof setup>>, over: Record<string, unknown> = {}) =>
+    h.fire('deploy.requested', { source: 'github', repoPath: h.repo, sha: OURS, environment: 'Production', deadline: Date.now() + 5000, pollMs: 20, ...over });
+  const dep = (id: number, sha: string, ...states: string[]) => ({ id, sha, environment: 'Production', statuses: states.map((state) => ({ state, environment_url: 'https://example.com' })) });
+  const reads = (h: Awaited<ReturnType<typeof setup>>) => h.calls().filter((c) => c.args[0] === 'api' && /\/deployments\?/.test(c.args[1] ?? '')).length;
+
+  it('answers done (exact) when our deployment succeeds', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(5, OURS, 'success')] });
+    ask(h);
+    const done = await h.waitFor('deploy.done');
+    expect(done.payload).toEqual({ sha: OURS, deployedSha: OURS, via: 'exact', environmentUrl: 'https://example.com' });
+    const first = h.calls().find((c) => c.args[0] === 'api')!;
+    expect(first.args[1]).toBe(`repos/{owner}/{repo}/deployments?sha=${OURS}&environment=Production&per_page=100`);
+  });
+
+  it('waits while our deployment is in progress, then answers done', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deploySequence: [[], [dep(5, OURS, 'in_progress')], [dep(5, OURS, 'success', 'in_progress')]] });
+    ask(h);
+    const done = await h.waitFor('deploy.done');
+    expect((done.payload as { via: string }).via).toBe('exact');
+    expect(reads(h)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('answers failed (kind failed) when the host says our deploy failed, or errored', async () => {
+    for (const state of ['failure', 'error']) {
+      const h = await setup();
+      h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(5, OURS, state)] });
+      ask(h);
+      const failed = await h.waitFor('deploy.failed');
+      expect(failed.payload).toEqual({ kind: 'failed', reason: expect.stringContaining(state) });
+      expect(h.seen.some((e) => e.type === 'deploy.done')).toBe(false);
+    }
+  });
+
+  it('counts a later successful deploy whose commit contains ours, when ours went inactive', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(5, OURS, 'inactive', 'success'), dep(6, LATER, 'success')], compare: { [`${OURS}...${LATER}`]: 'ahead' } });
+    ask(h);
+    const done = await h.waitFor('deploy.done');
+    expect(done.payload).toEqual({ sha: OURS, deployedSha: LATER, via: 'later', environmentUrl: 'https://example.com' });
+  });
+
+  it('counts a later deploy when ours never appeared', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(6, LATER, 'success')], compare: { [`${OURS}...${LATER}`]: 'identical' } });
+    ask(h);
+    expect((await h.waitFor('deploy.done')).payload).toMatchObject({ deployedSha: LATER, via: 'later' });
+  });
+
+  it('keeps waiting when the live deploy does not contain ours, and times out at the deadline', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(4, OLDER, 'success')], compare: { [`${OURS}...${OLDER}`]: 'behind' } });
+    ask(h, { deadline: Date.now() + 300 });
+    const failed = await h.waitFor('deploy.failed');
+    expect(failed.payload).toEqual({ kind: 'timeout', reason: expect.stringMatching(/does not contain/) });
+    expect(reads(h)).toBeGreaterThan(2);
+    expect(h.seen.some((e) => e.type === 'deploy.done')).toBe(false);
+  });
+
+  it('skips a later deploy that is not live (its latest status is not success)', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(7, LATER, 'failure'), dep(4, OLDER, 'success')], compare: { [`${OURS}...${LATER}`]: 'ahead', [`${OURS}...${OLDER}`]: 'behind' } });
+    ask(h, { deadline: Date.now() + 150 });
+    expect((await h.waitFor('deploy.failed')).payload).toMatchObject({ kind: 'timeout' });
+  });
+
+  it('gives a deadline already past exactly one read, then times out', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [] });
+    ask(h, { deadline: Date.now() - 1000 });
+    const failed = await h.waitFor('deploy.failed');
+    expect(failed.payload).toEqual({ kind: 'timeout', reason: expect.stringMatching(/no deploy of 1111111 to Production yet/) });
+    expect(reads(h)).toBe(2); // ours, then the environment's recent deploys: one look
+  });
+
+  it('still answers done when that one read past the deadline finds the deploy', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(5, OURS, 'success')] });
+    ask(h, { deadline: Date.now() - 1000 });
+    expect((await h.waitFor('deploy.done')).payload).toMatchObject({ via: 'exact' });
+  });
+
+  it('answers error after reads fail three times in a row, but rides out fewer', async () => {
+    const h = await setup({ tries: 1 });
+    h.setState({ log: join(h.root, 'gh.log'), deployErrorFirst: 2, deployments: [dep(5, OURS, 'success')] });
+    ask(h);
+    expect((await h.waitFor('deploy.done')).payload).toMatchObject({ via: 'exact' });
+
+    const h2 = await setup({ tries: 1 });
+    h2.setState({ log: join(h2.root, 'gh.log'), deployErrorFirst: 99 });
+    ask(h2);
+    const failed = await h2.waitFor('deploy.failed');
+    expect(failed.payload).toEqual({ kind: 'error', reason: expect.stringMatching(/3 times in a row.*Resource not accessible/s) });
+  });
+
+  it('stops silently when the job is cancelled', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [] });
+    ask(h, { deadline: Date.now() + 60_000, pollMs: 30 });
+    await until(() => reads(h) >= 2);
+    await h.k.jobs.setStatus(h.job.id, 'cancelled');
+    const at = reads(h);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads(h)).toBeLessThanOrEqual(at + 2);
+    expect(h.seen.some((e) => e.type === 'deploy.done' || e.type === 'deploy.failed')).toBe(false);
+  });
+
+  it('ignores a url-source request: that one belongs to live-check', async () => {
+    const h = await setup();
+    h.fire('deploy.requested', { source: 'url', url: 'https://example.com/version', sha: OURS, deadline: Date.now() + 1000, pollMs: 10 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(h.calls().some((c) => c.args[0] === 'api')).toBe(false);
+    expect(h.seen.some((e) => e.type === 'deploy.done' || e.type === 'deploy.failed')).toBe(false);
+  });
+
+  it('refuses a request whose sha is not a full commit SHA', async () => {
+    const h = await setup();
+    ask(h, { sha: 'abc' });
+    expect((await h.waitFor('deploy.failed')).payload).toMatchObject({ kind: 'error' });
+    expect(h.calls().some((c) => c.args[0] === 'api')).toBe(false);
+  });
+
+  it('URL-encodes the environment name', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), deployments: [{ ...dep(5, OURS, 'success'), environment: 'Preview & prod' }] });
+    ask(h, { environment: 'Preview & prod' });
+    await h.waitFor('deploy.done');
+    expect(h.calls().find((c) => c.args[0] === 'api')!.args[1]).toContain('environment=Preview%20%26%20prod');
   });
 });

@@ -23,6 +23,7 @@ describeConformance('github', {
         { type: 'pr.requested', jobId: J1, payload: { cwd: gone, branch: 'b', title: 't', body: '', expectSha: 'abc' } },
         { type: 'checks.requested', jobId: J1, payload: { cwd: gone, number: 1, headSha: 'abc' } },
         { type: 'merge.requested', jobId: J1, payload: { cwd: gone, branch: 'b', number: 1, headSha: 'abc' } },
+        { type: 'deploy.requested', jobId: J1, payload: { source: 'github', repoPath: gone, sha: 'a'.repeat(40), environment: 'Production', deadline: 0, pollMs: 1 } },
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'cancelled' } },
       ],
     },

@@ -5,6 +5,7 @@ import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from
 import { readCredential } from '@bulig/credentials';
 import { kernelGit } from '@bulig/git';
 import { exec, type ExecResult } from './exec.ts';
+import { onDeployRequested } from './deploy.ts';
 import { clipText } from '@bulig/text';
 
 export interface GithubConfig {
@@ -258,7 +259,7 @@ export default definePlugin({
     version: '0.1.0',
     sdk: '1',
     description: 'Branches, pull requests, checks and merging, through git and the gh CLI.',
-    provides: { stages: ['worktree', 'commit', 'sync', 'pr', 'checks', 'merge'] },
+    provides: { stages: ['worktree', 'commit', 'sync', 'pr', 'checks', 'merge', 'deploy'] },
     subscribes: [
       'worktree.requested',
       'worktree.reset.requested',
@@ -268,6 +269,7 @@ export default definePlugin({
       'pr.requested',
       'checks.requested',
       'merge.requested',
+      'deploy.requested',
       'job.status',
     ],
     emits: [
@@ -288,6 +290,8 @@ export default definePlugin({
       'pr.merged',
       'merge.refused',
       'merge.failed',
+      'deploy.done',
+      'deploy.failed',
     ],
     needs: ['git.push', 'gh.pr'],
   },
@@ -803,6 +807,28 @@ export default definePlugin({
       }
     });
 
+    // The merge commit and base go on record for the deploy wait (ADR 0015). The merge has already happened, so a read that fails
+    // only leaves them out: the pipeline then skips the deploy stage and says why. No signal: a cancel must not lose the merge.
+    const mergedPayload = async (worktree: string, number: number): Promise<{ number: number; mergeSha?: string; base?: string }> => {
+      // The merge removed the job worktree: ask from the repo it hung off.
+      const cwd = existsSync(worktree) ? worktree : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+      const r = await again(() => runGh(cwd, ['pr', 'view', String(number), '--json', 'mergeCommit,baseRefName']));
+      try {
+        const v = JSON.parse(r.stdout) as { mergeCommit?: { oid?: unknown } | null; baseRefName?: unknown };
+        const oid = v.mergeCommit?.oid;
+        return {
+          number,
+          ...(typeof oid === 'string' && /^[0-9a-f]{40}$/.test(oid) && { mergeSha: oid }),
+          ...(typeof v.baseRefName === 'string' && v.baseRefName && { base: v.baseRefName }),
+        };
+      } catch {
+        ctx.log.warn(`github: could not read the merge commit of PR #${number}`, clipText((r.stderr || r.stdout).trim(), 200));
+        return { number };
+      }
+    };
+
+    ctx.on('deploy.requested', onDeployRequested({ ctx, runGh, again, nap, waits }));
+
     ctx.on('merge.requested', async (event: BuligEvent) => {
       // Refused: the merge did not happen but asking again may work without anything changing. Failed: it never
       // will, or only a new commit or a new job can fix it, so do not ask again. Failing checks are failed, not refused.
@@ -846,7 +872,7 @@ export default definePlugin({
               return false;
             }
             await tidy(cwd, worktree, branch, head.baseRefName);
-            ctx.emit('pr.merged', { number }, event.jobId);
+            ctx.emit('pr.merged', await mergedPayload(cwd, number), event.jobId);
             return false;
           }
           if (head.state !== 'OPEN') {
@@ -897,7 +923,7 @@ export default definePlugin({
         }
 
         await tidy(cwd, worktree, branch, baseRef);
-        ctx.emit('pr.merged', { number }, event.jobId);
+        ctx.emit('pr.merged', await mergedPayload(cwd, number), event.jobId);
       } catch (err) {
         // If the job cannot be read either (the store timed out), say the merge did not happen so the pipeline asks again, instead of leaving it waiting.
         if (!(await over().catch(() => false))) refuse(message(err));

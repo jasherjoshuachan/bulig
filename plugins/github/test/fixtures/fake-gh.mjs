@@ -77,7 +77,14 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
   });
 } else if (group === 'pr' && sub === 'view') {
   const json = args[args.indexOf('--json') + 1] ?? '';
-  const all = { number: 7, url: 'https://github.com/example/repo/pull/7', headRefOid: head(), baseRefName: 'main', state: state.prState ?? 'OPEN' };
+  const prState = state.prState ?? 'OPEN';
+  // mergeCommit: GitHub's squash commit once merged, null before. mergeOid sets it; mergeCommitNull leaves it null even when merged.
+  const mergeCommit = prState === 'MERGED' && !state.mergeCommitNull ? { oid: state.mergeOid ?? 'c'.repeat(40) } : null;
+  if (json.includes('mergeCommit') && state.mergeViewExit) {
+    console.error(state.mergeViewError ?? 'HTTP 404: Not Found');
+    process.exit(state.mergeViewExit);
+  }
+  const all = { number: 7, url: 'https://github.com/example/repo/pull/7', headRefOid: head(), baseRefName: 'main', state: prState, mergeCommit };
   const out = {};
   for (const k of json.split(',')) out[k] = all[k];
   console.log(JSON.stringify(out));
@@ -95,6 +102,29 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
     process.exit(state.mergeExit);
   }
   console.log('merged');
+} else if (group === 'api' && /^repos\/\{owner\}\/\{repo\}\/deployments\?/.test(sub ?? '')) {
+  // The deployments list. deployments: [{ id, sha, environment, statuses: [{ state, environment_url? }] (newest first) }].
+  // deploySequence: one deployments array per read of this list (the last repeats). deployErrorFirst: the first N reads fail.
+  const call = state.deployCalls ?? 0;
+  if (statePath) save({ ...state, deployCalls: call + 1 });
+  if (call < (state.deployErrorFirst ?? 0)) {
+    console.error(state.deployError ?? 'HTTP 403: Resource not accessible by integration');
+    process.exit(1);
+  }
+  const list = state.deploySequence ? state.deploySequence[Math.min(call, state.deploySequence.length - 1)] : (state.deployments ?? []);
+  const q = new URLSearchParams(sub.split('?')[1]);
+  const hits = list.filter((d) => (!q.get('sha') || d.sha === q.get('sha')) && (!q.get('environment') || d.environment === q.get('environment')));
+  // GitHub sends newest first.
+  console.log(JSON.stringify(hits.slice().sort((x, y) => y.id - x.id).map((d) => ({ id: d.id, sha: d.sha }))));
+} else if (group === 'api' && /^repos\/\{owner\}\/\{repo\}\/deployments\/\d+\/statuses\?/.test(sub ?? '')) {
+  const id = Number(sub.split('/')[4]);
+  const lists = state.deploySequence ? state.deploySequence[Math.min(Math.max((state.deployCalls ?? 1) - 1, 0), state.deploySequence.length - 1)] : (state.deployments ?? []);
+  const d = lists.find((x) => x.id === id);
+  console.log(JSON.stringify((d?.statuses ?? []).slice(0, 1).map((s) => ({ state: s.state, environment_url: s.environment_url ?? null }))));
+} else if (group === 'api' && /^repos\/\{owner\}\/\{repo\}\/compare\//.test(sub ?? '')) {
+  // compare: { "<base>...<head>": "ahead" | "behind" | "diverged" | "identical" }.
+  const key = sub.slice('repos/{owner}/{repo}/compare/'.length);
+  console.log(JSON.stringify({ status: (state.compare ?? {})[key] ?? 'diverged' }));
 } else {
   console.error(`fake gh: unhandled ${args.join(' ')}`);
   process.exit(2);

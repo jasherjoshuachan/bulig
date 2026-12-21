@@ -143,9 +143,9 @@ only from the config file. A plan, an issue or a PR can never name one.
 
 ## In my words (Jasher)
 
-On a repo that deploys itself, the merge isn't the end of a change. It's the moment the change goes live, and until now nobody looked. Now Bulig waits until the host says this exact commit is live, checks the pages I listed, and tells me what it saw.
+On a repo that deploys itself, the merge isn't the end of a change. It's the moment the change goes live, and until now nobody looked. Now Bulig waits until the host says this commit is live (or a later one that contains it), checks the pages I listed, and tells me what it saw.
 
-If the site is broken, Bulig offers a revert and does nothing else. My tap opens a revert PR, and I still merge that myself on GitHub. A timeout or a check that couldn't run is reported, never offered a revert. I'd rather miss a revert than undo good work on a guess.
+If a page keeps failing, or the host says the build failed, Bulig offers a revert and does nothing else. My tap opens a revert PR, and I still merge that myself on GitHub. A deploy that times out, or a check that couldn't run, is reported, never offered a revert. I'd rather miss a revert than undo good work on a guess.
 
 It's off for every repo until I give it an eyes entry.
 

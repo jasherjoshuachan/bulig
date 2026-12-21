@@ -10,6 +10,7 @@
     "gate-evidence",
     "gate-promise",
     "github",
+    "live-check",
     "pipeline-dev",
     "worker-gateway"
   ],
@@ -20,6 +21,9 @@
     "github": [
       "git.push",
       "gh.pr"
+    ],
+    "live-check": [
+      "net.http"
     ],
     "pipeline-dev": [
       "merge.request",

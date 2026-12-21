@@ -119,7 +119,8 @@ describe('decide(): wait for the PR checks before the merge card', () => {
     expect(decide(run, stages, 2)).toEqual({ kind: 'approve', which: 'merge' });
     stages = [...stages, st('approve-merge')];
     expect(decide(run, stages, 2)).toEqual({ kind: 'merge' });
-    expect(decide(run, [...stages, st('merge')], 2)).toEqual({ kind: 'done' });
+    // After the merge come the Eyes (ADR 0015), starting with the deploy wait.
+    expect(decide(run, [...stages, st('merge')], 2)).toEqual({ kind: 'deploy' });
   });
 
   it('a checks stage cut off by a restart is ignored and runs again; it resets nothing', () => {

@@ -707,3 +707,135 @@ describe('a one-off command with no worker to take its stages', () => {
     expect(run.out).toContain('approval needed: plan');
   });
 });
+
+describe('the Eyes from the command line (ADR 0015)', () => {
+  /** A job whose PR was merged and whose live check failed: the record as the pipeline leaves it with a revert offer open. */
+  async function revertOffered(w: ReturnType<typeof world>, mergeSha = 'a'.repeat(40)): Promise<{ id: string; stage: string }> {
+    mkdirSync(join(w.root, 'db'), { recursive: true });
+    const s = new SqliteStore(w.config.dbPath);
+    try {
+      const job = await s.createJob({ repo: w.repo, title: 'T' });
+      const done = async (name: string, output: unknown = {}) => s.finishStage((await s.startStage(job.id, name)).id, 'passed', output);
+      await done('worktree', { cwd: join(w.repo, '.worktrees', 'x'), branch: 'bulig/t' });
+      await done('plan', { result: 'p', scope: ['README.md'] });
+      for (const n of ['critique', 'approve-plan', 'build', 'sync', 'test', 'docs', 'review']) await done(n, n === 'test' || n === 'review' ? { verdict: 'PASS' } : {});
+      await done('pr', { url: 'https://example.test/pull/1', number: 1, headSha: 'h' });
+      await done('checks', { count: 1 });
+      await done('approve-merge');
+      await done('merge', { number: 1, mergeSha, base: 'main' });
+      await done('deploy', { deployedSha: mergeSha, via: 'exact' });
+      await s.finishStage((await s.startStage(job.id, 'live')).id, 'failed', { kind: 'failing', reason: 'failing' });
+      const offer = await s.startStage(job.id, 'approve-revert');
+      // The card for this offer went out, as the pipeline notes it: without this the next worker asks again under a new stage.
+      await s.setState('pipeline-dev', `asked:${job.id}`, offer.id);
+      await s.setJobStatus(job.id, 'awaiting_approval');
+      return { id: job.id, stage: offer.id };
+    } finally {
+      await s.close();
+    }
+  }
+
+  it('with approvals tap-only, approve revert is refused and the offer stays open', async () => {
+    const w = world({ grants: { 'channel-cli': ['channel.send:terminal'], 'pipeline-dev': ['merge.request', 'jobs.write'], 'worker-claude-code': ['claude.run', 'fs.worktree'], github: ['git.push', 'gh.pr'] } });
+    const { id, stage } = await revertOffered(w);
+    const r = await w.run('approve', id, 'revert', stage);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('bulig approve is turned off here: the config does not grant channel-cli "approval.grant"');
+    expect((await w.run('status', id)).out).toContain('status   awaiting_approval');
+  });
+
+  it('approve revert opens a revert PR for the merge commit, never merges it, and the job ends done', async () => {
+    const w = world({
+      enabled: ['channel-cli', 'worker-claude-code', 'github', 'live-check', 'pipeline-dev'],
+      grants: {
+        'channel-cli': ['channel.send:terminal', 'approval.grant'],
+        'pipeline-dev': ['merge.request', 'jobs.write', 'revert.request'],
+        'worker-claude-code': ['claude.run', 'fs.worktree'],
+        github: ['git.push', 'gh.pr'],
+        'live-check': ['net.http'],
+      },
+      pluginConfig: {
+        'worker-claude-code': { claudeBin: FAKE_CLAUDE },
+        github: { ghBin: FAKE_GH, allowNoChecks: true, authorName: 'Bulig Bot', authorEmail: 'bot@example.com' },
+        'pipeline-dev': { eyes: { other: { path: '/nowhere', deploy: { source: 'github', environment: 'Production' } } } },
+      },
+    });
+    // The merge GitHub made: one commit on origin/main, as a squash merge leaves it.
+    writeFileSync(join(w.repo, 'b.txt'), 'two\n');
+    git(w.repo, 'add', '-A');
+    git(w.repo, 'commit', '-m', 'Add b (#1)');
+    git(w.repo, 'push', 'origin', 'main');
+    const mergeSha = git(w.repo, 'rev-parse', 'HEAD');
+    writeFileSync(join(w.root, 'gh-state.json'), JSON.stringify({ log: join(w.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }] }));
+    const { id, stage } = await revertOffered(w, mergeSha);
+    const r = await w.run('approve', id, 'revert', stage);
+    expect(r.err).toBe('');
+    expect(r.out).toContain(`job ${id} is done`);
+    const branch = `bulig/revert-1-${id.slice(0, 8)}`;
+    expect(git(w.origin, 'rev-parse', `${branch}^`)).toBe(mergeSha);
+    expect(git(w.origin, 'diff', '--name-only', `${branch}^`, branch)).toBe('b.txt');
+    const calls = readFileSync(join(w.root, 'gh.log'), 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { args: string[] }).args);
+    expect(calls.find((a) => a[0] === 'pr' && a[1] === 'create')).toEqual(expect.arrayContaining(['--head', branch, '--base', 'main']));
+    expect(calls.some((a) => a[0] === 'pr' && a[1] === 'merge')).toBe(false);
+    expect((await w.run('history', id)).out).toMatch(/^revert\s+1\s+passed/m);
+  });
+
+  it('a deny of the revert keeps the change: the job ends done, not cancelled', async () => {
+    const w = world();
+    const { id, stage } = await revertOffered(w);
+    const r = await w.run('deny', id, stage);
+    expect(r.err).toBe('');
+    expect(r.out).toContain(`job ${id} is done`);
+    expect((await w.run('history', id)).out).toMatch(/^approve-revert\s+1\s+failed/m);
+  });
+
+  it('refuses at start a config with eyes and no live-check, no grant, or another path for the same alias', async () => {
+    const eyes = { site: { path: '~/p', deploy: { source: 'github', environment: 'Production' }, checks: [{ url: 'https://example.test/' }] } };
+    const base = world();
+    const grants = { ...base.config.grants, 'pipeline-dev': ['merge.request', 'jobs.write', 'revert.request'], 'live-check': ['net.http'] };
+    const enabled = ['channel-cli', 'worker-claude-code', 'github', 'live-check', 'pipeline-dev'];
+    const cases: [Record<string, unknown>, string][] = [
+      [{ enabled: enabled.filter((n) => n !== 'live-check'), grants }, '"live-check" is not enabled'],
+      [{ enabled, grants: { ...grants, 'live-check': [] } }, 'live-check is not granted "net.http"'],
+      [{ enabled, grants: { ...grants, 'pipeline-dev': ['merge.request', 'jobs.write'] } }, 'is not granted "revert.request"'],
+      [{ enabled, grants, telegram: { repos: { site: '~/other' } } }, "channel-telegram's repos.site names"],
+      [{ enabled, grants, eyes: { site: { ...eyes.site, deploy: { source: 'github', environment: 'P', pollMs: 100 } } } }, 'pollMs must be a whole number from 5000'],
+    ];
+    for (const [c, msg] of cases) {
+      const w = world({
+        enabled: c.enabled,
+        grants: c.grants,
+        pluginConfig: {
+          ...base.config.pluginConfig,
+          'pipeline-dev': { eyes: c.eyes ?? eyes },
+          ...(c.telegram ? { 'channel-telegram': c.telegram } : {}),
+        },
+      });
+      const r = await w.run('run', '--repo', w.repo, '--title', 'T');
+      expect(r.code, msg).toBe(2);
+      expect(r.err).toContain(msg);
+      expect(existsSync(w.config.dbPath)).toBe(false);
+    }
+  });
+
+  it('starts with eyes when live-check and both grants are in place', async () => {
+    const w = world({
+      enabled: ['channel-cli', 'worker-claude-code', 'github', 'live-check', 'pipeline-dev'],
+      grants: {
+        'channel-cli': ['channel.send:terminal', 'approval.grant'],
+        'pipeline-dev': ['merge.request', 'jobs.write', 'revert.request'],
+        'worker-claude-code': ['claude.run', 'fs.worktree'],
+        github: ['git.push', 'gh.pr'],
+        'live-check': ['net.http'],
+      },
+      pluginConfig: {
+        'worker-claude-code': { claudeBin: FAKE_CLAUDE },
+        github: { ghBin: FAKE_GH, allowNoChecks: true },
+        'pipeline-dev': { eyes: { other: { path: '/nowhere', deploy: { source: 'github', environment: 'Production' } } } },
+      },
+    });
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    expect(run.err).toBe('');
+    expect(run.out).toContain('approval needed: plan');
+  });
+});

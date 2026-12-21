@@ -7,7 +7,8 @@ import { assertPostgresUrl, createKernel, PostgresStore, SchemaNotReadyError, Sq
 import gate from '@bulig/gate-evidence';
 import gatePromise from '@bulig/gate-promise';
 import github from '@bulig/github';
-import pipeline from '@bulig/pipeline-dev';
+import liveCheck from '@bulig/live-check';
+import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
 import gateway from '@bulig/worker-gateway';
@@ -151,7 +152,7 @@ export function kernelPluginConfig(config: BuligConfig, resume: 'all' | false | 
 }
 
 /** The built-in plugins `run` and `serve` share. Each command adds its own channel(s); one list so the two cannot drift apart. */
-export const CORE_PLUGINS: Plugin[] = [worker, gate, gatePromise, github, pipeline];
+export const CORE_PLUGINS: Plugin[] = [worker, gate, gatePromise, github, liveCheck, pipeline];
 
 const GATE_FOR_EVENT: Record<string, string> = { 'stage.checked': 'gate-evidence', 'stage.screened': 'gate-promise' };
 
@@ -168,6 +169,36 @@ export function assertWiring(plugins: readonly Plugin[], enabled: readonly strin
   const gateName = typeof event === 'string' ? GATE_FOR_EVENT[event] : undefined;
   if (gateName && enabled.includes('pipeline-dev') && !enabled.includes(gateName)) {
     throw new UserError(`pipeline-dev reads ${event}, which only ${gateName} emits, but ${gateName} is not enabled. Every job would hang after its first stage.`);
+  }
+}
+
+/**
+ * The Eyes (ADR 0015) need three things set up together, so a config that has `eyes` and misses one is refused at start, by name,
+ * instead of failing at the first merge: the live-check plugin enabled with its net.http grant, the revert.request grant for the
+ * pipeline, and the same path for an alias that is also in channel-telegram's repos.
+ */
+export function assertEyesWiring(config: Pick<BuligConfig, 'enabled' | 'grants' | 'pluginConfig'>, home: string): void {
+  const raw = config.pluginConfig['pipeline-dev']?.eyes;
+  if (raw === undefined || !config.enabled.includes('pipeline-dev')) return;
+  let repos;
+  try {
+    repos = parseEyes(raw, home) ?? [];
+  } catch (err) {
+    throw new UserError(err instanceof Error ? err.message : String(err));
+  }
+  if (!config.enabled.includes('live-check')) throw new UserError('pipeline-dev has "eyes", but "live-check" is not enabled. Add "live-check" to "enabled" (it looks at the site after the merge).');
+  if (!config.grants['live-check']?.includes('net.http')) throw new UserError('pipeline-dev has "eyes", but live-check is not granted "net.http". Add it to grants["live-check"].');
+  if (!config.grants['pipeline-dev']?.includes('revert.request')) {
+    throw new UserError('pipeline-dev has "eyes", but is not granted "revert.request", so it could never open the revert a person approved. Add it to grants["pipeline-dev"].');
+  }
+  const named = config.pluginConfig['channel-telegram']?.repos;
+  if (named && typeof named === 'object') {
+    for (const r of repos) {
+      const other = (named as Record<string, unknown>)[r.alias];
+      if (typeof other === 'string' && repoPath(other, home) !== r.path) {
+        throw new UserError(`eyes.${r.alias} names ${r.path}, but channel-telegram's repos.${r.alias} names ${repoPath(other, home)}. Use the same path for the same alias.`);
+      }
+    }
   }
 }
 
@@ -213,6 +244,7 @@ async function openSession(
   const gatewayOn = config.enabled.includes('worker-gateway') && plugins.includes(gateway);
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
   assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway'] : []);
+  assertEyesWiring(config, io.home);
   // Settle the store's URL first: if the variable is missing or malformed, nothing has been locked yet.
   const postgresUrl = !io.openStore && config.store.kind === 'postgres' ? connectionString(config, io) : undefined;
   mkdirSync(dirname(config.dbPath), { recursive: true });

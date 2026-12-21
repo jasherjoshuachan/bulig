@@ -14,6 +14,8 @@ describeConformance('pipeline-dev', {
   invalidConfigs: [
     { config: { scopeMode: 'loose' }, reason: 'scopeMode is neither enforce nor warn' },
     { config: { stageResultEvent: 'stage.done' }, reason: 'stageResultEvent is not one of the three events' },
+    { config: { eyes: { site: { path: '/tmp/none', checks: [{ url: 'https://example.test/' }] } } }, reason: 'eyes checks with no deploy block' },
+    { config: { eyes: { site: { path: '/tmp/none', deploy: { source: 'github', environment: 'P', pollMs: 10 } } } }, reason: 'eyes pollMs under the floor' },
   ],
   scenarios: [
     {
@@ -37,6 +39,40 @@ describeConformance('pipeline-dev', {
         ev('checks.passed', { count: 2 }),
         ev('approval.granted', { jobId: J1, kind: 'merge', stageId: stageNo(12) }),
         ev('pr.merged', { number: 1 }),
+      ],
+    },
+    {
+      // ADR 0015: after the merge, the deploy wait, the live check, the revert offer and the revert PR.
+      name: 'the Eyes after a merge: deploy, live check failing, revert offer, revert PR',
+      config: { eyes: { site: { path: '/tmp/none', deploy: { source: 'github', environment: 'Production' }, checks: [{ url: 'https://example.test/' }], settleMs: 0 } } },
+      jobs: [
+        {
+          repo: '/tmp/none',
+          title: 'Merged',
+          status: 'running',
+          stages: [
+            { name: 'worktree', output: { cwd: '/tmp/none/.worktrees/x', branch: 'bulig/m' } },
+            { name: 'plan', output: { result: 'p', scope: ['README.md'] } },
+            { name: 'critique', output: { result: 'c' } },
+            { name: 'approve-plan' },
+            { name: 'build', output: { sha: 'a1' } },
+            { name: 'sync', output: { merged: false } },
+            { name: 'test', output: { verdict: 'PASS' } },
+            { name: 'docs', output: { sha: 'a3' } },
+            { name: 'review', output: { verdict: 'PASS' } },
+            { name: 'pr', output: { url: 'https://example.test/pr/1', number: 1, headSha: 'a3' } },
+            { name: 'checks', output: { count: 1 } },
+            { name: 'approve-merge' },
+            { name: 'merge', output: { number: 1, mergeSha: 'c'.repeat(40), base: 'main' } },
+          ],
+        },
+      ],
+      events: [
+        ev('kernel.started'),
+        ev('deploy.done', { sha: 'c'.repeat(40), deployedSha: 'c'.repeat(40), via: 'exact' }),
+        ev('live.failed', { kind: 'failing', reason: 'failing', results: [{ url: 'https://example.test/', status: 500 }] }),
+        ev('approval.granted', { jobId: J1, kind: 'revert', stageId: stageNo(16) }),
+        ev('revert.opened', { url: 'https://example.test/pr/2', number: 2, headSha: 'd'.repeat(40) }),
       ],
     },
     {

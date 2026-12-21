@@ -9,6 +9,7 @@ import { SqliteStore } from '@bulig/core';
 import pipeline from '@bulig/pipeline-dev';
 import { definePlugin, type Plugin } from '@bulig/plugin-sdk';
 import { loadConfig, runCli, type Io } from '../src/index.ts';
+import { assertEyesWiring } from '../src/commands.ts';
 import { FakeTelegram, until } from '../../../plugins/channel-telegram/test/fake-telegram.ts';
 
 const CHAT = 5150;
@@ -349,7 +350,11 @@ describe('the shipped example config', () => {
     // Only the channels and the pipeline hold the approval and merge capabilities.
     const holders = Object.entries(config.grants).filter(([, caps]) => caps.some((c) => c === 'approval.grant' || c === 'merge.request'));
     expect(holders.map(([name]) => name).sort()).toEqual(['channel-cli', 'channel-telegram', 'pipeline-dev']);
-    expect(config.grants['pipeline-dev']).toEqual(['merge.request', 'jobs.write']);
+    expect(config.grants['pipeline-dev']).toEqual(['merge.request', 'jobs.write', 'revert.request']);
+    // The Eyes (ADR 0015): live-check on with its one grant, and an eyes entry whose alias and path match the Telegram repos.
+    expect(config.enabled).toContain('live-check');
+    expect(config.grants['live-check']).toEqual(['net.http']);
+    expect(() => assertEyesWiring(config, home)).not.toThrow();
     expect(config.pluginConfig['channel-telegram']).toMatchObject({ tokenEnv: 'BULIG_TELEGRAM_TOKEN', allowedChatIds: [123456789] });
   });
 });

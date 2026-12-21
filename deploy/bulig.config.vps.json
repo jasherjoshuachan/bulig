@@ -23,7 +23,8 @@
     ],
     "pipeline-dev": [
       "merge.request",
-      "jobs.write"
+      "jobs.write",
+      "revert.request"
     ],
     "worker-gateway": [
       "net.listen",

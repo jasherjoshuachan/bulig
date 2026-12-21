@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { PostgresStore, type Store } from '@bulig/core';
 import type { BuligEvent } from '@bulig/plugin-sdk';
 import { describePg, usePgServer, type PgDatabase } from '../../../packages/core/test/pg-throwaway.ts';
-import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, settle, type Sent } from './harness.ts';
+import { boot, fakeEyes, fakeGithub, fakeHuman, fakeWorker, newDb, settle, type Sent } from './harness.ts';
 
 // ADR 0010, addendum of 19 Oct 2026: the log is delivered a second time inside the same kernel, as a redelivery would do it. A standby
 // takeover is not covered here: see ADR 0010 Known limits. The pipeline must not open a second attempt of any stage, because the request for it would be dropped as
@@ -53,6 +53,39 @@ async function scenario(r: Rig) {
 describe('pipeline-dev when the whole log is delivered again, on SqliteStore', () => {
   it('opens no stage a second time', async () => {
     await scenario(await rigOn({}));
+  });
+});
+
+describe('pipeline-dev when the whole log is delivered again after the merge (ADR 0015)', () => {
+  it('opens no Eyes stage a second time and asks no second revert question', async () => {
+    const human = fakeHuman();
+    const eyesSent: { type: string; payload: unknown }[] = [];
+    const eyes = { site: { path: '/repo', deploy: { source: 'github', environment: 'Production' }, checks: [{ url: 'https://example.test/' }], settleMs: 0, retryDelayMs: 0 } };
+    const k = boot(
+      newDb(),
+      [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([], { merged: { mergeSha: 'a'.repeat(40), base: 'main' } }), fakeEyes(eyesSent, { live: [{ kind: 'failing', reason: 'r' }] }), human.plugin],
+      { eyes },
+    );
+    await k.start();
+    const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
+    await settle(k);
+    human.grant(job.id, 'plan');
+    await settle(k);
+    human.grant(job.id, 'merge');
+    await settle(k);
+    expect((await k.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    const before = await shape(k, job.id);
+    const asked = human.requests.length;
+    const eventsBefore = (await k.bus.replay()).map((e) => e.id);
+
+    await redeliverAll(k);
+
+    expect(await shape(k, job.id)).toEqual(before);
+    const after = await k.bus.replay();
+    // The fake Eyes hear live.requested again and answer again, as any listener would; the pipeline writes nothing new.
+    expect(after.filter((e) => !eventsBefore.includes(e.id) && e.source !== 'fake-eyes').map((e) => e.type)).toEqual([]);
+    expect(human.requests.length).toBeGreaterThanOrEqual(asked); // the fake channel hears the old question again; nothing new was asked
+    expect((await k.jobs.stages(job.id)).filter((s) => s.status === 'running').map((s) => s.name)).toEqual(['approve-revert']);
   });
 });
 

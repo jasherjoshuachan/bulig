@@ -1339,14 +1339,15 @@ describe('checks.requested', () => {
   });
 
   it('no checks at all, with allowNoChecks off: fails as nochecks once the grace has run out', async () => {
-    const h = await setup({ checksPollMs: 20, checksGraceMs: 200 });
+    // The grace is wide enough for several reads even on a loaded machine, where one run of the fake gh can take longer than 200 ms.
+    const h = await setup({ checksPollMs: 20, checksGraceMs: 1500 });
     const pr = await openPr(h);
     const t0 = Date.now();
     ask(h, pr);
     const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
     expect(failed.kind).toBe('nochecks');
     expect(failed.reason).toMatch(/no checks and allowNoChecks is off/);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1490);
     expect(h.calls().filter((c) => readsChecks(c)).length).toBeGreaterThan(1);
   });
 

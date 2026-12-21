@@ -1,13 +1,14 @@
 {
   "store": { "kind": "sqlite" },
   "dbPath": "~/.bulig/bulig.sqlite",
-  "enabled": ["channel-cli", "channel-telegram", "worker-claude-code", "gate-evidence", "gate-promise", "github", "pipeline-dev"],
+  "enabled": ["channel-cli", "channel-telegram", "worker-claude-code", "gate-evidence", "gate-promise", "github", "live-check", "pipeline-dev"],
   "grants": {
     "channel-cli": ["channel.send:terminal", "approval.grant"],
     "channel-telegram": ["channel.send:telegram", "approval.grant"],
     "worker-claude-code": ["claude.run", "fs.worktree"],
     "github": ["git.push", "gh.pr"],
-    "pipeline-dev": ["merge.request", "jobs.write"],
+    "pipeline-dev": ["merge.request", "jobs.write", "revert.request"],
+    "live-check": ["net.http"],
     "worker-gateway": ["net.listen", "git.apply", "fs.worktree"]
   },
   "pluginConfig": {
@@ -53,7 +54,17 @@
       "keepFailedWorktrees": false,
       "scopeMode": "enforce",
       "scopeAlwaysAllow": [],
-      "allowBroadScope": false
+      "allowBroadScope": false,
+      "eyes": {
+        "my-project": {
+          "path": "~/Projects/my-project",
+          "deploy": { "source": "github", "environment": "Production", "timeoutMs": 900000, "pollMs": 15000 },
+          "checks": [{ "url": "https://example.com/", "expectStatus": 200, "expectText": "Welcome", "timeoutMs": 10000 }],
+          "settleMs": 30000,
+          "attempts": 3,
+          "retryDelayMs": 20000
+        }
+      }
     }
   }
 }

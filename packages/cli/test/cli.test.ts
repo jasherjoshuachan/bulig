@@ -337,6 +337,18 @@ describe('a whole job through the CLI', () => {
     expect(history).toMatch(new RegExp(`approval.requested .*kind=plan stageId=${stage}`));
   });
 
+  it('approve takes revert as a kind, and still refuses it while the job waits on another approval', async () => {
+    const w = world();
+    const run = await w.run('run', '--repo', w.repo, '--title', 'T');
+    const id = jobIdFrom(run.out);
+    const stage = stageFrom(run.out, 'plan');
+    const r = await w.run('approve', id, 'revert', stage);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain(`is waiting for the plan approval, not revert`);
+    const bad = await w.run('approve', id, 'rollback', stage);
+    expect(bad.err).toContain('usage: bulig approve <jobId> <plan|merge|revert> <stageId>');
+  });
+
   it('with approvals tap-only (channel-cli not granted approval.grant), approve and deny refuse and change nothing', async () => {
     const w = world();
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');

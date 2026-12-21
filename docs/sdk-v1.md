@@ -1,6 +1,6 @@
 # Plugin SDK v1 (release candidate)
 
-This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.7`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
+This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.8`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
 
 The page is split by how much Bulig is willing to promise:
 
@@ -114,6 +114,7 @@ A capability is a name. The plugin lists it in `needs`, the config lists it unde
 |---|---|---|---|
 | `approval.grant` | channels | Emit `approval.granted`, `approval.denied`, `cancel.requested`. | The kernel: the bus refuses the emit. Stable. |
 | `merge.request` | pipeline-dev | Emit `merge.requested`. | The kernel. Stable. |
+| `revert.request` | pipeline-dev | Emit `revert.requested`. | The kernel. Experimental. Added in `1.0.0-rc.8` (ADR 0015). |
 | `jobs.write` | pipeline-dev | End a job, move it out of `awaiting_approval`, open or close an `approve-*` stage. | The kernel: the wrapped job API refuses the call. Stable. |
 | `claude.run` | worker-claude-code | Start Claude Code sessions. | Nothing. The plugin calls `require()` and then does the work. The OS-level fence is the Claude sandbox, not this name. Experimental. |
 | `fs.worktree` | worker-claude-code | Write inside job worktrees. | Nothing. Experimental. |
@@ -121,9 +122,9 @@ A capability is a name. The plugin lists it in `needs`, the config lists it unde
 | `gh.pr` | github | Open and merge pull requests. | Nothing. Experimental. |
 | `channel.send:<channel>` | channels (`terminal`, `telegram`) | Send messages to that channel. | Nothing. Experimental. A scope matches exactly: `channel.send:terminal` does not cover `channel.send:telegram`. |
 
-The three capabilities the kernel enforces are frozen. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
+Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
 
-`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable. Anyone may subscribe to a gated event.
+`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested`, which is experimental like its capability. Anyone may subscribe to a gated event.
 
 ## 6. Events
 
@@ -154,8 +155,8 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 
 | Event | Needs | Payload | Status |
 |---|---|---|---|
-| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge", stageId?: string, summary: string, scope?: string[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. |
-| `approval.granted` | `approval.grant` | `{ jobId, kind: "plan"\|"merge", stageId?: string }` | stable. `stageId` names the question being answered. |
+| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string, summary: string, scope?: string[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. Kind `revert` (added in `1.0.0-rc.8`, ADR 0015) asks to open a revert PR after a failed live check or a deploy the host reported as failed; `url` is the merged PR and `headSha` the merge commit. |
+| `approval.granted` | `approval.grant` | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string }` | stable. `stageId` names the question being answered. |
 | `approval.denied` | `approval.grant` | `{ jobId, kind?, stageId?: string }` | stable. `kind` is optional: the terminal channel denies without it. |
 | `cancel.requested` | `approval.grant` | `{ jobId }` | stable |
 
@@ -172,9 +173,18 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 | `checks.passed` | `{ count }` | experimental |
 | `checks.failed` | `{ kind: 'failing' \| 'pending' \| 'nochecks' \| 'error', reason, failing?: { name, link? }[] }` | experimental |
 | `merge.requested` (needs `merge.request`) | `{ cwd, branch, number, headSha }` | experimental |
+| `deploy.requested` | `{ source: "github", repoPath, sha, environment, deadline, pollMs }` or `{ source: "url", url, sha, deadline, pollMs }` | experimental (ADR 0015) |
+| `deploy.done` | `{ sha, deployedSha, via: "exact"\|"later", environmentUrl? }` | experimental |
+| `deploy.failed` | `{ kind: "failed"\|"timeout"\|"error", reason }` | experimental |
+| `live.requested` | `{ sha, checks, settleMs, attempts, retryDelayMs }` | experimental |
+| `live.passed` | `{ results }` | experimental |
+| `live.failed` | `{ kind: "failing"\|"error", reason, results }` | experimental |
+| `revert.requested` (needs `revert.request`) | `{ repoPath, number, mergeSha, base, branch, title, body }` | experimental |
+| `revert.opened` | `{ url, number, headSha }` | experimental |
+| `revert.failed` | `{ error, conflicts? }` | experimental |
 | `merge.refused` | `{ reason }` | `reason` stable. Means "asking again may work". |
 | `merge.failed` | `{ reason, checks?: { name, link? }[] }` | `reason` stable, `checks` experimental. Means "do not ask again". |
-| `pr.merged` | `{ number }` | stable |
+| `pr.merged` | `{ number, mergeSha?, base? }` | stable. `mergeSha` and `base` are optional, added in `1.0.0-rc.8` (ADR 0015). |
 
 The names and the refused/failed meaning are stable because channels depend on them. The request payloads are experimental: one producer and one consumer, which is not enough to know the right shape.
 
@@ -188,7 +198,7 @@ The names and the refused/failed meaning are stable because channels depend on t
 
 - The kernel loads a plugin whose `sdk` is in `SUPPORTED_SDK_MAJORS` (today `0` and `1`) and refuses any other with `SdkVersionMismatchError`.
 - A plugin written for major N keeps working on every release of major N, unchanged, without edits to its manifest.
-- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.7`). The minor and patch numbers are for humans and release notes; plugins never declare them.
+- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.8`). The minor and patch numbers are for humans and release notes; plugins never declare them.
 - A plugin that needs something added in a later minor checks for it at runtime, or says so in its own docs. There is no `sdkMin` field. Add one only if that turns out to hurt.
 
 A **breaking change** (needs major 2) is any of these, for something marked stable:
@@ -259,10 +269,10 @@ All seven pass every rule. Each has a `test/conformance.test.ts` that lists the 
 
 Said plainly, so v1 is not read as more than it is:
 
-- **Capability enforcement** beyond `approval.grant`, `merge.request` and `jobs.write`. Everything else is a name checked by the plugin on itself.
+- **Capability enforcement** beyond `approval.grant`, `merge.request`, `revert.request` and `jobs.write`. Everything else is a name checked by the plugin on itself.
 - **Plugin isolation.** Plugins share the process and the database file. The suite checks behaviour, it does not contain it.
 - **Config.** No schema in the manifest. Validation is per plugin and untested by the kernel.
-- **The pipeline and github conversation** (`worktree.*`, `commit.*`, `sync.*`, `pr.requested`, `checks.*`, `merge.requested`). One producer, one consumer.
+- **The pipeline and github conversation** (`worktree.*`, `commit.*`, `sync.*`, `pr.requested`, `checks.*`, `merge.requested`, `deploy.*`, `live.*`, `revert.*`). One producer, one consumer.
 - **Stage names and `Stage.output`.** The `approve-` prefix carries a permission. That needs a real field.
 - **`provides`.** Declared, never read.
 - **Third-party use.** Nobody outside this repo has written a plugin against it. The first one will find things this page missed. Hence a release candidate, not a final.

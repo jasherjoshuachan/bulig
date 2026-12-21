@@ -172,3 +172,26 @@ describe('channel-cli plugin', () => {
     expect(() => createCliChannel().submit({ repo: '/r', title: 't' })).toThrow(/not started/);
   });
 });
+
+describe('format: Eyes (ADR 0015)', () => {
+  const M = 'c'.repeat(40);
+  it('a revert approval names the merged PR and merge commit, says it never merges, and prints approve with kind revert', () => {
+    const lines = format(ev('approval.requested', { jobId: 'abcdef1234567890', kind: 'revert', stageId: 'stage-9', url: 'https://example.test/pull/7', headSha: M, summary: 'live check failed' }))!;
+    expect(lines).toContain('[abcdef12]   merged PR https://example.test/pull/7, merge commit cccccccc');
+    expect(lines).toContain('[abcdef12]   approve opens a revert PR and never merges it; deny keeps the change');
+    expect(lines).toContain('[abcdef12]   approve: bulig approve abcdef1234567890 revert stage-9');
+    expect(lines).toContain('[abcdef12]   deny:    bulig deny abcdef1234567890 stage-9');
+  });
+
+  it('prints deploy, live check and revert lines, and nothing for the requests', () => {
+    expect(format(ev('deploy.done', { sha: M, deployedSha: M, via: 'exact' }))).toEqual(['[abcdef12] deployed: cccccccc is live']);
+    expect(format(ev('deploy.failed', { kind: 'failed', reason: 'build failed' }))).toEqual(['[abcdef12] deploy FAILED: build failed']);
+    expect(format(ev('deploy.failed', { kind: 'timeout', reason: 'r' }))).toEqual(['[abcdef12] deploy not confirmed (timeout): r']);
+    expect(format(ev('live.passed', { results: [{}] }))).toEqual(['[abcdef12] live check passed (1 URLs)']);
+    expect(format(ev('live.failed', { kind: 'failing', reason: 'down', results: [] }))).toEqual(['[abcdef12] live check FAILED: down']);
+    expect(format(ev('revert.opened', { url: 'https://example.test/pull/9' }))).toEqual(['[abcdef12] revert PR opened: https://example.test/pull/9 (not merged: merge it on GitHub once its checks pass)']);
+    expect(format(ev('revert.failed', { error: 'conflicts', conflicts: ['a.txt'] }))).toEqual(['[abcdef12] revert PR not opened: conflicts (revert by hand)', '[abcdef12]   conflict: a.txt']);
+    expect(format(ev('deploy.requested', { source: 'github' }))).toBeUndefined();
+    expect(format(ev('live.requested', {}))).toBeUndefined();
+  });
+});

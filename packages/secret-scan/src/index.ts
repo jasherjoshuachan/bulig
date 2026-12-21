@@ -104,6 +104,18 @@ function randomLooking(run: string): boolean {
   return false;
 }
 
+/*
+ * Every pattern below must run in time linear in the text: the memory plugin calls findSecrets on every write, and a regex that
+ * backtracks over the rest of the text from each start position freezes the event loop (a 1 MB run of "a." took 242 s, review
+ * of #136). The rules that keep it linear:
+ * - an unbounded run follows a fixed prefix (`sk-`, `eyJ`, a keyword) and either succeeds or fails within a bounded number of
+ *   characters, never by scanning to the end and backing off;
+ * - no unbounded lookahead (check the value in `ok` instead);
+ * - where a run can hold its own prefix ("eyJ-eyJ-..."), a lookbehind lets only the first one start a match;
+ * - a part that must be found before a delimiter is bounded (the URL scheme, user and password), and the cheap literal goes first.
+ * The timing test in test/secret-scan.test.ts holds every rule to this on 1 MB of each shape that broke one.
+ */
+
 interface Rule {
   kind: SecretKind;
   re: RegExp;
@@ -112,18 +124,18 @@ interface Rule {
 }
 
 const RULES: readonly Rule[] = [
-  { kind: 'private-key', re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g },
+  { kind: 'private-key', re: /-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY(?: BLOCK)?-----/g },
   { kind: 'anthropic-key', re: /\bsk-ant-[\w-]{16,}/gi },
-  { kind: 'openai-style-key', re: /\bsk-(?!ant-)(?=[\w-]*\d)[\w-]{20,}/g },
+  { kind: 'openai-style-key', re: /\bsk-(?!ant-)[\w-]{20,}/g, ok: digit },
   { kind: 'stripe-key', re: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g },
   { kind: 'github-token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/gi },
   { kind: 'slack-token', re: /\bxox[abeprs]-[\w-]{10,}/gi },
   { kind: 'aws-access-key-id', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   { kind: 'google-api-key', re: /\bAIza[\w-]{35}(?![\w-])/g },
-  { kind: 'jwt', re: /\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g },
+  { kind: 'jwt', re: /(?<![\w-])eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g },
   { kind: 'auth-header', re: /\b(?:bearer|basic)\s+([\w.~+/-]{8,}=*)/gi, ok: headerValue },
   { kind: 'token-value', re: /\btoken\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,}/gi },
-  { kind: 'url-credentials', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi },
+  { kind: 'url-credentials', re: /:\/\/(?<=\b[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/:@]{1,256}:[^\s/@]{1,256}@/gi },
   {
     kind: 'secret-assignment',
     re: /(?<![A-Za-z0-9])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?([^\s"'`&,;]{8,})/gi,

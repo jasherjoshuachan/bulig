@@ -89,6 +89,9 @@ describe('findSecrets: hits', () => {
     ['token-value', 'auth: token 9f8e7d6c5b4a3f2e1d0c failed'],
     ['url-credentials', j('postgres://', 'app', ':', 'pa55', 'word', '@', 'localhost:5432/app')],
     ['url-credentials', j('https://', 'user', ':', 'x', '@', 'example.com/repo.git')],
+    ['url-credentials', j('git+ssh://', 'deploy', ':', 'pa55', '@', 'example.com/repo.git')],
+    ['url-credentials', j('see ', 'a.'.repeat(30), 'https://', 'user', ':', 'pa55', '@', 'example.com')], // a long dotted run before the scheme
+    ['jwt', j('token: ', 'ey', 'J', rand(20), '.', 'ey', 'J', rand(30), '.', rand(43, `${ALNUM}-_`))],
     ['secret-assignment', j('API', '_KEY=', 'abc123', 'def456')],
     ['secret-assignment', j('{"pass', 'word": "', 'Hunter2', 'Hunter2"}')],
     ['secret-assignment', j('client', '_secret: ', 'Zq', 'WxErTyUiOpAsDfGh')],
@@ -160,6 +163,7 @@ describe('findSecrets: not hits', () => {
     ['config references', 'password: ${DB_PASSWORD}, API_KEY=<your key here>, token: process.env.GITHUB_TOKEN, secret=$SECRET_VALUE'],
     ['assignments without a value', 'password: required, secret: optional, token=1, api_key = none'],
     ['bare prefixes', j('gh', 'p_ ', 'sk-', 'learn ', 'xo', 'xb- ', 'AK', 'IA ', 'sk', '_live_ ', 'ey', 'J')],
+    ['sk- with no digit', j('sk', '-abcdefghijklmnopqrstuvwxyz and ', 'sk', '-', 'Abcdefghijklmnopqrstuvwxyz')],
     ['short base64', 'dGVzdA== and aGVsbG8gd29ybGQ='],
     ['separator lines', `${'='.repeat(40)} ${'-'.repeat(40)} ${'_'.repeat(40)}`],
     ['email', 'someone@example.com wrote it'],
@@ -176,5 +180,45 @@ describe('findSecrets: not hits', () => {
   it('documented hits that are not always secrets: an npm integrity hash, a long base64 blob, a dashless 32-hex id', () => {
     expect(findSecrets(j('sha512-', rand(86, B64), '=='))).toEqual(['random-string']);
     expect(findSecrets(rand(32, HEXCH))).toEqual(['random-string']);
+  });
+});
+
+describe('time is linear in the text (review of #136: quadratic backtracking froze the event loop)', () => {
+  /**
+   * Each shape, repeated to 1 MB, once broke a rule or is the nearest thing to one: before the fix "a." took 242 s and "ab-" 152 s.
+   * Each now takes 4 to 18 ms on a laptop; the budget is about ten times that, and the best of three runs is taken, so a busy CI
+   * machine or a garbage collection does not flake it while a quadratic rule (seconds at 100 KB) still fails it at once.
+   */
+  const SHAPES = ['a.', 'ab-', 'sk-', 'sk-ant-', 'xoxb-', 'eyJ.', 'eyJ-', 'password=', 'API_KEY: ', 'Bearer ', 'Basic  ', 'token ', ':@', 'a:b@', 'a://', 'a://b:', '-----BEGIN A ', 'x'];
+  const MB = 1_000_000;
+  const BUDGET_MS = 200;
+  const bestOf3 = (f: () => unknown) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      f();
+      best = Math.min(best, performance.now() - t);
+    }
+    return best;
+  };
+
+  it(`findSecrets takes under ${BUDGET_MS} ms on 1 MB of each shape`, () => {
+    const slow: string[] = [];
+    for (const shape of SHAPES) {
+      const text = shape.repeat(Math.ceil(MB / shape.length)).slice(0, MB);
+      const ms = bestOf3(() => findSecrets(text));
+      if (ms >= BUDGET_MS) slow.push(`${JSON.stringify(shape)}: ${ms.toFixed(0)} ms`);
+    }
+    expect(slow).toEqual([]);
+  });
+
+  it(`the blanker takes under ${BUDGET_MS} ms on 1 MB of each shape too`, () => {
+    const slow: string[] = [];
+    for (const shape of SHAPES) {
+      const text = shape.repeat(Math.ceil(MB / shape.length)).slice(0, MB);
+      const ms = bestOf3(() => blankTokens(text));
+      if (ms >= BUDGET_MS) slow.push(`${JSON.stringify(shape)}: ${ms.toFixed(0)} ms`);
+    }
+    expect(slow).toEqual([]);
   });
 });

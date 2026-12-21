@@ -448,7 +448,8 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     };
     try {
       expect(r.out).toMatchObject({ ok: true, result: 'left one behind' });
-      expect(alive()).toBe(false);
+      // On a failure, say what the worker saw: a group still alive after the sweep is in its warnings.
+      expect(alive(), `grandchild ${pid} alive; worker warnings: ${JSON.stringify(r.warnings)}`).toBe(false);
       expect(existsSync(r.npmDir)).toBe(false);
       await new Promise((res) => setTimeout(res, 300)); // the grandchild wrote every 20 ms while it lived
       expect(existsSync(r.npmDir)).toBe(false);

@@ -6,13 +6,13 @@ import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
-import { MIN_SECRET_CHARS, UNCHECKED_NOTE, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
+import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
 import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, checkGitPin, git, GitDirError, NoOriginError, pinGitDir, resolveBaseCommit, type GitPin } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
-export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
-import { heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, credentialSecrets, heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+import { heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
 /** The shortest environment value blanked by its exact text. It lives in @bulig/secret-scan (ADR 0016) and is re-exported here as before. */
 export { MIN_SECRET_CHARS } from '@bulig/secret-scan';
 
@@ -1545,11 +1545,11 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 export async function screenRun(payload: Record<string, unknown>, pin: GitPin | undefined, start: StageStart | undefined, held: { known: readonly string[]; canaries: readonly string[] }, fn?: ScreenFn): Promise<ScreenVerdict> {
   let changes: StageChanges | undefined;
   if (start?.git) {
-    if (!pin) return { action: 'refuse', note: { ...UNCHECKED_NOTE } };
+    if (!pin) return uncheckedRefusal();
     try {
       changes = await stageChanges(pin, start.head);
     } catch {
-      return { action: 'refuse', note: { ...UNCHECKED_NOTE } };
+      return uncheckedRefusal();
     }
   }
   return screenStage(payload, changes, held, fn);
@@ -1792,7 +1792,7 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
           const payload: Record<string, unknown> = out.ok
             ? { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) }
             : { stage: req.stage, error: out.error ?? 'unknown failure' };
-          const verdict: ScreenVerdict = gitChanged ? { action: 'refuse', note: { ...UNCHECKED_NOTE } } : await screenRun(payload, pin, out.ok ? start : undefined, held, deps.screen);
+          const verdict: ScreenVerdict = gitChanged ? uncheckedRefusal() : await screenRun(payload, pin, out.ok ? start : undefined, held, deps.screen);
           if (stopping) return;
           const sent = screenedPayload(out.ok ? 'stage.completed' : 'stage.failed', req.stage, payload, verdict);
           if (gitChanged) ctx.log.warn(`worker-claude-code: refused stage ${req.stage} (${req.stageId ?? 'no id'}): ${gitChanged}, so no git command was run in its folder. Only the refusal note was sent.`);

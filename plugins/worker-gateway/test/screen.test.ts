@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { refusalError, UNCHECKED_NOTE } from '@bulig/secret-scan';
+import { refusalError, screen, UNCHECKED_NOTE, type ScreenOptions } from '@bulig/secret-scan';
 import { startRemoteWorker } from '../src/client.ts';
 import { ResultRequest } from '../src/protocol.ts';
 import { ADAPTERS, addWorktree, bootGateway, git, makeDriver, makeWorld, post, sleep, TOKENS, waitFor } from './support.ts';
@@ -245,6 +246,37 @@ describe('the remote client screens before it sends', () => {
     const results = await runOne(`You are planning FAKE:leak reply VAR=${VAR}`, 'readonly', {}, [400], 2);
     expectRefusal(results[0], ['result']);
     expect(results[1]).toEqual({ ...ids, outcome: 'failed', output: { error: (results[0]!.output as { error: string }).error } });
+  });
+
+  it('a kernel from before the note answers 400 to a flag: the result goes once more without it, and the log says the card will not show it', async () => {
+    const lines: string[] = [];
+    const results = await runOne(`You are planning FAKE:leak shaped VAR=${VAR}`, 'readonly', { log: (l: string) => lines.push(l) }, [400], 2);
+    expect((results[0]!.output as { screen: unknown }).screen).toEqual({ refused: false, flagged: true, kinds: ['random-string'], fields: ['result'] });
+    expect(results[1]!.outcome).toBe('completed');
+    expect('screen' in (results[1]!.output as object)).toBe(false);
+    expect(lines.some((l) => l.includes('the flag (random-string in result) was dropped') && l.includes('the card will not show it'))).toBe(true);
+  });
+
+  it('the kernel credential files this worker can read are screened for: each worker token and the GitHub token', async () => {
+    const creds = mkdtempSync(join(tmpdir(), 'bulig-creds-'));
+    const workerToken = ['fake', 'other', 'worker', 'token', 'abcdefgh'].join('');
+    const ghToken = ['fake', 'gh', 'credential', 'abcdefgh'].join('');
+    const seen: string[][] = [];
+    try {
+      writeFileSync(join(creds, 'worker-tokens'), `# one per worker\nother=${workerToken}\n`);
+      writeFileSync(join(creds, 'gh-token'), `${ghToken}\n`);
+      const [body] = await runOne(`You are planning FAKE:leak cleanfile VAR=${VAR}`, 'readonly', {
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, [VAR]: SECRET, CREDENTIALS_DIRECTORY: creds },
+        screen: (v: unknown, o: ScreenOptions) => {
+          seen.push([...(o.known ?? [])]);
+          return screen(v, o);
+        },
+      });
+      expect(body!.outcome).toBe('completed');
+      expect(seen[0]).toEqual(expect.arrayContaining([SECRET, workerToken, ghToken, TOKENS.mac]));
+    } finally {
+      rmSync(creds, { recursive: true, force: true });
+    }
   });
 
   it('the base64 patch on the wire never carries what the screen refused: a binary file is screened as its bytes, not as git\'s encoding', async () => {

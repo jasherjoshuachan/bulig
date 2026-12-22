@@ -218,7 +218,8 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
     const screened = async (body: ResultRequest, start: StageStart | undefined): Promise<ResultRequest> => {
       if (gitChanged) {
         log(`stage ${a.request.stage} (${a.stageId}): refused, ${gitChanged}; no git command was run in its folder and only the refusal note is sent`);
-        return { ...ids, outcome: 'failed', output: { error: refusalError(UNCHECKED_NOTE), screen: { ...UNCHECKED_NOTE } } };
+        const note = { ...UNCHECKED_NOTE, kinds: [], fields: [] };
+        return { ...ids, outcome: 'failed', output: { error: refusalError(note), screen: note } };
       }
       const verdict = await screenRun(body.output as Record<string, unknown>, pin, start, heldNow(), opts.screen);
       if (verdict.action === 'send') return body;
@@ -240,7 +241,11 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       if (aborted) return;
       if ((await post(sent)) !== 400 || aborted) return;
       const { repoFacts: _facts, screen: _note, ...rest } = sent.output;
-      if (_facts || _note) await post({ ...sent, output: rest });
+      if (!_facts && !_note) return;
+      // The flag is the only place a shape hit is told: say here that the card will not show it.
+      if (_note && !_note.refused) log(`stage ${a.request.stage} (${a.stageId}): the kernel is older than the screen, so the flag (${screenLine(_note)}) was dropped and the result resent without it; the card will not show it`);
+      else if (_note) log(`stage ${a.request.stage} (${a.stageId}): the kernel is older than the screen, so the refusal note was dropped; the refusal is resent as its error text alone`);
+      await post({ ...sent, output: rest });
     };
 
     const clone = opts.repos[a.workspace.repo];

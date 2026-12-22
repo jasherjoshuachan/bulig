@@ -42,6 +42,15 @@ cat >"$stubs/sleep" <<'STUB'
 #!/usr/bin/env bash
 echo "sleep $*" >>"$STUB_LOG/sleep"
 STUB
+# timeout: records its arguments and runs the command, or answers 124 (time is up) when the command is STUB_TIMEOUT_FIRE.
+cat >"$stubs/timeout" <<'STUB'
+#!/usr/bin/env bash
+echo "timeout $*" >>"$STUB_LOG/timeout"
+if [ "$1" = "-k" ]; then shift 2; fi
+shift
+if [ -n "${STUB_TIMEOUT_FIRE:-}" ] && [ "$(basename "$1")" = "$STUB_TIMEOUT_FIRE" ]; then exit 124; fi
+exec "$@"
+STUB
 chmod +x "$stubs"/*
 export PATH="$stubs:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -60,7 +69,7 @@ setenv() { printf 'BULIG_WATCHDOG_ALERT=%s "$1"\n%s' "$alert" "${1:-}" >"$root/e
 setenv
 
 wd="$deploy/watchdog.sh"
-reset() { rm -f "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail"; }
+reset() { rm -f "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail" "$log/timeout"; }
 run() { env "$@" bash "$wd" check >"$work/out" 2>&1; echo $? >"$work/rc"; } # run [VAR=value...]
 rc() { cat "$work/rc"; }
 alerts() { if [ -f "$log/alerts" ]; then wc -l <"$log/alerts" | tr -d ' '; else echo 0; fi; }
@@ -140,7 +149,7 @@ if grep -q '^sleep 90$' "$log/sleep"; then ok "the grace comes from the settings
 reset
 setenv 'BULIG_WATCHDOG_GRACE_S=111'
 run STUB_LEASE='kernel-1|7|f|31'
-if [ "$(rc)" = 3 ] && has "from 0 to 110" && [ ! -s "$log/sleep" ]; then ok "a grace longer than the unit's 3 minutes allow is refused (exit 3), not slept through until systemd kills the run"; else bad "grace 111: rc $(rc): $(cat "$work/out")"; fi
+if [ "$(rc)" = 3 ] && has "from 0 to 110" && [ ! -s "$log/sleep" ]; then ok "a grace longer than the unit's time limit allows is refused (exit 3), not slept through until systemd kills the run"; else bad "grace 111: rc $(rc): $(cat "$work/out")"; fi
 setenv
 
 echo "a failing alert command"
@@ -164,6 +173,52 @@ printf 'BULIG_WATCHDOG_ALERT=sleep 0; exit 7\n' >"$root/etc/bulig/watchdog.env"
 run STUB_LEASE='kernel-1|7|f|120'
 if [ "$(rc)" = 3 ] && has "the alert command exited 7"; then ok "the alert command's exit status is reported"; else bad "exit 7: $(cat "$work/out")"; fi
 setenv
+
+echo "every wait has a hard limit, and the worst case fits the unit's TimeoutStartSec"
+reset
+run STUB_LEASE='kernel-1|7|f|120'
+if grep -q '^timeout -k 2 10 systemctl is-active bulig.service$' "$log/timeout"; then ok "systemctl is-active runs under timeout -k 2 10"; else bad "systemctl timeout: $(cat "$log/timeout" 2>&1)"; fi
+if grep -qE '^timeout -k 2 20 [^ ]*psql -X ' "$log/timeout"; then ok "psql runs under timeout -k 2 20 (on top of its own connect and statement timeouts)"; else bad "psql timeout: $(cat "$log/timeout" 2>&1)"; fi
+if grep -q '^timeout -k 5 60 /bin/sh -c ' "$log/timeout"; then ok "the alert command runs under timeout -k 5 60 (SIGKILL 5 s after SIGTERM, so one that ignores SIGTERM still stops)"; else bad "alert timeout: $(cat "$log/timeout" 2>&1)"; fi
+reset
+run STUB_TIMEOUT_FIRE=psql
+if [ "$(rc)" = 1 ] && grep -qF "cannot read the executor lease: the database gave no answer within 20 s" "$log/alerts"; then ok "a database that does not answer in time is a miss that says so"; else bad "psql timeout: rc $(rc): $(cat "$log/alerts" 2>&1) $(cat "$work/out")"; fi
+reset
+run STUB_TIMEOUT_FIRE=systemctl STUB_LEASE='kernel-1|7|t|-20'
+if [ "$(rc)" = 1 ] && grep -qF "bulig.service is unknown" "$log/alerts"; then ok "a systemctl that does not answer in time is a miss (unit state unknown)"; else bad "systemctl timeout: rc $(rc): $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_TIMEOUT_FIRE=sh STUB_LEASE='kernel-1|7|f|120'
+if [ "$(rc)" = 3 ] && has "ALERT FAILED: the alert command exited 124" && [ "$(state)" = none ]; then ok "an alert command stopped by its time limit is a failed alert (exit 3, state not moved on)"; else bad "alert timeout: rc $(rc), state $(state): $(cat "$work/out")"; fi
+# no timeout(1) at all: refused before anything waits (a PATH with the stubs and dirname, and no timeout)
+nt="$work/no-timeout"
+mkdir -p "$nt"
+for t in systemctl psql sleep; do ln -sf "$stubs/$t" "$nt/$t"; done
+for t in dirname cat; do ln -sf "$(command -v "$t")" "$nt/$t"; done
+reset
+env PATH="$nt" "$BASH" "$wd" check >"$work/out" 2>&1; r=$?
+if [ "$r" = 3 ] && has "no timeout command on PATH" && [ ! -s "$log/psql" ] && [ ! -s "$log/sleep" ]; then ok "with no timeout command it refuses (exit 3) before it reads or waits"; else bad "no timeout: $r $(cat "$work/out")"; fi
+# The budget, recomputed from the script's own numbers and the unit's TimeoutStartSec. Each look: systemctl and psql, each at most its limit
+# plus the SIGKILL delay. Two looks, the longest grace, and one alert (a run sends at most one).
+num() { sed -nE "s/^$1=([0-9]+)$/\1/p" "$wd"; }
+SYS="$(num SYSTEMCTL_S)" PSQ="$(num PSQL_S)" ALR="$(num ALERT_S)" KIL="$(num KILL_S)" AKL="$(num ALERT_KILL_S)" GMX="$(num GRACE_MAX_S)"
+unit_t="$(sed -nE 's/^TimeoutStartSec=(.*)$/\1/p' "$deploy/systemd/bulig-watchdog@.service")"
+case "$unit_t" in
+  *[!0-9smin\ ]* | "") tsec="" ;;
+  *min*) m="${unit_t%%min*}"; rest="${unit_t#*min}"; rest="${rest// /}"; rest="${rest%s}"; tsec=$((m * 60 + ${rest:-0})) ;;
+  *) tsec="${unit_t%s}" ;;
+esac
+if [ -n "$SYS" ] && [ -n "$PSQ" ] && [ -n "$ALR" ] && [ -n "$KIL" ] && [ -n "$AKL" ] && [ -n "$GMX" ] && [[ "$tsec" =~ ^[0-9]+$ ]]; then
+  worst=$((2 * (SYS + KIL + PSQ + KIL) + GMX + ALR + AKL))
+  if [ $((worst + 20)) -le "$tsec" ]; then ok "worst case $worst s plus 20 s of margin fits TimeoutStartSec=$unit_t ($tsec s)"; else bad "worst case $worst s does not fit TimeoutStartSec=$unit_t with 20 s to spare"; fi
+  if grep -qF "OnCalendar=*:0/5" "$deploy/systemd/bulig-watchdog.timer" && [ "$tsec" -lt 300 ]; then ok "and a run ends before the timer's next tick (300 s)"; else bad "TimeoutStartSec $tsec s reaches the timer's next tick"; fi
+  if grep -qF "= $worst s" "$wd" && grep -qF "Worst case $worst s" "$deploy/systemd/bulig-watchdog@.service"; then ok "the script and the unit both state the same worst case ($worst s)"; else bad "the stated worst case in the script or the unit is not $worst s"; fi
+else
+  bad "could not read the time limits: SYSTEMCTL_S=$SYS PSQL_S=$PSQ ALERT_S=$ALR KILL_S=$KIL ALERT_KILL_S=$AKL GRACE_MAX_S=$GMX TimeoutStartSec=$unit_t"
+fi
+if grep -qE "BULIG_WATCHDOG_GRACE_S\) .* -le $GMX \] \|\| die" "$deploy/lib/common.sh"; then ok "set-secret.sh refuses a grace above the same $GMX s"; else bad "set-secret.sh's grace limit is not $GMX"; fi
+# every call that can wait on something else is wrapped (comments left out), and the only sleep is the grace
+if grep -E 'systemctl is-active|"\$\(pg_bin psql\)"|/bin/sh -c "\$BULIG_WATCHDOG_ALERT"' <<<"$(grep -v '^[[:space:]]*#' "$wd")" | grep -qv 'timeout -k'; then bad "a blocking call runs without timeout -k"; else ok "systemctl, psql and the alert command each run only under timeout -k"; fi
+if [ "$(grep -v '^[[:space:]]*#' "$wd" | grep -cE '(^|[^A-Za-z_])sleep ')" = 1 ]; then ok "the grace is the script's only sleep"; else bad "more than one sleep in the script"; fi
 
 echo "it only reads"
 reset

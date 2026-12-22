@@ -252,6 +252,36 @@ write_host_dropin() {
   } | install_root_file "$dir/10-host-addresses.conf"
 }
 
+# write_watchdog_resolver_dropin: /etc/systemd/system/bulig-watchdog@.service.d/10-resolver.conf, root-owned, while the resolv.conf override
+# above is in place, and removed when it is not. The watchdog's unit binds resolved's upstream list, which on such a host names the private
+# resolver its IP list denies, and the forwarder on 198.18.74.1 is inside 198.18.0.0/15, denied as well: the alert command could resolve no
+# name, so every alert would fail. The drop-in gives the watchdog the same file as the build and the one-off commands, and lets it reach that
+# one forwarder address (RUNBOOK, A server whose resolver is a private address). Paths in it are the host's, never under R.
+write_watchdog_resolver_dropin() {
+  local dir="$BULIG_UNIT_DIR/bulig-watchdog@.service.d" f
+  f="$dir/10-resolver.conf"
+  if [ "$BULIG_RESOLV_BIND" != "$BULIG_CRED_DIR/resolv.conf:/etc/resolv.conf" ]; then
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      rm -f "$f"
+      rmdir "$dir" 2>/dev/null || true
+      echo "watchdog: no /etc/bulig/resolv.conf any more, so its resolver drop-in is removed (resolved's upstream list again)"
+    fi
+    return 0
+  fi
+  grep -Eq '^[[:space:]]*nameserver[[:space:]]+198\.18\.74\.1[[:space:]]*$' "$BULIG_CRED_DIR/resolv.conf" ||
+    echo "watchdog: WARNING /etc/bulig/resolv.conf names no forwarder on 198.18.74.1, the one address the watchdog may reach for DNS (RUNBOOK, A server whose resolver is a private address)" >&2
+  # (root_dir and install_root_file die on a refusal; in a subshell that is a failed step, so the release's rollback still runs)
+  (root_dir 0755 "$dir") >/dev/null || return 1
+  {
+    echo "# Written by release-remote.sh (root) because /etc/bulig/resolv.conf exists: the DNS forwarder on 198.18.74.1, as for the build."
+    echo "[Service]"
+    echo "BindReadOnlyPaths="
+    echo "BindReadOnlyPaths=/etc/bulig/resolv.conf:/etc/resolv.conf"
+    echo "IPAddressAllow=198.18.74.1/32"
+  } | (install_root_file "$f") || return 1
+  echo "watchdog: resolver drop-in written (names through /etc/bulig/resolv.conf, the forwarder on 198.18.74.1)"
+}
+
 # build_fence_props: sets FENCE_BUILD, the properties of the transient release-build unit that decide what it can reach. A throwaway user.
 FENCE_BUILD=()
 build_fence_props() {
@@ -465,7 +495,7 @@ watchdog_key_write() {
   case "$value" in *$'\n'*) die "the value has more than one line" ;; esac
   case "$name" in
     BULIG_WATCHDOG_UNIT) [[ "$value" =~ ^[A-Za-z0-9@._-]+\.service$ ]] || die "BULIG_WATCHDOG_UNIT is a service name, such as bulig.service" ;;
-    BULIG_WATCHDOG_GRACE_S) [[ "$value" =~ ^[0-9]{1,3}$ ]] && [ "$value" -le 110 ] || die "BULIG_WATCHDOG_GRACE_S is a number of seconds from 0 to 110 (the unit allows 3 minutes in all)" ;;
+    BULIG_WATCHDOG_GRACE_S) [[ "$value" =~ ^[0-9]{1,3}$ ]] && [ "$value" -le 110 ] || die "BULIG_WATCHDOG_GRACE_S is a number of seconds from 0 to 110 (more would not fit the unit's time limit)" ;;
     BULIG_WATCHDOG_LABEL) [[ "$value" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "BULIG_WATCHDOG_LABEL may hold letters, digits, dot, underscore and dash (1 to 32)" ;;
   esac
   tmp="$(mktemp "$BULIG_CRED_DIR/.watchdog-env.XXXXXX")"

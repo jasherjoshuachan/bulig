@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel, type Kernel } from '@bulig/core';
 import { createTelegramChannel } from '../../channel-telegram/src/index.ts';
-import { FakeTelegram, until } from '../../channel-telegram/test/fake-telegram.ts';
+import { FakeTelegram, ME, until } from '../../channel-telegram/test/fake-telegram.ts';
 import pipeline from '../src/index.ts';
 import { fakeGithub, fakeWorker, logger, type Script, settle } from './harness.ts';
 
@@ -33,7 +33,7 @@ async function rig(script: Script) {
     plugins: [pipeline, fakeGithub(sent), fakeWorker(script, []), createTelegramChannel({ sleep: async () => {} })],
     enabled: ['pipeline-dev', 'fake-github', 'fake-worker', 'channel-telegram'],
     grants: { 'pipeline-dev': ['merge.request', 'jobs.write'], 'channel-telegram': ['channel.send:telegram', 'approval.grant'] },
-    pluginConfig: { 'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], apiBase: fake.apiBase, pollTimeoutSec: 0, repos: { app: root } } },
+    pluginConfig: { 'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0, repos: { app: root } } },
     logger,
   });
   kernels.push(k);

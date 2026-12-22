@@ -89,7 +89,8 @@ unit_loaded_props() {
     if [ -n "$v" ]; then UNIT_PROPS+=(-p "$key=$v"); fi
   done
   for key in $FENCE_KEEP_EMPTY; do
-    if printf '%s\n' "$out" | grep -q "^$key="; then UNIT_PROPS+=(-p "$key=$(shown "$key")"); fi
+    # (a here-string, not printf | grep -q: under pipefail grep -q can close the pipe early and make printf fail, dropping the key)
+    if grep -q "^$key=" <<<"$out"; then UNIT_PROPS+=(-p "$key=$(shown "$key")"); fi
   done
 }
 

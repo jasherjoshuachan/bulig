@@ -6,7 +6,9 @@ import { afterEach, beforeEach } from 'vitest';
 import { createKernel, type Kernel } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { createTelegramChannel, type TelegramChannelOptions, type TelegramConfig } from '../src/index.ts';
-import { FakeTelegram } from './fake-telegram.ts';
+import { FakeTelegram, ME } from './fake-telegram.ts';
+
+export { ME } from './fake-telegram.ts';
 
 export const CHAT = 4242;
 export const TOKEN_ENV = 'TEST_BULIG_TG_TOKEN';
@@ -114,6 +116,7 @@ export async function boot(
       'channel-telegram': {
         tokenEnv: TOKEN_ENV,
         allowedChatIds: [CHAT],
+        allowedUserIds: [ME],
         apiBase: fake.apiBase,
         pollTimeoutSec: 0,
         ...over,

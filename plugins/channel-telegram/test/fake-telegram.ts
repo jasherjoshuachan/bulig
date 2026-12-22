@@ -13,6 +13,9 @@ interface Pending {
 
 type Fault = { kind: 'status'; status: number; body: unknown } | { kind: 'drop' };
 
+/** The fake person who talks to the bot unless a test says otherwise. The harness lists this id in allowedUserIds. */
+export const ME = 111;
+
 /**
  * A stand-in for the Telegram Bot API on a local port. It keeps the real rules that matter here:
  * an update is delivered again until a later getUpdates call asks for a higher offset, and a long
@@ -49,16 +52,24 @@ export class FakeTelegram {
     await new Promise<void>((r) => this.server.close(() => r()));
   }
 
-  /** A text message from a chat. `extra` adds fields to the message, such as `forward_origin` for a forwarded one. */
-  say(chatId: number, text: string, fromId?: number, extra: Record<string, unknown> = {}): void {
+  /** A text message from a chat, sent by ME unless `fromId` names someone else. `null` sends it with no sender at all. */
+  say(chatId: number, text: string, fromId: number | null = ME): void {
     this.updates.push({
       update_id: this.nextUpdateId++,
-      message: { message_id: this.nextMessageId++, text, chat: { id: chatId }, ...(fromId !== undefined && { from: { id: fromId } }), ...extra },
+      message: { message_id: this.nextMessageId++, text, chat: { id: chatId }, ...(fromId !== null && { from: { id: fromId } }) },
     });
   }
 
-  /** A press on an inline button of a message the bot sent. */
-  press(chatId: number, messageId: number, text: string, data: string, from: Record<string, string | number> = { username: 'jasher' }): void {
+  /** A text message from ME with extra message fields, such as forward_origin or via_bot. A `from` in `extra` replaces ME. */
+  sayWith(chatId: number, text: string, extra: Record<string, unknown>): void {
+    this.updates.push({
+      update_id: this.nextUpdateId++,
+      message: { message_id: this.nextMessageId++, text, chat: { id: chatId }, from: { id: ME, is_bot: false }, ...extra },
+    });
+  }
+
+  /** A press on an inline button of a message the bot sent, by ME unless `from` says otherwise. */
+  press(chatId: number, messageId: number, text: string, data: string, from: Record<string, string | number | boolean> = { id: ME, username: 'jasher' }): void {
     this.updates.push({
       update_id: this.nextUpdateId++,
       callback_query: { id: `cb${this.nextUpdateId}`, data, from, message: { message_id: messageId, text, chat: { id: chatId } } },

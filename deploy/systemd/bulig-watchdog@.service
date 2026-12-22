@@ -30,10 +30,15 @@ UMask=0077
 LoadCredential=pg-url:/etc/bulig/pg-url
 LoadCredential=watchdog-env:/etc/bulig/watchdog.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# A rollback to a release from before the watchdog leaves this unit installed (that release's release-remote.sh does not know it) and the
+# timer enabled, while current/ has no watchdog.sh. Then the run is skipped, not failed, and says why in the journal on every tick:
+# ExecCondition exits 1, which systemd treats as "skip" (not a failure). The next release with the watchdog brings the script back.
+ExecCondition=/bin/sh -c 'test -f /usr/local/lib/bulig/current/watchdog.sh || { echo "bulig-watchdog: SKIPPED: the live release has no watchdog.sh (a rollback to a release from before the watchdog). Nothing was checked. Release a newer one, or turn the timer off: systemctl disable --now bulig-watchdog.timer" >&2; exit 1; }'
 # Run from the root-owned tools folder, never from the Node release tree.
 ExecStart=/usr/local/lib/bulig/current/watchdog.sh %i
-# The grace look (45 s by default) plus the alert command (at most 60 s).
-TimeoutStartSec=3min
+# Worst case 243 s (watchdog.sh, "Time": two looks of at most 34 s each, a grace of at most 110 s, one alert of at most 65 s), so 270 s leaves
+# 27 s to spare and still ends before the timer's next tick (300 s). deploy/test/watchdog.sh checks the sum against this line.
+TimeoutStartSec=270s
 Nice=5
 MemoryMax=256M
 TasksMax=64
@@ -61,7 +66,8 @@ LockPersonality=true
 SystemCallArchitectures=native
 # NETWORK. Postgres and systemd are reached over unix sockets. The alert command may need the public internet; nothing local or private is
 # allowed (other tenants' services listen there with no login of their own). An alert target on a private address needs a root-owned
-# drop-in on the host with IPAddressAllow=<that address>/32 (RUNBOOK, The watchdog). DNS comes from resolved's upstream list.
+# drop-in on the host with IPAddressAllow=<that address>/32 (RUNBOOK, The watchdog). DNS comes from resolved's upstream list; on a host with
+# /etc/bulig/resolv.conf each release writes the drop-in 10-resolver.conf: that file instead, and the forwarder's 198.18.74.1/32 allowed.
 IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 198.18.0.0/15
 BindReadOnlyPaths=/run/systemd/resolve/resolv.conf:/etc/resolv.conf
 InaccessiblePaths=-/run/tailscale -/run/snapd.socket -/run/docker.sock -/var/run/docker.sock

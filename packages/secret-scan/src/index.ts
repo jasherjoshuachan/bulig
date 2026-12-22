@@ -169,3 +169,6 @@ export function findSecrets(text: string): SecretKind[] {
 export function looksLikeCredential(text: string): boolean {
   return findSecrets(text).length > 0;
 }
+
+export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, screen } from './screen.ts';
+export type { ScreenEncoding, ScreenHit, ScreenKind, ScreenOptions, ScreenResult } from './screen.ts';

@@ -10,6 +10,7 @@
     "pipeline-dev": ["merge.request", "jobs.write", "revert.request"],
     "live-check": ["net.http"],
     "memory": ["memory.write", "fs.export"],
+    "monitor": ["net.http"],
     "worker-gateway": ["net.listen", "git.apply", "fs.worktree"]
   },
   "pluginConfig": {
@@ -52,6 +53,13 @@
       "exportDir": "~/.bulig/memory",
       "repos": { "my-project": "~/Projects/my-project" },
       "recallLimit": 5
+    },
+    "monitor": {
+      "checks": [
+        { "name": "site", "url": "https://example.com/health", "expectStatus": 200, "expectText": "ok", "everyMin": 15, "timeoutMs": 10000 },
+        { "type": "idle", "name": "quiet-jobs", "afterMin": 30, "everyMin": 1 },
+        { "type": "error", "name": "failing-stages", "failures": 3, "windowMin": 60, "everyMin": 1 }
+      ]
     },
     "pipeline-dev": {
       "models": { "strong": "opus", "standard": "sonnet" },

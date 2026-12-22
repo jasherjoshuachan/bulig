@@ -28,12 +28,13 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
     gate-promise       blocks "I'll follow up" without a job ID (stage.checked -> stage.screened)
     gate-evidence      replies must cite what was read that turn (stage.completed -> stage.checked, from tool-use records)
     memory             lessons that fade, per repo
+    monitor            HTTP, quiet-job and failed-stage checks on its own timer; reports only a change of state, never acts
     live-check         looks at the live site after the deploy: status and text over HTTP, no browser
     self-diagnosis     one draft fix at a time, never merges
     scorecard          public page of how the system is doing
 ```
 
-In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and the plugins `channel-cli` (a terminal channel), `channel-telegram`, `worker-claude-code`, `github` and `pipeline-dev`. v0.2 adds `gate-evidence` and `gate-promise` (both on by default in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)). v0.5 adds `live-check` and the Eyes stages after the merge (opt-in per repo, see [Eyes](#eyes-after-the-merge)). The others are planned.
+In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and the plugins `channel-cli` (a terminal channel), `channel-telegram`, `worker-claude-code`, `github` and `pipeline-dev`. v0.2 adds `gate-evidence` and `gate-promise` (both on by default in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)). v0.5 adds `live-check` and the Eyes stages after the merge (opt-in per repo, see [Eyes](#eyes-after-the-merge)). `memory` and `monitor` ship off (see [Memory recall](#memory-recall-before-the-plan-opt-in) and [Monitors](#monitors-opt-in-serve-only)). The others are planned.
 
 ## Roadmap
 
@@ -263,6 +264,16 @@ The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs a
 
 Read a few weeks of shadow notes in `bulig history` before switching to `inject`: the same warn-then-enforce path the gates took. A job asks memory once and keeps that recall: a restart reuses it, and only asks again if the recall was still pending or could not be saved. Notes go into a prompt only when the recall was made in `inject` mode and the setting is still `inject`, so changing the setting mid-job never crosses modes. A config that grants `memory.read` while memory is off gets a warning at start, because every job would wait the full 5 seconds.
 
+### Monitors (opt-in, serve only)
+
+The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. Once a day it also lists jobs stuck for 24 hours and repos that failed the same task three times in a row (point 8); no channel posts those two yet. It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.
+
+| Plugin | Loaded by | What it needs |
+|---|---|---|
+| `monitor` | `serve` only | `net.http` for HTTP checks. Telegram to hear about it: without `channel-telegram`, serve warns at start that changes reach only the event log. |
+
+Only `serve` loads it, because its checks run for as long as the process lives. `run`, `approve`, `deny` and `resume` leave it out even when `enabled` lists it: a one-off command would run each check once and keep a change of state that no chat was told about, so the next `serve` would not say it again.
+
 ## Run it from Telegram
 
 `bulig serve` keeps the kernel running. You start jobs, read progress and tap Approve from your phone. The bot has its own token and only answers chats you list.
@@ -305,6 +316,12 @@ In the chat:
 | `/remember <note>` or `/remember <repo> <note>` | Keeps a note for the [memory plugin](docs/adr/0016-memory-monitors-and-reflections.md): for every repo, or for one repo when the first word is a name under `repos`. The note becomes one line of at most 500 characters. The reply gives its id and says which repo it is for, or why it was refused (a refusal never repeats the note). A note that looks like a credential is not saved to memory, but it is still in the chat and in Bulig's event log, so rotate it. Notes need `allowedUserIds` in the `channel-telegram` config (without it the command says notes are off) and the memory plugin enabled (without it the bot says no memory plugin answered). |
 | `/forget <id>` | Removes the note with that id, the one `/remember` gave. Same needs as `/remember`. |
 | `/help` | The list above. |
+
+The bot also posts without being asked:
+
+| Post | When |
+|---|---|
+| `monitor: site ALERT (was ok): answered 503, expected 200` | A [monitor](#monitors-opt-in-serve-only) check changed state (`OK`, `ALERT` or `UNKNOWN`; `first check` for a check's first state that is not ok). It goes to every chat in `allowedChatIds`, in one line of at most 400 characters. Only events from the plugin named `monitor` are posted. |
 
 When a job needs you, the bot sends the plan or the PR with **Approve** and **Deny** buttons. Tapping one edits the message to show the decision. A button for an approval that is no longer open answers "expired" and does nothing. Each card names its own question, so a card left in another chat cannot answer a later question of the same kind (after a refused merge, only the new card can approve the retry), and a card sent before Bulig named its questions is always expired ([ADR 0008](docs/adr/0008-approval-names-its-stage.md)). A job id can be shortened to any unique start of it.
 

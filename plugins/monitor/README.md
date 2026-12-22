@@ -3,8 +3,10 @@
 Tells you when something changes: a site stops answering as expected, a running job goes quiet, or stages start failing. Once a day
 it also lists jobs that have been stuck for a day and repos that keep failing the same task. It is steps 5 and 6 of
 [ADR 0016](../../docs/adr/0016-memory-monitors-and-reflections.md) (points 7 and 8). It reports and never acts: no cancel, no
-retry, no revert. The CLI does not ship this plugin yet, and no channel posts its events yet, so today it runs only where a host
-enables it.
+retry, no revert. `bulig serve` ships it off: add `monitor` to `enabled` and grant it `net.http` (see the root README,
+[Monitors](../../README.md#monitors-opt-in-serve-only)). One-off commands (`run`, `approve`, `deny`, `resume`) never load it.
+channel-telegram posts each `monitor.changed` to every allowed chat, in one line, and only when the event comes from this plugin.
+No channel posts the daily `monitor.stale` and `monitor.loop` yet: today they reach only the event log.
 
 ## Checks
 
@@ -91,7 +93,9 @@ request in flight, and nothing is emitted after it. A second start without a sto
 ## Reflections
 
 Step 6 (ADR 0016, point 8). Once a day, on a timer of its own, the monitor runs two sweeps. Both list and never act: nothing is
-cancelled, paused or retried. Each event is emitted only when there is something to report.
+cancelled, paused or retried. Each event is emitted only when there is something to report, so a clean day is silent. That differs
+from the memory plugin's `memory.upkeep`, which reports every day on purpose, so a person can see upkeep ran; a channel can filter
+it on `dropped > 0`.
 
 ### Stale jobs
 

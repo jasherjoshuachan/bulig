@@ -7,9 +7,11 @@ import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } 
 import { clipText } from '@bulig/text';
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
+import { MONITOR_EVENT, MONITOR_PLUGIN, monitorLine } from './monitor.ts';
 
 export { TelegramApi, TelegramError } from './api.ts';
 export { sendControl, type ControlReply, type ControlRequest } from './control.ts';
+export { monitorLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
 
 /** The credential value that means "no token was installed" (the unit's SetCredential= default). */
 const NO_TOKEN = 'none';
@@ -396,7 +398,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -487,6 +489,14 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           say([wait.chat], memoryReply(e.type, p, wait.asked));
         });
       }
+
+      // A monitor check changed state (ADR 0016 point 7): one short line to every allowed chat. Believed only from the monitor plugin.
+      ctx.on(MONITOR_EVENT, (e) => {
+        if (e.source !== MONITOR_PLUGIN) return;
+        const line = monitorLine(e.payload);
+        if (line) say(allowed, line);
+        else ctx.log.warn('channel-telegram: a monitor.changed event did not have the shape the monitor gives it, so it was not posted');
+      });
 
       for (const pattern of SUBSCRIPTIONS) {
         ctx.on(pattern, (e) => {

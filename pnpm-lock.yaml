@@ -47,6 +47,9 @@ importers:
       '@bulig/memory':
         specifier: workspace:*
         version: link:../../plugins/memory
+      '@bulig/monitor':
+        specifier: workspace:*
+        version: link:../../plugins/monitor
       '@bulig/pipeline-dev':
         specifier: workspace:*
         version: link:../../plugins/pipeline-dev

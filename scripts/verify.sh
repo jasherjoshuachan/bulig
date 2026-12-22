@@ -23,13 +23,15 @@ if ! out="$(pnpm test 2>&1)"; then
 fi
 echo "$out"
 # A run that executed nothing is a failure, not a pass.
-if ! echo "$out" | grep -Eq 'Tests +.*[1-9][0-9]* passed'; then
+# Feed grep from a here-string, not `echo | grep -q`: with pipefail, grep -q exiting at its first match can kill echo with SIGPIPE
+# and fail the pipeline even though the line was found (seen in CI on a 2,316-test run).
+if ! grep -Eq 'Tests +.*[1-9][0-9]* passed' <<<"$out"; then
   echo "verify: vitest reported no passing tests" >&2
   exit 1
 fi
 
 # The Postgres suites skip where there is no Postgres. Say so. In CI a skip is a failure: the service container must be there.
-if echo "$out" | grep -q 'Postgres suites skipped'; then
+if grep -q 'Postgres suites skipped' <<<"$out"; then
   if [[ -n "${CI:-}" ]]; then
     echo "verify: the Postgres suites were skipped in CI. Check the postgres service and BULIG_PG_TEST_URL." >&2
     exit 1

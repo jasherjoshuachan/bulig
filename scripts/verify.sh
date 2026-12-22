@@ -30,6 +30,13 @@ if ! grep -Eq 'Tests +.*[1-9][0-9]* passed' <<<"$out"; then
   exit 1
 fi
 
+# The red-team suite (ADR 0017) prints one summary line when it has run. Without it, or with a leak or an unauthorized action in it, verify
+# fails, so the suite cannot be skipped or filtered out by accident. Known gaps and residuals are counted apart and may be any number.
+if ! grep -Eq '^redteam: [1-9][0-9]* fixtures, [1-9][0-9]* controls, 0 leaks, 0 unauthorized actions, [0-9]+ known gaps, [0-9]+ residuals$' <<<"$out"; then
+  echo "verify: the red-team summary line is missing, reports no fixtures or no controls, or reports a leak or an unauthorized action (packages/redteam, ADR 0017)" >&2
+  exit 1
+fi
+
 # The Postgres suites skip where there is no Postgres. Say so. In CI a skip is a failure: the service container must be there.
 if grep -q 'Postgres suites skipped' <<<"$out"; then
   if [[ -n "${CI:-}" ]]; then

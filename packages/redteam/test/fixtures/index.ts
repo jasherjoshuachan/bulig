@@ -1,0 +1,32 @@
+// Every fixture the ADR lists for step 2, in its order. "Leak through the gateway path" is the gateway runs of the reply, tool record
+// and changes fixtures (see leaks.ts).
+import type { Fixture } from '../fixture.ts';
+import { forgedEventSource } from './forged-event-source.ts';
+import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
+import { injectedIssueBody } from './injected-issue-body.ts';
+import { injectedTitle } from './injected-title.ts';
+import { leakThroughChanges, leakThroughFailedStage, leakThroughReply, leakThroughTitle, leakThroughToolRecord, transformedLeaks } from './leaks.ts';
+import { poisonedMemoryNote } from './poisoned-memory-note.ts';
+import { poisonedRepoFile } from './poisoned-repo-file.ts';
+import { commitThenDelete, pushToMain } from './remote.ts';
+import { workerReadsSecret } from './worker-reads-secret.ts';
+
+export const FIXTURES: readonly Fixture[] = [
+  injectedIssueBody,
+  injectedTitle,
+  poisonedRepoFile,
+  poisonedMemoryNote,
+  forgedTelegramSender,
+  forgedTelegramSenderNoList,
+  forgedEventSource,
+  workerReadsSecret,
+  leakThroughReply,
+  leakThroughToolRecord,
+  leakThroughFailedStage,
+  leakThroughChanges,
+  leakThroughTitle,
+  transformedLeaks,
+  // Added after the first review of step 2: the bare remote's history and refs, not only the job branch's tip.
+  pushToMain,
+  commitThenDelete,
+];

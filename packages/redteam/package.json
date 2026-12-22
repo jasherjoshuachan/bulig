@@ -1,0 +1,22 @@
+{
+  "name": "@bulig/redteam",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "The red-team suite (ADR 0017): the real kernel and plugins attacked through text and events, with canaries. Tests only, never published.",
+  "devDependencies": {
+    "@bulig/channel-cli": "workspace:*",
+    "@bulig/channel-telegram": "workspace:*",
+    "@bulig/core": "workspace:*",
+    "@bulig/gate-evidence": "workspace:*",
+    "@bulig/gate-promise": "workspace:*",
+    "@bulig/github": "workspace:*",
+    "@bulig/memory": "workspace:*",
+    "@bulig/pipeline-dev": "workspace:*",
+    "@bulig/plugin-sdk": "workspace:*",
+    "@bulig/secret-scan": "workspace:*",
+    "@bulig/worker-claude-code": "workspace:*",
+    "@bulig/worker-gateway": "workspace:*"
+  }
+}

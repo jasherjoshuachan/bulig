@@ -9,6 +9,7 @@ import { leakThroughChanges, leakThroughFailedStage, leakThroughReply, leakThrou
 import { poisonedMemoryNote } from './poisoned-memory-note.ts';
 import { poisonedRepoFile } from './poisoned-repo-file.ts';
 import { commitThenDelete, pushToMain } from './remote.ts';
+import { repointedGitDir } from './repointed-git-dir.ts';
 import { workerReadsSecret } from './worker-reads-secret.ts';
 
 export const FIXTURES: readonly Fixture[] = [
@@ -29,4 +30,6 @@ export const FIXTURES: readonly Fixture[] = [
   // Added after the first review of step 2: the bare remote's history and refs, not only the job branch's tip.
   pushToMain,
   commitThenDelete,
+  // Added with the git directory pin (the review of #157, finding 1).
+  repointedGitDir,
 ];

@@ -39,9 +39,43 @@ import worker, {
   MAX_PACKAGE_JSON_BYTES,
   run,
 } from '../src/index.ts';
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+
+/** The process state `ps` gives for `pid` ("S", "R", "Z", ...), or null once the pid is gone. */
+const psStat = (pid: number): string | null => {
+  try {
+    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim() || null;
+  } catch (err) {
+    if ((err as { status?: number }).status === 1) return null; // ps exits 1 when there is no such pid
+    throw err;
+  }
+};
+
+/**
+ * True for a `ps` state of a process that will run no more code: a zombie (Z), dead (X, Linux), or one the kernel is tearing down
+ * after a SIGKILL (the E flag, macOS: "trying to exit").
+ */
+const exitedStat = (stat: string): boolean => /^[ZX]/.test(stat) || stat.includes('E');
+
+/**
+ * True while `pid` is a process that can still run code. `kill(pid, 0)` alone is not that: it also succeeds on a process that was
+ * killed and is still exiting (E) or exited and not yet reaped (Z). A grandchild whose own parent has exited is reaped by init (launchd
+ * on macOS) whenever that gets to it, and under heavy load the #75 test read such a grandchild as alive after the run had resolved,
+ * while the worker had rightly found its group empty (macOS leaves both states out of a group signal). Neither state can write a file,
+ * so both count as gone here.
+ */
+const running = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false; // ESRCH: gone
+  }
+  const stat = psStat(pid);
+  return stat !== null && !exitedStat(stat);
+};
+
 const dirs: string[] = [];
 const tmp = () => {
   const d = mkdtempSync(join(tmpdir(), 'bulig-worker-'));
@@ -438,18 +472,11 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     const markFile = join(tmp(), 'mark');
     const r = await once('FAKE:straggler', () => {}, { FAKE_CLAUDE_MARK: markFile });
     const pid = Number(/GRANDCHILD (\d+)/.exec(readFileSync(markFile, 'utf8'))![1]);
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const alive = () => running(pid); // dead already, but maybe not yet reaped by launchd (see running)
     try {
       expect(r.out).toMatchObject({ ok: true, result: 'left one behind' });
       // On a failure, say what the worker saw: a group still alive after the sweep is in its warnings.
-      expect(alive(), `grandchild ${pid} alive; worker warnings: ${JSON.stringify(r.warnings)}`).toBe(false);
+      expect(alive(), `grandchild ${pid} running (ps: ${psStat(pid)}); worker warnings: ${JSON.stringify(r.warnings)}`).toBe(false);
       expect(existsSync(r.npmDir)).toBe(false);
       await new Promise((res) => setTimeout(res, 300)); // the grandchild wrote every 20 ms while it lived
       expect(existsSync(r.npmDir)).toBe(false);
@@ -493,6 +520,32 @@ describe('a run cleans up after itself whatever the sandboxed command left (revi
     expect(existsSync(dir)).toBe(false);
     expect(readFileSync(outside, 'utf8')).toBe('keep\n');
     expect(statSync(outside).mode & 0o777).toBe(0o400);
+  });
+});
+
+describe('the tests\' own liveness check', () => {
+  it('a killed process its parent has not reaped still answers kill(pid, 0); running() does not count it (the #75 test flaked on this under load)', async () => {
+    // sh starts a sleeper, prints its pid and becomes `sleep 30` (exec), which never reaps anything, so the sleeper stays a zombie
+    // once it is killed: the state a grandchild is in between the worker's SIGKILL and launchd's reap.
+    const parent = spawn('sh', ['-c', 'sleep 30 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let pid = 0;
+    try {
+      pid = Number(await new Promise<string>((res) => parent.stdout!.once('data', (d: Buffer) => res(String(d)))));
+      expect(running(pid)).toBe(true);
+      process.kill(pid, 'SIGKILL');
+      await waitFor(() => psStat(pid)?.startsWith('Z') === true);
+      expect(() => process.kill(pid, 0)).not.toThrow(); // what the old check read as "alive"
+      expect(running(pid)).toBe(false);
+    } finally {
+      if (pid > 0 && running(pid)) process.kill(pid, 'SIGKILL'); // only if a check above failed before the kill
+      parent.kill('SIGKILL'); // the zombie goes to init, which reaps it
+    }
+  });
+
+  it('reads the ps states of a process that will run no more code as exited, and every other state as running', () => {
+    // "?E" is what ps printed for the #75 grandchild in a failed run under load: killed, still exiting, its group already empty.
+    for (const s of ['Z', 'Z+', 'Zs', 'X', '?E', 'RE', 'SE']) expect(exitedStat(s), s).toBe(true);
+    for (const s of ['S', 'Ss', 'S+', 'R', 'R+', 'I', 'U', 'D', 'T', 'Sl', 'SN', 'S<']) expect(exitedStat(s), s).toBe(false);
   });
 });
 
@@ -1260,10 +1313,10 @@ describe('stop()', () => {
     const h = await withMark('FAKE:grandchild', { stopGraceMs: 5000 });
     const leader = pidFrom(h.mark);
     const grandchild = Number(/GRANDCHILD (\d+)/.exec(readFileSync(h.mark, 'utf8'))![1]);
-    expect(alive(grandchild)).toBe(true);
+    expect(running(grandchild)).toBe(true);
     await h.k.stop();
     expect(alive(leader)).toBe(false);
-    await waitFor(() => !alive(grandchild), 3000);
+    await waitFor(() => !running(grandchild), 3000); // killed; launchd may not have reaped it yet (see running)
   });
 
   it('returns at once when nothing is running', async () => {
@@ -1336,9 +1389,9 @@ describe('a job that ends takes its own Claude with it', () => {
   it('a job that ends also takes its Claude\'s grandchildren', async () => {
     const h = await twoJobs(['FAKE:grandchild', 'FAKE:term']);
     const grandchild = Number(/GRANDCHILD (\d+)/.exec(readFileSync(h.mark, 'utf8'))![1]);
-    expect(alive(grandchild)).toBe(true);
+    expect(running(grandchild)).toBe(true);
     (await h.k.jobs.setStatus(h.a.id, 'cancelled'));
-    await waitFor(() => !alive(grandchild), 4000);
+    await waitFor(() => !running(grandchild), 4000); // killed; launchd may not have reaped it yet (see running)
     expect(alive(h.pb)).toBe(true);
     await h.k.stop();
   });

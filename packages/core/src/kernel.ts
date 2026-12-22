@@ -177,8 +177,11 @@ export function createKernel(options: KernelOptions) {
           told = true;
           logger.warn(`${err.message} Waiting for it to run out (at most ${waitMs} ms).`);
         }
+        // Pause until the lease should have run out, at least 50 ms and at most a second, and never past giveUpAt: the log above
+        // says "at most waitMs", so the last try comes as the wait runs out, not up to a second after it.
         const until = err.expiresAt ? err.expiresAt.getTime() - Date.now() : 0;
-        await new Promise((r) => setTimeout(r, Math.min(Math.max(until + 20, 50), 1_000)));
+        const left = giveUpAt - Date.now();
+        await new Promise((r) => setTimeout(r, Math.min(Math.max(until + 20, 50), 1_000, left)));
       }
     }
   }

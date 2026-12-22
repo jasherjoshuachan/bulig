@@ -72,6 +72,8 @@ export interface Rig {
   root: string;
   repo: string;
   origin: string;
+  /** The repository the stage's folders are made from: the target repo in-process, the worker's own clone on the gateway path. */
+  stageRepo: string;
   home: string;
   dumpDir: string;
   exportDir: string;
@@ -343,6 +345,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
     root,
     repo,
     origin,
+    stageRepo: o.path === 'gateway' ? clone : repo,
     home,
     dumpDir,
     exportDir,

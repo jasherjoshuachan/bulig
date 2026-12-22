@@ -210,8 +210,13 @@ for (const adapter of ADAPTERS) {
       const store = await adapter.make();
       const first = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: 5_000, leaseHeartbeatMs: 1_000 });
       await first.k.start();
-      const second = kernelOn(await adapter.peek(), { leaseHolder: 'kernel-b', leaseTtlMs: 5_000, leaseHeartbeatMs: 1_000, leaseWaitMs: 150 });
-      await expect(second.k.start()).rejects.toBeInstanceOf(LeaseHeldError);
+      // The kernel says it is waiting only when its first refused try came back inside leaseWaitMs. At a fixed 150 ms a loaded
+      // machine let that first try outlast the whole wait, so start() gave up at once, rightly, with nothing in the log and the
+      // log line below failed. The wait is stretched like every other timing here; the error itself always names the holder.
+      const second = kernelOn(await adapter.peek(), { leaseHolder: 'kernel-b', leaseTtlMs: 5_000, leaseHeartbeatMs: 1_000, leaseWaitMs: room(150) });
+      const err = await second.k.start().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(LeaseHeldError);
+      expect((err as LeaseHeldError).holder).toBe('kernel-a');
       expect(second.warns.join('\n')).toMatch(/kernel-a/);
     });
 

@@ -360,6 +360,7 @@ apply_release() {
   fi
   add_gateway_listen || return 1
   for u in $HOST_DROPIN_UNITS; do write_host_dropin "$u" || return 1; done
+  write_watchdog_resolver_dropin || return 1
   install_apparmor || return 1
   systemctl daemon-reload || return 1
   # shellcheck disable=SC2086

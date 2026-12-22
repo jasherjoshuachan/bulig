@@ -533,6 +533,10 @@ if grep -q '^> bulig-cli@w1.service active running' <<<"$own_out" && ! grep -q '
 { printf '## every service unit and its state (x)\nfirst.service active running\n'; seq -f 'filler%g.service inactive dead' 1 200000; } >"$work/big-snap"
 big_out="$(set -euo pipefail; export STUB_DATA="$w/data"; . "$deploy/lib/common.sh"; . "$deploy/lib/snapshot.sh"; snapshot_unit_state "$work/big-snap" first.service)"; big_rc=$?
 if [ "$big_rc" = 0 ] && [ "$big_out" = "active running" ]; then ok "a unit near the top of a big snapshot is read without SIGPIPE (exit 0, its state)"; else bad "big snapshot lookup: exit $big_rc, '$big_out'"; fi
+# The same trap in a test of a string: `printf ... | grep -q` (or echo, or head) can lose the race to SIGPIPE under pipefail. The kit's scripts
+# feed such checks from a here-string instead (comments and the tests left out).
+pipe_hits="$(cd "$deploy" && grep -nE '(printf|echo) [^|#]*\| *(grep -[A-Za-z]*q|head )' ./*.sh lib/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
+if [ -z "$pipe_hits" ]; then ok "no printf or echo piped into grep -q or head in the kit's scripts (here-strings, safe under pipefail)"; else bad "a printf or echo piped into grep -q or head: $pipe_hits"; fi
 
 
 finish

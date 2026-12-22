@@ -14,6 +14,10 @@
 # nothing in between. A miss is checked again after BULIG_WATCHDOG_GRACE_S (default 45: the 30 s lease plus a restart) before it counts, so
 # a kernel that restarts on its own is not an outage. If the alert command fails, the state is not moved on, so the next run tries again.
 # The alert command's own output is never printed: it may hold a token or an address.
+# Time: every step that waits on something else has a hard limit (timeout, then SIGKILL KILL_S later), so one run is at most
+#   2 x (SYSTEMCTL_S + KILL_S + PSQL_S + KILL_S) + the grace (at most GRACE_MAX_S) + ALERT_S + KILL_S = 2 x 34 + 110 + 65 = 243 s,
+# which fits the unit's TimeoutStartSec (270 s) with room to spare and ends before the timer's next tick (300 s). deploy/test/watchdog.sh
+# recomputes this from the numbers below and the unit, and fails if it no longer fits.
 #
 # usage: watchdog.sh check | test
 #   check  the check above (what the timer runs). Exit 0 healthy, 1 a miss (reported now or already known), 3 the alert command failed or
@@ -29,6 +33,14 @@ case "$#:$mode" in 1:check | 1:test) ;; *) die "usage: watchdog.sh check | test"
 
 say() { echo "bulig-watchdog: $*"; }
 unusable() { say "CONFIG $*" >&2; exit 3; }
+
+# The time limits (seconds). See "Time" above before changing one: the test holds the sum to the unit's TimeoutStartSec.
+SYSTEMCTL_S=10
+PSQL_S=20
+ALERT_S=60
+KILL_S=2
+ALERT_KILL_S=5
+GRACE_MAX_S=110
 
 # --- the settings (host config, never in the repository) ---
 BULIG_WATCHDOG_ALERT=""
@@ -47,15 +59,17 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$envf"
 [ -n "$BULIG_WATCHDOG_ALERT" ] || unusable "BULIG_WATCHDOG_ALERT is not set, so a miss could not be reported"
 [[ "$BULIG_WATCHDOG_UNIT" =~ ^[A-Za-z0-9@._-]+\.service$ ]] || unusable "BULIG_WATCHDOG_UNIT is not a service name"
-[[ "$BULIG_WATCHDOG_GRACE_S" =~ ^[0-9]{1,3}$ ]] && [ "$BULIG_WATCHDOG_GRACE_S" -le 110 ] || unusable "BULIG_WATCHDOG_GRACE_S is not a number of seconds from 0 to 110 (the unit allows 3 minutes in all)"
+[[ "$BULIG_WATCHDOG_GRACE_S" =~ ^[0-9]{1,3}$ ]] && [ "$BULIG_WATCHDOG_GRACE_S" -le "$GRACE_MAX_S" ] || unusable "BULIG_WATCHDOG_GRACE_S is not a number of seconds from 0 to $GRACE_MAX_S (more would not fit the unit's time limit)"
 [[ "$BULIG_WATCHDOG_LABEL" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || unusable "BULIG_WATCHDOG_LABEL may hold letters, digits, dot, underscore and dash (1 to 32)"
+# Without timeout(1) nothing bounds a hung alert command or database, and systemd would kill the run before it could say why.
+command -v timeout >/dev/null 2>&1 || unusable "no timeout command on PATH (coreutils), so the run's time limit cannot be kept"
 
 # alert <event> <message>: run the alert command with the message as $1 and on stdin, and BULIG_WATCHDOG_EVENT set (down, recovered or test).
-# Its output is dropped (it may echo a token or an address); only its exit status is reported. At most 60 s.
+# Its output is dropped (it may echo a token or an address); only its exit status is reported. At most ALERT_S, then SIGKILL ALERT_KILL_S later
+# (a command that ignores SIGTERM is still stopped; timeout exits 124 or 137 and that is reported as a failed alert).
 alert() {
-  local rc=0 t=()
-  if command -v timeout >/dev/null 2>&1; then t=(timeout 60); fi
-  BULIG_WATCHDOG_EVENT="$1" BULIG_WATCHDOG_MESSAGE="$2" ${t[@]+"${t[@]}"} /bin/sh -c "$BULIG_WATCHDOG_ALERT" bulig-watchdog "$2" <<<"$2" >/dev/null 2>&1 || rc=$?
+  local rc=0
+  BULIG_WATCHDOG_EVENT="$1" BULIG_WATCHDOG_MESSAGE="$2" timeout -k "$ALERT_KILL_S" "$ALERT_S" /bin/sh -c "$BULIG_WATCHDOG_ALERT" bulig-watchdog "$2" <<<"$2" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then say "sent the $1 alert"; else say "ALERT FAILED: the alert command exited $rc (its output is not shown). The $1 alert was not sent." >&2; fi
   return "$rc"
 }
@@ -76,19 +90,24 @@ trap 'rm -rf "$work"' EXIT
 # --- the two checks. probe sets $problem to "" when healthy, or to what is wrong, and $detail to what was seen ---
 lease_sql="SELECT holder, generation, expires_at > clock_timestamp(), floor(extract(epoch FROM clock_timestamp() - expires_at))::bigint FROM executor_lease WHERE id"
 read_lease() { # the lease row as holder|generation|live|seconds past expiry, or an error line. Never writes: the session is read-only.
-  local url_file port pf out
+  local url_file port pf out rc=0
   url_file="$(cred_path pg-url)"
   if ! pf="$(pg_passfile "$url_file" "$work" 2>&1)"; then echo "ERROR ${pf##*: }"; return 0; fi
   port="$(pg_url_port "$url_file")"
   out="$(PGPASSFILE="$pf" PGCONNECT_TIMEOUT=10 PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' \
-    "$(pg_bin psql)" -X -q -w -h "$BULIG_PG_HOST" -p "${port:-$BULIG_PG_PORT}" -U bulig -d bulig -tA -F '|' -c "$lease_sql" 2>&1)" || out="ERROR $out"
+    timeout -k "$KILL_S" "$PSQL_S" "$(pg_bin psql)" -X -q -w -h "$BULIG_PG_HOST" -p "${port:-$BULIG_PG_PORT}" -U bulig -d bulig -tA -F '|' -c "$lease_sql" 2>&1)" || rc=$?
+  case "$rc" in
+    0) ;;
+    124 | 137) out="ERROR the database gave no answer within $PSQL_S s" ;;
+    *) out="ERROR $out" ;;
+  esac
   rm -f "$pf"
-  printf '%s\n' "$out" | head -n 1
+  head -n 1 <<<"$out" # (a here-string, not printf | head: under pipefail head can close the pipe early and fail the run)
 }
 probe() {
   local st row h g live past e
   problem="" detail=""
-  st="$(systemctl is-active "$BULIG_WATCHDOG_UNIT" 2>/dev/null || true)"
+  st="$(timeout -k "$KILL_S" "$SYSTEMCTL_S" systemctl is-active "$BULIG_WATCHDOG_UNIT" 2>/dev/null || true)"
   [ "$st" = "active" ] || problem="$BULIG_WATCHDOG_UNIT is ${st:-unknown}"
   row="$(read_lease)"
   case "$row" in

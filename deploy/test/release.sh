@@ -497,6 +497,25 @@ seqQ="$(grep -E '^systemctl (enable|disable|stop|start|restart) ' "$STUB_LOG/cal
 case "$seqQ" in *"|systemctl stop bulig-worker.service bulig.service bulig-pasta.service bulig-netns.service bulig-loopback.service|systemctl disable bulig-netns.service|systemctl disable bulig-pasta.service|systemctl start bulig-loopback.service|systemctl restart bulig.service bulig-worker.service|") ok "the rollback stops all five, disables the two units the previous release did not have, and only then starts it again" ;; *) bad "rollback without the namespace: $seqQ" ;; esac
 if [ ! -e "$r/etc/systemd/system/bulig-netns.service" ] && [ ! -e "$r/etc/systemd/system/bulig-pasta.service" ] && [ "$(readlink "$r/opt/bulig/current")" = "$live_ns" ]; then ok "and removes their unit files, and the links are back"; else bad "after the rollback: $(ls "$r/etc/systemd/system") $(readlink "$r/opt/bulig/current")"; fi
 
+# --- 5d. the watchdog's resolver on a host with the resolv.conf override (a forwarder on 198.18.74.1) ---
+echo "the watchdog's resolver drop-in"
+wdr="$r/etc/systemd/system/bulig-watchdog@.service.d/10-resolver.conf"
+if [ ! -e "$wdr" ]; then ok "with no /etc/bulig/resolv.conf the watchdog gets no resolver drop-in (resolved's upstream list, from its unit)"; else bad "a resolver drop-in with no override: $(cat "$wdr")"; fi
+printf 'nameserver 198.18.74.1\n' >"$r/etc/bulig/resolv.conf"
+incW="$(deliver "d1d1d1d1d1d1" 0)"
+expect_ok "a release on a host with the resolv.conf override runs" run_remote "d1d1d1d1d1d1" "$incW"
+if [ -f "$wdr" ] && [ "$(grep -v '^#' "$wdr")" = "$(printf '[Service]\nBindReadOnlyPaths=\nBindReadOnlyPaths=/etc/bulig/resolv.conf:/etc/resolv.conf\nIPAddressAllow=198.18.74.1/32')" ]; then ok "the watchdog gets the override as its /etc/resolv.conf (the unit's bind reset first) and may reach the forwarder's one address"; else bad "watchdog resolver drop-in: $(cat "$wdr" 2>&1)"; fi
+if [ "$(mode "$wdr")" = "644" ] && ! grep -qF "$r" "$wdr"; then ok "the drop-in is mode 644 and names host paths only"; else bad "drop-in mode $(mode "$wdr") or a test path in it"; fi
+if ! grep -q "WARNING" <(grep '^watchdog:' "$work/out"); then ok "no warning when the override names the forwarder"; else bad "a warning: $(grep '^watchdog:' "$work/out")"; fi
+printf 'nameserver 192.0.2.53\n' >"$r/etc/bulig/resolv.conf"
+incW2="$(deliver "d2d2d2d2d2d2" 0)"
+run_remote "d2d2d2d2d2d2" "$incW2" >"$work/out" 2>&1
+if grep -q "watchdog: WARNING /etc/bulig/resolv.conf names no forwarder on 198.18.74.1" "$work/out"; then ok "an override that names another resolver is written, with a warning (the watchdog may reach 198.18.74.1 only)"; else bad "no warning for another resolver: $(grep '^watchdog' "$work/out")"; fi
+rm -f "$r/etc/bulig/resolv.conf"
+incW3="$(deliver "d3d3d3d3d3d3" 0)"
+run_remote "d3d3d3d3d3d3" "$incW3" >"$work/out" 2>&1
+if [ ! -e "$wdr" ] && [ ! -e "$(dirname "$wdr")" ] && grep -q "^watchdog: no /etc/bulig/resolv.conf any more" "$work/out"; then ok "once the override is gone the next release removes the drop-in (and its empty folder), and says so"; else bad "drop-in after the override went: $(ls -la "$(dirname "$wdr")" 2>&1)"; fi
+
 # --- 6. what the build hands back is checked ---
 echo "hostile build output"
 live_before="$(readlink "$r/opt/bulig/current")"

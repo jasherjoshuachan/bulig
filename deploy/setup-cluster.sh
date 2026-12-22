@@ -27,7 +27,8 @@ if [ -n "$listening" ] && [ "$ours_exists" -eq 0 ]; then
   die "something is already listening on port $BULIG_PG_PORT and it is not the $BULIG_PG_VERSION $BULIG_PG_CLUSTER cluster. Pick another port."
 fi
 # Even when the cluster is ours, what listens must be Postgres. A different program on 5436 means a mix-up; stop and look.
-if [ -n "$listening" ] && ! printf '%s\n' "$listening" | grep -Eq 'users:\(\("(postgres|postmaster)"'; then
+# (a here-string, not printf | grep -q: under pipefail grep -q can close the pipe early and make printf fail, which would read as "not postgres")
+if [ -n "$listening" ] && ! grep -Eq 'users:\(\("(postgres|postmaster)"' <<<"$listening"; then
   die "port $BULIG_PG_PORT has a listener that is not postgres: $listening"
 fi
 

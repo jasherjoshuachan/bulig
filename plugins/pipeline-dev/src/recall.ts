@@ -118,6 +118,15 @@ export function notesBlock(items: readonly RecallItem[]): string {
   return `${NOTES_HEADER}\n${fence}text\n${body}\n${fence}`;
 }
 
+/**
+ * The notes block for a plan or build prompt. Only when the recall itself was made in inject mode and the setting is still inject,
+ * so a config switch mid-job (with a restart) never crosses modes: notes recalled in shadow, which memory did not count and the job's
+ * outcome says nothing about, never reach a prompt, and notes recalled in inject mode go into no prompt once the setting is shadow.
+ */
+export function notesFor(configured: RecallMode, rec: RecallRecord | undefined): string {
+  return configured === 'inject' && rec?.mode === 'inject' ? notesBlock(rec.items) : '';
+}
+
 export interface Recaller {
   /**
    * The recall for this job's plan. `go: false` means a request is out and the plan waits for it (at most the timeout).
@@ -196,8 +205,9 @@ export function createRecaller(o: RecallerOptions): Recaller {
       const kept = await stored(job.id);
       if (kept) return { go: true, record: kept };
       if (pending.has(job.id)) return { go: false };
-      // The job id, the requester and this ref together name the request. A retry of the plan reuses the recall above, so a new ref
-      // only comes after a restart lost the first one.
+      // The job id, the requester and this ref together name the request. A retry of the plan reuses the recall above. The ref counts
+      // plan stages, so a restart while the recall is pending asks again under the same ref; it only changes when a plan stage had
+      // opened and the saved recall was lost.
       const ref = `recall-${planTries + 1}`;
       const timer = setTimeout(() => {
         if (pending.get(job.id)?.ref !== ref) return;

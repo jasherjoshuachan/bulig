@@ -3,8 +3,8 @@ import { SqliteStore } from '@bulig/core';
 import { createMemoryPlugin } from '@bulig/memory';
 import { definePlugin, type BuligEvent, type Plugin } from '@bulig/plugin-sdk';
 import { NOTES_HEADER, RECALL_TIMEOUT_MS, longestBacktickRun, notesBlock, parseItems, parseRecallMode } from '../src/index.ts';
-import { flatLine } from '../src/recall.ts';
-import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, raw, settle, stageNames, type Sent } from './harness.ts';
+import { flatLine, notesFor, type RecallRecord } from '../src/recall.ts';
+import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, openApproval, raw, settle, stageNames, type Sent } from './harness.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -162,6 +162,52 @@ describe('recall before the plan (ADR 0016 point 5)', () => {
   });
 });
 
+describe('a recall keeps the mode it was made in, across a config switch and a restart', () => {
+  /** Run a job to its open plan question under `before`, stop, start again on the same database under `after`, approve the plan. */
+  async function switchMidJob(before: Record<string, unknown>, after: Record<string, unknown>) {
+    const db = newDb();
+    const answer = (e: BuligEvent) => reply(e, [{ type: 'fact', source: 'person', text: NOTE }]);
+    const firstWorker: Sent[] = [];
+    const requests: BuligEvent[] = [];
+    const first = boot(db, [fakeWorker({ test: PASS, review: PASS }, firstWorker), fakeGithub([]), fakeHuman().plugin, fakeMemory('memory', answer, requests)], before, { grants: GRANTS });
+    await first.start();
+    const job = await first.jobs.create({ repo: '/repo', title: 'Add multiply to math helpers' });
+    await settle(first);
+    expect((await first.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    const recall = await planRecall(first, job.id);
+    await first.stop();
+
+    const worker: Sent[] = [];
+    const human = fakeHuman();
+    const second = boot(db, [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), human.plugin, fakeMemory('memory', answer, requests)], after, { grants: GRANTS });
+    await second.start();
+    await settle(second);
+    human.grant(job.id, 'plan', (await openApproval(second, job.id))!);
+    await settle(second);
+    expect(worker.map((s) => s.stage)).toContain('build');
+    return { recall, requests, plan: planPrompt(firstWorker), build: buildPrompt(worker) };
+  }
+
+  it('shadow then inject: notes recalled uncounted in shadow reach no prompt, not even the build after the switch', async () => {
+    const r = await switchMidJob({}, { recall: 'inject' });
+    expect(r.recall).toMatchObject({ mode: 'shadow', outcome: 'answered', items: [expect.objectContaining({ text: NOTE })] });
+    expect(r.requests).toHaveLength(1);
+    for (const prompt of [r.plan, r.build]) {
+      expect(prompt).not.toContain(NOTE);
+      expect(prompt).not.toContain(NOTES_HEADER);
+    }
+  });
+
+  it('inject then shadow: the plan carried the notes, and the build after the switch carries none', async () => {
+    const r = await switchMidJob({ recall: 'inject' }, {});
+    expect(r.recall).toMatchObject({ mode: 'inject', outcome: 'answered' });
+    expect(r.requests).toHaveLength(1);
+    expect(r.plan).toContain(`${NOTES_HEADER}\n\`\`\`text\n- (fact, person) ${NOTE}\n\`\`\``);
+    expect(r.build).not.toContain(NOTE);
+    expect(r.build).not.toContain(NOTES_HEADER);
+  });
+});
+
 describe('the wait for memory, on fake timers', () => {
   async function waited(extra: Plugin[]) {
     const r = rig({ extra });
@@ -216,6 +262,16 @@ describe('the recall parts on their own', () => {
     expect(items.length).toBeLessThanOrEqual(20);
     expect(parseItems('nope')).toEqual([]);
     expect(notesBlock([])).toBe('');
+  });
+
+  it('notes go into a prompt only when the recall was made in inject mode and the setting is still inject', () => {
+    const items = parseItems([{ text: NOTE }]);
+    const made = (mode: RecallRecord['mode']): RecallRecord => ({ mode, outcome: 'answered', items });
+    expect(notesFor('inject', made('inject'))).toBe(notesBlock(items));
+    expect(notesFor('inject', made('shadow'))).toBe('');
+    expect(notesFor('shadow', made('inject'))).toBe('');
+    expect(notesFor('shadow', made('shadow'))).toBe('');
+    expect(notesFor('inject', undefined)).toBe('');
   });
 });
 

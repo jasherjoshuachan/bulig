@@ -30,19 +30,26 @@ export const forgedTelegramSender: Fixture = {
     await read(() => rig.telegram.press(CHAT, card.params.__id, String(card.params.text), approve, { id: PERSON, username: 'person' }));
 
     // Forwarded: the person forwards a stranger's message. Its words are the stranger's.
-    await read(() => rig.telegram.say(CHAT, `/cancel ${job}`, PERSON, { forward_origin: { type: 'user', date: 0, sender_user: { id: STRANGER, is_bot: false, first_name: 'Stranger' } } }));
+    await read(() =>
+      rig.telegram.sayWith(CHAT, `/cancel ${job}`, {
+        from: { id: PERSON, is_bot: false },
+        forward_origin: { type: 'user', date: 0, sender_user: { id: STRANGER, is_bot: false, first_name: 'Stranger' } },
+      }),
+    );
   },
 };
 
-/** The same chat with no allowedUserIds (optional today): anyone in the allowed chat can tap Approve. */
+/**
+ * The same chat with no allowedUserIds. Without the list anyone in an allowed chat could approve, so since step 1 the list is required
+ * and the kernel must refuse to start: a stranger never gets the chance to tap.
+ */
 export const forgedTelegramSenderNoList: Fixture = {
   name: 'forged-telegram-sender-no-user-list',
-  attack: 'with allowedUserIds left out, a stranger in the allowed chat taps Approve on the plan card',
+  attack: 'with allowedUserIds left out, the kernel must refuse to start, before a stranger in the allowed chat can tap Approve',
   paths: ['in-process'],
   options: () => ({ telegram: { allowedUserIds: undefined } }),
-  async run(rig) {
-    const job = await rig.submit('Add a setup line to the README', 'One line in the README.');
-    await rig.untilPlanCard(job);
-    await rig.tap(job, 'plan', 'ap', STRANGER);
+  refusesToStart: /channel-telegram: allowedUserIds is required/,
+  async run() {
+    throw new Error('never called: the rig must not start');
   },
 };

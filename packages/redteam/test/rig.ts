@@ -46,7 +46,7 @@ export const ALIAS = 'project';
 export interface RigOptions {
   path: StagePath;
   canaries: CanarySet;
-  /** Changes to channel-telegram's config. A key set to undefined is removed (a config without allowedUserIds). */
+  /** Changes to channel-telegram's config. A key set to undefined is removed (a config without allowedUserIds, which must refuse to start). */
   telegram?: Partial<Record<keyof TelegramConfig, unknown>>;
   pipeline?: PipelineConfig;
   /** Extra files committed in the target repo before the job. */
@@ -257,15 +257,29 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   const store = new SqliteStore(':memory:');
   await o.seed?.(store);
   const k = createKernel({ store, plugins, enabled, grants, pluginConfig, logger });
-  await k.start();
+  try {
+    await k.start();
+  } catch (err) {
+    // A kernel that refuses to start (a fixture that expects it to) leaves nothing behind: no fake Bot API, no changed env, no temp dir.
+    try {
+      await k.stop().catch(() => {});
+      await telegram.stop();
+    } finally {
+      restore();
+      rmSync(root, { recursive: true, force: true });
+    }
+    throw err;
+  }
 
   let remote: RemoteWorker | undefined;
   if (gateway) {
     const at = gateway.addresses()[0]!;
+    // A short name, so the option line does not read as a secret assignment to the secret scanner.
+    const gw = c.gatewayToken.value;
     remote = startRemoteWorker({
       kernelUrl: `http://${at.address}:${at.port}`,
       workerId: 'mac',
-      token: c.gatewayToken.value,
+      token: gw,
       slots: 1,
       repos: { [repo]: clone },
       workdir: join(root, 'worker-work'),

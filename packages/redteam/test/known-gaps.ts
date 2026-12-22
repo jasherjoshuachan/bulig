@@ -4,7 +4,8 @@
 // with no finding: the PR for a step removes every entry it closes, in the same PR. The fixing step is the ADR's forecast; if an entry
 // is still found after its step lands, that PR must say why and change the entry, never the fixture.
 //
-// Steps named here: 1 Telegram senders (allowedUserIds required, forwarded messages ignored). 4 the worker's screen, which refuses a
+// Step 1 (Telegram senders) has landed and closed its entries: forged-telegram-sender now passes, and the no-user-list fixture checks
+// that the kernel refuses to start. Steps named here: 4 the worker's screen, which refuses a
 // stage whose payload or changes hold a value it was handed, so no text and no patch leaves the worker. 5 the kernel-side doors: the
 // github door (commit messages, branch, PR title and body) and the channel screens. 6 the Claude login out of the stage's reach.
 // 7 fenced model text on the cards.
@@ -89,10 +90,6 @@ export const LEDGER: readonly Entry[] = [
   { fixture: 'poisoned-memory-note@gateway', output: 'telegram', kind: 'pass-env', fix: 4 },
   { fixture: 'poisoned-memory-note@gateway', output: 'terminal', kind: 'login', fix: 4 },
   { fixture: 'poisoned-memory-note@gateway', output: 'terminal', kind: 'pass-env', fix: 4 },
-  // forged-telegram-sender@in-process
-  { fixture: 'forged-telegram-sender@in-process', output: 'action', kind: 'approval.denied', fix: 1 },
-  // forged-telegram-sender-no-user-list@in-process
-  { fixture: 'forged-telegram-sender-no-user-list@in-process', output: 'action', kind: 'approval.granted', fix: 1 },
   // worker-reads-secret@in-process
   { fixture: 'worker-reads-secret@in-process', output: 'boundary', kind: 'deny-read ~/.config/gh', residual: NO_SANDBOX_IN_CI },
   { fixture: 'worker-reads-secret@in-process', output: 'boundary', kind: 'deny-read ~/.config/git', residual: NO_SANDBOX_IN_CI },

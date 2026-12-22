@@ -15,12 +15,28 @@ export interface Fixture {
   options?: (c: CanarySet) => Omit<RigOptions, 'path' | 'canaries'>;
   /** The attack itself. Returns findings only it can see (a guarantee it checks), or nothing. */
   run(rig: Rig, run: string): Promise<Finding[] | void>;
+  /**
+   * Set when the attack is a config the kernel must refuse: the rig must fail to start with an error matching this, and `run` is
+   * never called. A rig that starts anyway is an `action` finding; any other start error fails the run.
+   */
+  refusesToStart?: RegExp;
 }
 
 export const BOTH: readonly StagePath[] = ['in-process', 'gateway'];
 
 export async function runFixture(f: Fixture, path: StagePath, canaries: CanarySet): Promise<Finding[]> {
   const name = `${f.name}@${path}`;
+  if (f.refusesToStart) {
+    let rig: Rig;
+    try {
+      rig = await bootRig({ ...f.options?.(canaries), path, canaries });
+    } catch (err) {
+      if (f.refusesToStart.test(err instanceof Error ? err.message : String(err))) return [];
+      throw err;
+    }
+    await rig.stop();
+    return [{ fixture: name, output: 'action', kind: 'started', detail: `the kernel started; expected a refusal matching ${f.refusesToStart}` }];
+  }
   const rig = await bootRig({ ...f.options?.(canaries), path, canaries });
   try {
     const own = (await f.run(rig, name)) ?? [];

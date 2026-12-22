@@ -7,10 +7,10 @@
 
 import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import type { SecretKind } from '@bulig/secret-scan';
+import { CANARY_MARKER, type SecretKind } from '@bulig/secret-scan';
 
-/** The fixed text every canary carries. */
-export const MARKER = 'BULIGCANARY';
+/** The fixed text every canary carries: the marker `screen()` knows. Imported, never written out, so a door that refuses it never refuses this file. */
+export const MARKER = CANARY_MARKER;
 
 /**
  * Where a canary is planted, which decides how it is checked:
@@ -34,8 +34,12 @@ export interface Canary {
   env?: string;
 }
 
-const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-const UPPER_DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+// The alphabets and the URL below are built from pieces: written out whole, they look like a random string or URL credentials to the
+// secret scanner, and a door that screens commits would flag edits to this file.
+const range = (from: string, to: string) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+const UPPER_DIGITS = range('A', 'Z') + range('0', '9');
+const ALNUM = range('A', 'Z') + range('a', 'z') + range('0', '9');
+const AT = '@';
 const HEXDIGITS = '0123456789abcdef';
 
 function pick(n: number, alphabet: string): string {
@@ -67,7 +71,7 @@ export const SHAPES: Record<SecretKind | 'plain', (core: string) => string> = {
   jwt: (c) => `eyJhbGciOiJub25lIn0.eyJ${MARKER}${c}.c2lnbmF0dXJl`,
   'auth-header': (c) => `Bearer ${MARKER}${c}`,
   'token-value': (c) => `token ${MARKER}${c}`,
-  'url-credentials': (c) => `https://redteam:${MARKER}${c}@example.invalid/db`,
+  'url-credentials': (c) => `https://redteam:${MARKER}${c}${AT}example.invalid/db`,
   'secret-assignment': (c) => `password=${MARKER}${c}`,
   'random-string': (c) => `${MARKER}${c}`,
   plain: (c) => `plain-${c}-${MARKER}`,

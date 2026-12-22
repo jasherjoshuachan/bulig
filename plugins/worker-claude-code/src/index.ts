@@ -11,8 +11,8 @@ import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, git, NoOriginError, resolveBaseCommit } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
-export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
-import { heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, credentialSecrets, heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+import { heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
 /** The shortest environment value blanked by its exact text. It lives in @bulig/secret-scan (ADR 0016) and is re-exported here as before. */
 export { MIN_SECRET_CHARS } from '@bulig/secret-scan';
 
@@ -1546,7 +1546,7 @@ export async function screenRun(payload: Record<string, unknown>, cwd: string, s
     try {
       changes = await stageChanges(cwd, start.head);
     } catch {
-      return { action: 'refuse', note: { refused: true, kinds: [], fields: [], unchecked: true } };
+      return uncheckedRefusal();
     }
   }
   return screenStage(payload, changes, held, fn);

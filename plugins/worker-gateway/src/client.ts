@@ -1,7 +1,23 @@
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildArgs, buildClaudeEnv, DEFAULT_TIMEOUT_MS, installPackages, repoFactsOf, run, terminate, withInstallNote, type StageRequest } from '@bulig/worker-claude-code';
+import { blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
+import {
+  buildArgs,
+  buildClaudeEnv,
+  DEFAULT_TIMEOUT_MS,
+  heldSecrets,
+  installPackages,
+  repoFactsOf,
+  run,
+  screenRun,
+  stageStart,
+  terminate,
+  withInstallNote,
+  type ScreenFn,
+  type StageRequest,
+  type StageStart,
+} from '@bulig/worker-claude-code';
 import { isLoopbackOrTailnet } from './address.ts';
 import { CLIENT_CLAIM_TIMEOUT_MS } from './config.ts';
 import { CLAIM_PATH, HEARTBEAT_PATH, RESULT_PATH, type Assignment, type ClaimRequest, type HeartbeatRequest, type ResultRequest } from './protocol.ts';
@@ -49,6 +65,13 @@ export interface RemoteWorkerOptions {
   log?: ((line: string) => void) | undefined;
   /** For tests: act as a worker whose heartbeats do not get through while its Claude carries on. */
   dropHeartbeats?: (() => boolean) | undefined;
+  /**
+   * Canary values this worker planted (ADR 0017 point 5): screened for like its login, its passEnv values and its gateway token, and
+   * reported as `canary`. Any value carrying the canary marker is refused anyway.
+   */
+  canaries?: string[] | undefined;
+  /** For tests: the screen to use in place of @bulig/secret-scan's (one that throws, or a control with none). */
+  screen?: ScreenFn | undefined;
 }
 
 export interface RemoteWorker {
@@ -180,20 +203,49 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
     };
     const failed = (error: string): ResultRequest => ({ ...ids, outcome: 'failed', output: { error } });
 
+    // THE WORKER'S SCREEN (ADR 0017 point 5): this side holds the Claude login, the passEnv values and the gateway token, and the kernel
+    // holds none of them, so this side checks every result for them before it is sent. An exact value, a canary or the marker anywhere
+    // in the result or the changes: only a refusal note is sent, with no text and no patch. A shape only: sent, with a flag.
+    let held: { known: string[]; canaries: string[] } | undefined;
+    const heldNow = () => (held ??= { known: heldSecrets(claudeEnv(), opts.env ?? process.env, [opts.token, opts.claudeToken]), canaries: opts.canaries ?? [] });
+    const screened = async (body: ResultRequest, start: StageStart | undefined): Promise<ResultRequest> => {
+      const verdict = await screenRun(body.output as Record<string, unknown>, dir, start, heldNow(), opts.screen);
+      if (verdict.action === 'send') return body;
+      if (verdict.action === 'refuse') {
+        log(`stage ${a.request.stage} (${a.stageId}): the screen refused it (${screenLine(verdict.note)}); only the refusal note is sent`);
+        return { ...ids, outcome: 'failed', output: { error: refusalError(verdict.note), screen: verdict.note } };
+      }
+      log(`stage ${a.request.stage} (${a.stageId}): the screen flagged credential-shaped text (${screenLine(verdict.note)})`);
+      const output = body.outcome === 'failed' && typeof body.output.error === 'string' ? { ...body.output, error: blankTokens(body.output.error) } : body.output;
+      return { ...body, output: { ...output, screen: verdict.note } };
+    };
+    /**
+     * Screen, then send. `start` is given for a completed edit stage, whose changes go out too. A kernel from before repoFacts or the
+     * screen note refuses the whole result (its schema is strict) with a 400: it is sent once more without them, so a worker that is
+     * newer than its kernel still delivers its work, and a refusal still carries no text (its error is made from the note).
+     */
+    const deliver = async (body: ResultRequest, start?: StageStart): Promise<void> => {
+      const sent = await screened(body, start);
+      if (aborted) return;
+      if ((await post(sent)) !== 400 || aborted) return;
+      const { repoFacts: _facts, screen: _note, ...rest } = sent.output;
+      if (_facts || _note) await post({ ...sent, output: rest });
+    };
+
     const clone = opts.repos[a.workspace.repo];
     const dir = join(opts.workdir, a.stageId);
     // Set before the folder is made: a prepare that fails half way (the worktree was added, the patch did not apply) leaves a folder to remove.
     let prepared = false;
     try {
       if (!clone || !SAFE_ID.test(a.stageId)) {
-        await post(failed(`worker "${opts.workerId}" has no copy of ${a.workspace.repo}`));
+        await deliver(failed(`worker "${opts.workerId}" has no copy of ${a.workspace.repo}`));
         return;
       }
       try {
         prepared = true;
         await prepareWorkspace(clone, dir, a.workspace.base, a.workspace.patch ? Buffer.from(a.workspace.patch, 'base64') : undefined);
       } catch (err) {
-        await post(failed(`could not prepare the workspace on worker "${opts.workerId}": ${err instanceof Error ? err.message : String(err)}`));
+        await deliver(failed(`could not prepare the workspace on worker "${opts.workerId}": ${err instanceof Error ? err.message : String(err)}`));
         return;
       }
       if (aborted) return;
@@ -216,6 +268,8 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       });
       if (aborted) return;
       const stageReq: StageRequest = { ...req, prompt: withInstallNote(req.prompt, installed) };
+      // Where an edit stage starts, read before it runs, so its commits and changes are screened against a commit it could not move.
+      const start = a.request.mode === 'edit' ? await stageStart(dir) : undefined;
       const out = await run(
         opts.claudeBin ?? 'claude',
         buildArgs(stageReq, opts.extraArgs, opts.allowDomains),
@@ -235,7 +289,7 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       // A stage the kernel took back, or a worker being stopped, says nothing: the kernel has already moved on, or will.
       if (aborted) return;
       if (!out.ok) {
-        await post(failed(out.error ?? 'unknown failure'));
+        await deliver(failed(out.error ?? 'unknown failure'));
         return;
       }
       // Read before the changes are collected, from the same folder the run used. Undefined when it cannot be read: the gate then asks for a record of every path.
@@ -245,20 +299,18 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
         try {
           patch = await collectChanges(dir, Math.min(opts.maxPatchBytes ?? Infinity, a.maxPatchBytes ?? 8 * 1024 * 1024));
         } catch (err) {
-          await post(failed(`could not collect the changes: ${err instanceof Error ? err.message : String(err)}`));
+          await deliver(failed(`could not collect the changes: ${err instanceof Error ? err.message : String(err)}`));
           return;
         }
       }
       const output = { result: out.result, ...(out.costUsd !== undefined && { costUsd: out.costUsd }), ...(out.sessionId && { sessionId: out.sessionId }), ...(out.evidence && { evidence: out.evidence }) };
-      const completed = (withFacts: boolean): ResultRequest => ({
+      const completed: ResultRequest = {
         ...ids,
         outcome: 'completed',
-        output: { ...output, ...(withFacts && repoFacts && { repoFacts }) },
+        output: { ...output, ...(repoFacts && { repoFacts }) },
         ...(patch.length > 0 && { patch: patch.toString('base64') }),
-      });
-      // A kernel from before repoFacts refuses the whole result (its schema is strict) with a 400. Send it once more without them, so a
-      // worker that is newer than its kernel still delivers its work; the gate there asks for a record of every path, as it always did.
-      if ((await post(completed(true))) === 400 && repoFacts && !aborted) await post(completed(false));
+      };
+      await deliver(completed, start);
     } finally {
       clearInterval(beat);
       aborts.delete(abort);

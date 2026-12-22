@@ -94,6 +94,30 @@ describe('a claim with evidence', () => {
   });
 });
 
+describe("the worker's screen note (ADR 0017)", () => {
+  const flag = { refused: false, flagged: true, kinds: ['random-string'], fields: ['result'] };
+  it('is carried on as it came, so the pipeline can show a flag on the card', async () => {
+    const r = await rig();
+    await r.say('plan', 'Plan.', [], 'job-1', { screen: flag });
+    expect(r.after('stage.checked')[0]!.screen).toEqual(flag);
+    await r.say('plan', 'Plan.', [], 'job-2');
+    expect('screen' in r.after('stage.checked')[1]!).toBe(false);
+  });
+
+  it('is carried on a blocked stage too, so a refusal is still read as one', async () => {
+    const r = await rig({ mode: 'enforce' });
+    const refusal = { refused: true, kinds: ['canary'], fields: ['result'] };
+    await r.say('test', 'All tests pass.\nVERDICT: PASS', [read('src/a.ts')], 'job-1', { screen: refusal });
+    expect(r.after('stage.failed')[0]!.screen).toEqual(refusal);
+  });
+
+  it('with the gate off, too', async () => {
+    const r = await rig({ enabled: false });
+    await r.say('plan', 'Plan.', [], 'job-1', { screen: flag });
+    expect(r.after('stage.checked')[0]!.screen).toEqual(flag);
+  });
+});
+
 describe('a claim with no evidence', () => {
   it('is marked UNVERIFIED in warn mode, and the stage is not blocked', async () => {
     const r = await rig();

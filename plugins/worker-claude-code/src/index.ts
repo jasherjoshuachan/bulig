@@ -6,11 +6,13 @@ import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
-import { MIN_SECRET_CHARS, blankSecrets, blankTokens } from '@bulig/secret-scan';
+import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
 import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, git, NoOriginError, resolveBaseCommit } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
+export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+import { heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
 /** The shortest environment value blanked by its exact text. It lives in @bulig/secret-scan (ADR 0016) and is re-exported here as before. */
 export { MIN_SECRET_CHARS } from '@bulig/secret-scan';
 
@@ -59,6 +61,11 @@ export interface WorkerConfig {
   installPackages?: boolean;
   /** How long that install may take, in ms. Past it the install is stopped, a warning is logged, and the stage runs anyway. Default 300000 (5 minutes). */
   installTimeoutMs?: number;
+  /**
+   * Canary values this worker planted (ADR 0017 point 5): screened for like the login and the passEnv values, and reported as `canary`.
+   * Any value carrying the canary marker is refused anyway, so this is only needed for a canary without it.
+   */
+  canaries?: string[];
 }
 
 export const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
@@ -1529,10 +1536,39 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 /**
+ * The worker's screen on one finished run (ADR 0017 point 5), the same for the in-process worker and the remote client. `payload` is
+ * what would be sent. `start` is given only when the stage's changes go out with it (a completed edit stage): then they are read and
+ * screened too, and changes that cannot be read refuse.
+ */
+export async function screenRun(payload: Record<string, unknown>, cwd: string, start: StageStart | undefined, held: { known: readonly string[]; canaries: readonly string[] }, fn?: ScreenFn): Promise<ScreenVerdict> {
+  let changes: StageChanges | undefined;
+  if (start?.git) {
+    try {
+      changes = await stageChanges(cwd, start.head);
+    } catch {
+      return { action: 'refuse', note: { refused: true, kinds: [], fields: [], unchecked: true } };
+    }
+  }
+  return screenStage(payload, changes, held, fn);
+}
+
+/**
+ * What the worker sends for a screened result: on a refusal only `{ stage, error, screen }`, where `error` is built from the note and
+ * nothing the stage wrote is in it; on a flag the payload with the note added (and a failed run's `error` blanked of anything
+ * token-shaped, since that text is only for a person); otherwise the payload as it is.
+ */
+export function screenedPayload(type: 'stage.completed' | 'stage.failed', stage: string, payload: Record<string, unknown>, verdict: ScreenVerdict): { type: 'stage.completed' | 'stage.failed'; payload: Record<string, unknown> } {
+  if (verdict.action === 'refuse') return { type: 'stage.failed', payload: { stage, error: refusalError(verdict.note), screen: verdict.note } };
+  if (verdict.action === 'send') return { type, payload };
+  const p = type === 'stage.failed' && typeof payload.error === 'string' ? { ...payload, error: blankTokens(payload.error) } : payload;
+  return { type, payload: { ...p, screen: verdict.note } };
+}
+
+/**
  * A worker. Each one tracks its own Claude processes, so stop() ends exactly those and nothing else.
  * The default export is one shared instance for normal use.
  */
-export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
+export function createWorker(deps: { installRunner?: InstallRunner; /** The screen to use. Tests swap it (one that throws, a control with none). */ screen?: ScreenFn } = {}) {
   const children = new Set<ChildProcess>();
   /** The running Claude processes of each job, so cancelling one job ends only its own. */
   const byJob = new Map<string, Set<ChildProcess>>();
@@ -1610,6 +1646,8 @@ export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
           // The base for the changed-file list, fixed before Claude starts (#99), so nothing the stage runs can move it. Read inside the
           // starting window, before the checks below, so a cancel that comes in meanwhile is still seen by them.
           const base = await baseBeforeRun(req.cwd, cfg.baseBranch);
+          // Where an edit stage starts, for the screen (ADR 0017): the commits it makes and what it changes are read against this.
+          const start = req.mode === 'edit' ? await stageStart(req.cwd) : undefined;
           let state: string | undefined;
           try {
             state = jobId ? (await ctx.jobs.get(jobId))?.status : undefined;
@@ -1677,7 +1715,8 @@ export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
             stageReq = { ...req, prompt: withInstallNote(req.prompt, installed) };
           }
           let spawned: ChildProcess | undefined;
-          const out = await run(bin, buildArgs(stageReq, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, buildClaudeEnv(process.env, cfg.passEnv), children, (child) => {
+          const childEnv = buildClaudeEnv(process.env, cfg.passEnv);
+          const out = await run(bin, buildArgs(stageReq, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, childEnv, children, (child) => {
             spawned = child;
             if (!jobId) return () => {};
             const set = byJob.get(jobId) ?? new Set<ChildProcess>();
@@ -1702,15 +1741,17 @@ export function createWorker(deps: { installRunner?: InstallRunner } = {}) {
             ctx.emit('stage.failed', { stage: req.stage, error: 'the job ended, so this run was stopped' }, jobId);
             return;
           }
-          if (out.ok) {
-            ctx.emit(
-              'stage.completed',
-              { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) },
-              event.jobId,
-            );
-          } else {
-            ctx.emit('stage.failed', { stage: req.stage, error: out.error ?? 'unknown failure' }, event.jobId);
-          }
+          // The worker's screen (ADR 0017 point 5): whoever holds a secret checks its own output for it, before anything is sent.
+          const held = { known: heldSecrets(childEnv, process.env), canaries: cfg.canaries ?? [] };
+          const payload: Record<string, unknown> = out.ok
+            ? { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) }
+            : { stage: req.stage, error: out.error ?? 'unknown failure' };
+          const verdict = await screenRun(payload, req.cwd, out.ok ? start : undefined, held, deps.screen);
+          if (stopping) return;
+          const sent = screenedPayload(out.ok ? 'stage.completed' : 'stage.failed', req.stage, payload, verdict);
+          if (verdict.action === 'refuse') ctx.log.warn(`worker-claude-code: the screen refused stage ${req.stage} (${req.stageId ?? 'no id'}): ${screenLine(verdict.note)}. Only the refusal note was sent.`);
+          else if (verdict.action === 'flag') ctx.log.warn(`worker-claude-code: the screen flagged credential-shaped text in stage ${req.stage} (${req.stageId ?? 'no id'}): ${screenLine(verdict.note)}`);
+          ctx.emit(sent.type, sent.payload, event.jobId);
         } finally {
           leave();
         }

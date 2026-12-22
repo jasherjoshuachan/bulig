@@ -1,0 +1,106 @@
+/**
+ * The note a door sends in place of what it refused, or next to what it flagged (ADR 0017 point 5): `screen: { refused, kinds,
+ * fields }`. Kinds and places only, never the matched text, a key, a path or a patch. The worker builds one from its `screen()`
+ * result (order of work step 4); the gateway carries it over the wire; `pipeline-dev` reads it back with `parseScreenNote`, which
+ * keeps only what the worker door could have written, so a note cannot carry text of its own.
+ */
+import { HIDDEN_FIELD, ROOT_FIELD, SCREEN_KINDS, type ScreenKind, type ScreenResult } from './screen.ts';
+
+/**
+ * The fields the worker door names (ADR 0017 point 5, the first row of the table): every string field of `stage.completed` and
+ * `stage.failed`, and the changes under `changes`. Passed to `screen()` as its `fields` allowlist, so a hit reads as a place.
+ */
+export const STAGE_RESULT_FIELDS = [
+  'result',
+  'error',
+  'sessionId',
+  'evidence[].tool',
+  'evidence[].target',
+  'evidence[].diffPaths[]',
+  'evidence[].out',
+  'changedPaths[]',
+  'repoFacts.dirs[]',
+  'repoFacts.deps[]',
+  'changes.files[]',
+  'changes.added[]',
+  'changes.binary[]',
+  'changes.commits[]',
+] as const;
+
+/** The most field names one note keeps. Every name the worker door can write fits (each field, each with `.*`, `*` and the root). */
+export const MAX_NOTE_FIELDS = 32;
+
+export interface ScreenNote {
+  /** True when an exact value, a canary or the marker was found, or the screen could not look: nothing the stage wrote was sent. */
+  refused: boolean;
+  /** Set when only shape rules fired: the output was sent, and a person sees this note on the next card. */
+  flagged?: true;
+  /** What was found, each once, in SCREEN_KINDS order. On a refusal, only the kinds that refused. */
+  kinds: ScreenKind[];
+  /** Where, each once, sorted. Field names from STAGE_RESULT_FIELDS only (or that plus `.*`, or `*`, or the root). */
+  fields: string[];
+  /** Set when the screen could not look at all (it threw, or the changes could not be read). Always a refusal. */
+  unchecked?: true;
+}
+
+/** The note for a screen that could not look. A door treats that as a refusal: it cannot say the output is clean. */
+export const UNCHECKED_NOTE: Readonly<ScreenNote> = Object.freeze({ refused: true, kinds: [], fields: [], unchecked: true as const });
+
+const REFUSING = new Set<ScreenKind>(['known-value', 'canary', 'canary-marker']);
+const KIND_SET = new Set<string>(SCREEN_KINDS);
+const FIELD_SET = new Set<string>([ROOT_FIELD, HIDDEN_FIELD, ...STAGE_RESULT_FIELDS, ...STAGE_RESULT_FIELDS.map((f) => `${f}.*`)]);
+
+const byKind = (a: ScreenKind, b: ScreenKind) => SCREEN_KINDS.indexOf(a) - SCREEN_KINDS.indexOf(b);
+const unchecked = (): ScreenNote => ({ ...UNCHECKED_NOTE });
+
+/**
+ * The note for a `screen()` result: undefined when it found nothing, a refusal (its refusing kinds and their fields) when any exact
+ * value, canary or the marker was found, else a flag (every shape kind and its fields). A value that is not a screen result (a
+ * screen that went wrong) is the unchecked refusal.
+ */
+export function noteOf(r: ScreenResult): ScreenNote | undefined {
+  const ok =
+    typeof r === 'object' &&
+    r !== null &&
+    typeof r.refused === 'boolean' &&
+    typeof r.flagged === 'boolean' &&
+    Array.isArray(r.kinds) &&
+    Array.isArray(r.fields) &&
+    Array.isArray(r.hits);
+  if (!ok) return unchecked();
+  if (r.refused) {
+    const kinds = r.kinds.filter((k) => REFUSING.has(k)).sort(byKind);
+    const fields = [...new Set(r.hits.filter((h) => h && h.action === 'refuse').map((h) => h.field))].sort();
+    return { refused: true, kinds, fields };
+  }
+  if (r.flagged) return { refused: false, flagged: true, kinds: [...r.kinds].sort(byKind), fields: [...r.fields].sort() };
+  return undefined;
+}
+
+/**
+ * A note as another plugin or a remote worker sent it, cleaned: `refused` must be a boolean, kinds are kept only when they are
+ * screen kinds, and field names only when the worker door could have written them. A refusal stays a refusal whatever is dropped.
+ * Undefined when it is not a note, or says neither refused nor flagged.
+ */
+export function parseScreenNote(v: unknown): ScreenNote | undefined {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (typeof o.refused !== 'boolean') return undefined;
+  const kinds = [...new Set((Array.isArray(o.kinds) ? o.kinds : []).filter((k): k is ScreenKind => typeof k === 'string' && KIND_SET.has(k)))].sort(byKind);
+  const fields = [...new Set((Array.isArray(o.fields) ? o.fields : []).filter((f): f is string => typeof f === 'string' && FIELD_SET.has(f)))].sort().slice(0, MAX_NOTE_FIELDS);
+  if (o.refused) return o.unchecked === true ? unchecked() : { refused: true, kinds: kinds.filter((k) => REFUSING.has(k)), fields };
+  if (o.flagged === true) return { refused: false, flagged: true, kinds, fields };
+  return undefined;
+}
+
+/** The kinds and places of a note as one line, from fixed words only. */
+export function screenLine(note: ScreenNote): string {
+  if (note.unchecked) return 'the screen could not check it';
+  const kinds = note.kinds.length ? note.kinds.join(', ') : 'a hit';
+  return note.fields.length ? `${kinds} in ${note.fields.join(', ')}` : kinds;
+}
+
+/** The `error` of a stage the worker's screen refused. It says what was found and where, never what. */
+export function refusalError(note: ScreenNote): string {
+  return `refused by the worker's screen: ${screenLine(note)}. Nothing the stage wrote was sent.`;
+}

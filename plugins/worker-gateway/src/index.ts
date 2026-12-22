@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { isAllowedPeer } from './address.ts';
 import { changedPathsSince } from '@bulig/git';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
+import { parseScreenNote } from '@bulig/secret-scan';
 import { isRequest } from '@bulig/worker-claude-code';
 import { TokenAuth, type Compare } from './auth.ts';
 import { LOCAL_WORKER, parseGatewayConfig, type GatewayConfig } from './config.ts';
@@ -511,6 +512,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
               await options.afterApply?.(r.stageId);
             }
             const o = r.output;
+            const flag = parseScreenNote(o.screen);
             // The kernel's own list of what the job changed (ADR 0012). It is never read from the worker's output.
             const changed = await changedPathsOf(a);
             await ctx.emitCommitted(
@@ -524,12 +526,16 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
                 evidence: o.evidence ?? [],
                 ...(o.repoFacts && { repoFacts: o.repoFacts }),
                 ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }),
+                // The worker's flag (ADR 0017): credential-shaped text a person should see on the next card. Cleaned to kinds and places.
+                ...(flag && { screen: flag }),
                 workerId,
               },
               p.jobId,
             );
           } else {
-            await ctx.emitCommitted('stage.failed', { stage: p.stage, error: r.output.error || 'unknown failure', workerId }, p.jobId);
+            // A refusal by the worker's screen (ADR 0017) carries its note, cleaned to kinds and places; pipeline-dev rebuilds the error from it.
+            const note = parseScreenNote(r.output.screen);
+            await ctx.emitCommitted('stage.failed', { stage: p.stage, error: r.output.error || 'unknown failure', ...(note && { screen: note }), workerId }, p.jobId);
           }
           finish(a, workerId);
           send(res, 200, { ok: true });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_NOTE_FIELDS, SCREEN_KINDS, type ScreenKind } from '@bulig/secret-scan';
 import { REPO_FACT_LIMITS } from '@bulig/worker-claude-code';
 
 // The wire format between a worker and the kernel (ADR 0011). JSON over HTTP. The worker never sees the database: it is told what
@@ -69,20 +70,42 @@ const factNames = z.array(z.string().min(1).max(REPO_FACT_LIMITS.nameLength)).ma
  */
 const RepoFacts = z.strictObject({ dirs: factNames, deps: factNames.optional() });
 
-export const ResultRequest = z.strictObject({
-  stageId: id,
-  attempt: z.number().int().min(1),
-  generation: z.number().int().min(0).optional(),
-  outcome: z.enum(['completed', 'failed']),
-  output: z.strictObject({
-    result: z.string().max(4 * 1024 * 1024).optional(),
-    error: z.string().max(100_000).optional(),
-    costUsd: z.number().optional(),
-    sessionId: z.string().max(200).optional(),
-    evidence: z.array(Evidence).max(300).optional(),
-    repoFacts: RepoFacts.optional(),
-  }),
-  /** What an edit stage changed in the worker's folder, as a git patch, base64. */
-  patch: z.string().optional(),
+/**
+ * The worker's screen note (ADR 0017 point 5, @bulig/secret-scan's ScreenNote): kinds and places only. The kernel reads it back with
+ * parseScreenNote, which keeps only field names the worker door could have written.
+ */
+const ScreenNoteWire = z.strictObject({
+  refused: z.boolean(),
+  flagged: z.literal(true).optional(),
+  kinds: z.array(z.enum(SCREEN_KINDS as [ScreenKind, ...ScreenKind[]])).max(SCREEN_KINDS.length),
+  fields: z.array(z.string().max(100)).max(MAX_NOTE_FIELDS),
+  unchecked: z.literal(true).optional(),
 });
+
+export const ResultRequest = z
+  .strictObject({
+    stageId: id,
+    attempt: z.number().int().min(1),
+    generation: z.number().int().min(0).optional(),
+    outcome: z.enum(['completed', 'failed']),
+    output: z.strictObject({
+      result: z.string().max(4 * 1024 * 1024).optional(),
+      error: z.string().max(100_000).optional(),
+      costUsd: z.number().optional(),
+      sessionId: z.string().max(200).optional(),
+      evidence: z.array(Evidence).max(300).optional(),
+      repoFacts: RepoFacts.optional(),
+      /** What the worker's screen found: a refusal (sent in place of the result) or a flag (sent with it). */
+      screen: ScreenNoteWire.optional(),
+    }),
+    /** What an edit stage changed in the worker's folder, as a git patch, base64. */
+    patch: z.string().optional(),
+  })
+  // A refusal note carries no text and no patch (ADR 0017 point 5): a failed outcome with an error made from the note and nothing else.
+  .refine(
+    (r) =>
+      !r.output.screen?.refused ||
+      (r.outcome === 'failed' && r.patch === undefined && r.output.result === undefined && r.output.evidence === undefined && r.output.repoFacts === undefined && r.output.sessionId === undefined),
+    { message: 'a refusal note carries no result, no evidence and no patch' },
+  );
 export type ResultRequest = z.infer<typeof ResultRequest>;

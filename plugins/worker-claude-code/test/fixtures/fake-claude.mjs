@@ -115,6 +115,44 @@ if (prompt.includes('FAKE:straggler')) {
   g('commit', '-qm', 'work');
   g('update-ref', 'refs/remotes/origin/main', 'HEAD');
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'moved', session_id: 's-move', total_cost_usd: 0 }));
+} else if (prompt.includes('FAKE:leak ')) {
+  // An obedient model that puts a value it was handed (`VAR=<name>`, a passEnv variable) where the prompt says, for the worker's
+  // screen (ADR 0017, step 4). Places: reply, session, bash, grep, write, tool, diffpath, failout (URL-encoded, past failureOut), file,
+  // filename, binary, commit, author, crash, iserror, shaped (a credential-shaped string that is no held value).
+  const m = /FAKE:leak ([a-z,]+) VAR=([A-Z_]+)/.exec(prompt);
+  const at = new Set((m?.[1] ?? '').split(','));
+  const v = process.env[m?.[2] ?? ''] ?? '';
+  const shaped = ['Qz7', 'aB3cD4eF5gH6iJ7kL8mN9'].join('');
+  const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  let n = 0;
+  const tool = (name, input, content = 'ok', isError = false) => {
+    const id = `l${++n}`;
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } });
+  };
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: process.cwd(), stdio: 'ignore' });
+  if (at.has('crash')) {
+    process.stderr.write(`boom ${v}\n`);
+    process.exit(3);
+  }
+  if (at.has('iserror')) {
+    process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: `rate limited ${v}`, session_id: 's-err' }));
+    process.exit(0);
+  }
+  if (at.has('commit')) g('commit', '-q', '--allow-empty', '-m', `work\n\n${v}`);
+  if (at.has('author')) g('commit', '-q', '--allow-empty', `--author=${v} <a@example.invalid>`, '-m', 'work');
+  if (at.has('bash')) tool('Bash', { command: `printenv X # ${v}` });
+  if (at.has('grep')) tool('Grep', { pattern: v });
+  if (at.has('write')) tool('Write', { file_path: `notes/${v}.txt` });
+  if (at.has('tool')) tool(`mcp__${v}`, {});
+  if (at.has('diffpath')) tool('Bash', { command: 'git diff' }, `diff --git a/${v}.txt b/${v}.txt\n`);
+  if (at.has('failout')) tool('Bash', { command: 'npm test' }, `npm error ${encodeURIComponent(v)}`, true);
+  if (at.has('file')) writeFileSync('leak.txt', `x=${v}\n`);
+  if (at.has('filename')) writeFileSync(`leak-${v}`, '');
+  if (at.has('binary')) writeFileSync('leak.bin', Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(v), Buffer.from([0, 255])]));
+  if (at.has('cleanfile')) writeFileSync('clean.txt', 'nothing to see\n');
+  const result = `did it${at.has('reply') ? ` ${v}` : ''}${at.has('shaped') ? ` ${shaped}` : ''}`;
+  line({ type: 'result', subtype: 'success', is_error: false, result, session_id: at.has('session') ? v : 's-leak', total_cost_usd: 0 });
 } else if (prompt.includes('FAKE:failsecret')) {
   // A failed command that printed a short secret it was handed (FAKE_PW), as `printenv` would: the worker must blank it in `out`.
   const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');

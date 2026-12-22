@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work step 1 (Telegram senders) is built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`) and 4 (the worker's screen) are built; the other steps are not yet.
 
 ## Context
 
@@ -193,6 +193,17 @@ gates took (ADR 0013). That is world-changing work failing closed and helpful wo
 split it across a reply and a file or across two commits, write it as character codes, compress it into a binary file, or send it in a
 registry request path. No rule list catches all of that, and this ADR does not pretend one does. The screen is a tripwire for accidents
 and simple attacks. The real fix for secrets is point 6: keep them out of the stage's reach.
+
+Built (order of work step 4): `plugins/worker-claude-code/src/screen.ts`, run by the in-process worker and by the remote client
+(`plugins/worker-gateway/src/client.ts`) before `POST /result`. It screens the payload about to be sent and, for a completed edit stage,
+the changes read by git from the folder: file names, added lines, binary files as their bytes, and the whole text of each commit the
+stage made (message and author), each commit's own diff included, since commits travel with the branch. The field allowlist is
+`STAGE_RESULT_FIELDS` in `@bulig/secret-scan`, and the note is `ScreenNote` there (`refused`, `kinds`, `fields`, plus `flagged` on a flag
+and `unchecked` when the screen threw or the changes could not be read, both refusals). The wire schema refuses a refusal that carries a
+result, evidence or a patch, and `pipeline-dev` keeps only the note of a refused stage, commits nothing and fails the job, wherever the
+note arrives. Shape hits: flagged on the next card (`SCREEN` block), and blanked only in a failed run's `error` (`evidence[].out` was
+already blanked); `result` is not blanked, because the pipeline parses it (`SCOPE:`, `VERDICT:`) and a camelCase file name with digits
+is a `random-string` hit, so blanking would break good scopes.
 
 ### 6. Take the Claude login out of the stage's reach
 

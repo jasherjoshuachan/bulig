@@ -5,6 +5,7 @@ import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText } from '@bulig/text';
+import { parseScreenNote, refusalError, screenLine } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { renderPrompt } from './prompts.ts';
@@ -199,7 +200,19 @@ export default definePlugin({
       // gate-promise: promises with no live job id behind them. Its own block, so it shows with or without gate-evidence.
       const promised = names.flatMap((name) => (outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).promises ?? []).map((u) => `${name}: ${u}`));
       const promises = promised.length ? clip(`PROMISES (stage text that promises later work with no live job id)\n${promised.join('\n')}`, 1000) : '';
-      return [evidence, promises].filter(Boolean).join('\n\n');
+      return [screenBlock(stages, names), evidence, promises].filter(Boolean).join('\n\n');
+    };
+
+    /**
+     * What the worker's screen flagged in the latest run of each named stage (ADR 0017 points 4 and 5): credential-shaped text, by kinds
+     * and places only, never the text. Built from the stored note, which parseScreenNote cleaned. It goes first on the card.
+     */
+    const screenBlock = (stages: Stage[], names: string[]): string => {
+      const rows = names.flatMap((name) => {
+        const note = parseScreenNote(outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).screen);
+        return note?.flagged ? [`${name}: ${screenLine(note)}`] : [];
+      });
+      return rows.length ? `SCREEN (credential-shaped text the worker's screen saw, by kind and place; look before you approve)\n${rows.join('\n')}` : '';
     };
     const withEvidence = (block: string, text: string) => (block ? `${block}\n\n${text}` : text);
 
@@ -806,11 +819,16 @@ export default definePlugin({
 
     ctx.on(resultEvent, (e) => {
       return guard(e.jobId, async () => {
-        const p = e.payload as { stage: string; result?: string; sessionId?: string; costUsd?: number; evidenceSummary?: unknown; evidenceLines?: unknown; unverified?: unknown; promises?: unknown };
+        const p = e.payload as { stage: string; result?: string; sessionId?: string; costUsd?: number; evidenceSummary?: unknown; evidenceLines?: unknown; unverified?: unknown; promises?: unknown; screen?: unknown };
         const s = e.jobId && await runningStage(e.jobId, p.stage);
         if (!e.jobId || !s) return;
+        // The worker's screen (ADR 0017 point 5). A refusal note carries no text and no patch: whatever else came with it is dropped,
+        // nothing is committed, and the attempt fails with only the note on record. The worker sends a refusal as stage.failed; this
+        // holds for one that arrives as a result too.
+        const note = parseScreenNote(p.screen);
+        if (note?.refused) return void (await refuse(e.jobId, s, p.stage, note));
         const result = p.result ?? '';
-        const out: StageOutput = { result, sessionId: p.sessionId, costUsd: p.costUsd };
+        const out: StageOutput = { result, sessionId: p.sessionId, costUsd: p.costUsd, ...(note && { screen: note }) };
         // What a gate found. Kept as short lines of text, whatever shape arrived.
         if (typeof p.evidenceSummary === 'string') {
           out.evidenceSummary = shortLine(p.evidenceSummary, 300);
@@ -879,14 +897,26 @@ export default definePlugin({
 
     ctx.on('stage.failed', (e) => {
       return guard(e.jobId, async () => {
-        const p = e.payload as { stage: string; error?: string };
+        const p = e.payload as { stage: string; error?: string; screen?: unknown };
         const s = e.jobId && await runningStage(e.jobId, p.stage);
         if (!e.jobId || !s) return;
+        const note = parseScreenNote(p.screen);
+        if (note?.refused) return void (await refuse(e.jobId, s, p.stage, note));
         const error = p.error ?? 'unknown';
-        await finish(s, 'failed', { error });
+        await finish(s, 'failed', { error, ...(note && { screen: note }) });
         await fail(e.jobId, `${p.stage} failed: ${error}`);
       });
     });
+
+    /**
+     * A stage the worker's screen refused (ADR 0017 point 5): a failed attempt whose record is only the note and an error made from it.
+     * The stage's own text, its error and anything else in the event are never kept, so nothing it wrote reaches a card, a PR or a reason.
+     */
+    async function refuse(jobId: string, s: Stage, stage: string, note: NonNullable<ReturnType<typeof parseScreenNote>>): Promise<void> {
+      const error = refusalError(note);
+      await finish(s, 'failed', { error, screen: note });
+      await fail(jobId, `${stage} failed: ${error}`);
+    }
 
     ctx.on('approval.granted', (e) => {
       return guard(e.jobId, async () => {

@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTelegramChannel } from '@bulig/channel-telegram';
+import { parseConfig as parseMonitorConfig } from '@bulig/monitor';
 import { SqliteStore } from '@bulig/core';
 import pipeline from '@bulig/pipeline-dev';
 import { definePlugin, type Plugin } from '@bulig/plugin-sdk';
@@ -17,8 +20,10 @@ const OWNER = 7001;
 const TOKEN_ENV = 'TEST_SERVE_TG_TOKEN';
 const dirs: string[] = [];
 const fakes: FakeTelegram[] = [];
+const servers: Server[] = [];
 afterEach(async () => {
   for (const f of fakes.splice(0)) await f.stop();
+  for (const srv of servers.splice(0)) await new Promise<void>((r) => srv.close(() => r()));
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   delete process.env[TOKEN_ENV];
 });
@@ -334,6 +339,68 @@ describe('bulig serve with its default plugin list', () => {
   });
 });
 
+/** A local site that answers every GET with `status`, and counts the requests. */
+async function site(status: number): Promise<{ url: string; hits: () => number }> {
+  let hits = 0;
+  const srv = createServer((_req, res) => {
+    hits++;
+    res.writeHead(status, { 'content-type': 'text/plain', connection: 'close' });
+    res.end('not ok');
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  servers.push(srv);
+  return { url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/health`, hits: () => hits };
+}
+
+describe('bulig serve with the monitor (ADR 0016 step 5)', () => {
+  /** The world's config with the real worker and github granted, and the monitor enabled with one HTTP check on `url`. */
+  async function monitorWorld(url: string, grantNet = true) {
+    const w = await world({ enabled: ['channel-telegram', 'worker-claude-code', 'github', 'pipeline-dev', 'monitor'] });
+    const cfgPath = join(w.cwd, 'bulig.config.json');
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    cfg.grants['worker-claude-code'] = ['claude.run', 'fs.worktree'];
+    cfg.grants.github = ['git.push', 'gh.pr'];
+    if (grantNet) cfg.grants.monitor = ['net.http'];
+    cfg.pluginConfig.monitor = { checks: [{ name: 'site', url, expectStatus: 200, everyMin: 60 }] };
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    return w;
+  }
+
+  it('serve loads the monitor from its own list, and Telegram posts the change', async () => {
+    const s503 = await site(503);
+    const w = await monitorWorld(s503.url);
+    // The built-in plugins are module singletons that keep state after a stop, so this case gets fresh modules.
+    vi.resetModules();
+    const { runCli: freshRunCli } = await import('../src/index.ts');
+    const out: string[] = [];
+    const err: string[] = [];
+    let stop: () => void = () => {};
+    const done = freshRunCli(['serve'], { out: (l) => out.push(l), err: (l) => err.push(l), cwd: w.cwd, home: w.home, onStop: (fn) => ((stop = fn), () => {}) });
+    await until(() => w.fake.texts(CHAT).some((t) => t.startsWith('monitor:')), 'the monitor post', 10000);
+    expect(w.fake.texts(CHAT).filter((t) => t.startsWith('monitor:'))).toEqual(['monitor: site ALERT (first check): answered 503, expected 200']);
+    expect(s503.hits()).toBe(1);
+    stop();
+    expect(await done).toBe(0);
+    expect(err).toEqual([]);
+    const store = new SqliteStore(w.dbPath);
+    const events = (await store.eventsAfter(0)).filter((e) => e.type === 'monitor.changed');
+    expect(events.map((e) => [e.source, e.payload])).toEqual([['monitor', { name: 'site', from: 'new', to: 'alert', detail: 'answered 503, expected 200' }]]);
+    await store.close();
+  }, 20000);
+
+  it('refuses to start a monitor with an HTTP check and no net.http grant, naming the capability', async () => {
+    const s503 = await site(503);
+    const w = await monitorWorld(s503.url, false);
+    vi.resetModules();
+    const { runCli: freshRunCli } = await import('../src/index.ts');
+    const err: string[] = [];
+    expect(await freshRunCli(['serve'], { out() {}, err: (l) => err.push(l), cwd: w.cwd, home: w.home, onStop: () => () => {} })).toBe(2);
+    expect(err.join('\n')).toMatch(/"monitor" was denied "net\.http"/);
+    expect(s503.hits()).toBe(0);
+    expect(existsSync(`${w.dbPath}.lock`)).toBe(false);
+  });
+});
+
 describe('the shipped example config', () => {
   it('loads, enables the Telegram channel, and grants it what it needs', () => {
     const root = mkdtempSync(join(tmpdir(), 'bulig-example-'));
@@ -361,5 +428,11 @@ describe('the shipped example config', () => {
     expect(config.grants.memory).toEqual(['memory.write', 'fs.export']);
     expect(config.pluginConfig.memory).toMatchObject({ exportDir: '~/.bulig/memory' });
     expect(config.pluginConfig['pipeline-dev']).toMatchObject({ recall: 'shadow' });
+    // The monitor (ADR 0016) ships off too: its grant and checks are there, they parse, and the only host is example.com.
+    expect(config.enabled).not.toContain('monitor');
+    expect(config.grants.monitor).toEqual(['net.http']);
+    const checks = parseMonitorConfig(config.pluginConfig.monitor);
+    expect(checks.map((c) => c.type)).toEqual(['http', 'idle', 'error']);
+    for (const c of checks) if (c.type === 'http') expect(new URL(c.url).hostname).toBe('example.com');
   });
 });

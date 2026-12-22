@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -541,6 +543,39 @@ describe('a config that also enables Telegram, used from the terminal', () => {
     for (const argv of [['approve', id, 'plan'], ['resume', id], ['deny', id]]) {
       const r = await w.run(...argv);
       expect(r.err, argv[0]).not.toMatch(/not registered/);
+    }
+  });
+
+  it('run leaves out the monitor the config enables for serve: no "not registered", and no check runs', async () => {
+    let hits = 0;
+    const srv = createServer((_req, res) => {
+      hits++;
+      res.writeHead(503, { connection: 'close' }).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/health`;
+      const w = world({
+        enabled: [...live, 'monitor'],
+        grants: {
+          'channel-cli': ['channel.send:terminal', 'approval.grant'],
+          'pipeline-dev': ['merge.request', 'jobs.write'],
+          'worker-claude-code': ['claude.run', 'fs.worktree'],
+          github: ['git.push', 'gh.pr'],
+          monitor: ['net.http'],
+        },
+        pluginConfig: { 'worker-claude-code': { claudeBin: FAKE_CLAUDE }, github: { ghBin: FAKE_GH, allowNoChecks: true }, monitor: { checks: [{ name: 'site', url }] } },
+      });
+      const run = await w.run('run', '--repo', w.repo, '--title', 'Add multiply function', '--issue', 'Add src/multiply.js');
+      expect(run.err).not.toMatch(/not registered|monitor/);
+      expect(run.out).toContain('approval needed: plan');
+      // A monitor that ran would have probed the site at once and recorded its first state (alert) in the log.
+      expect(hits).toBe(0);
+      const store = new SqliteStore(w.config.dbPath);
+      expect((await store.eventsAfter(0)).filter((e) => e.type.startsWith('monitor.'))).toEqual([]);
+      await store.close();
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
     }
   });
 

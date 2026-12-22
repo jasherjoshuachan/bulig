@@ -2,8 +2,9 @@
 
 Tells you when something changes: a site stops answering as expected, a running job goes quiet, or stages start failing. It is
 step 5 of [ADR 0016](../../docs/adr/0016-memory-monitors-and-reflections.md) (point 7). It reports and never acts: no cancel, no
-retry, no revert. The CLI does not ship this plugin yet, and no channel posts its events yet, so today it runs only where a host
-enables it.
+retry, no revert. `bulig serve` ships it off: add `monitor` to `enabled` and grant it `net.http` (see the root README,
+[Monitors](../../README.md#monitors-opt-in-serve-only)). One-off commands (`run`, `approve`, `deny`, `resume`) never load it.
+channel-telegram posts each `monitor.changed` to every allowed chat, in one line, and only when the event comes from this plugin.
 
 ## Checks
 

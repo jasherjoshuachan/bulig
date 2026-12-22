@@ -348,6 +348,23 @@ want "$w" InaccessiblePaths "$INACC"
 want "$w" BindReadOnlyPaths "$RES"
 if [ "$(value "$w" AssertPathExists | tr '\n' ' ')" = "/etc/bulig/watchdog.env /etc/bulig/pg-url " ]; then ok "$w fails loudly (Assert, not Condition) without its settings or the database URL"; else bad "$w asserts: $(value "$w" AssertPathExists)"; fi
 if ! grep -qE '^Condition' "$sd/$w"; then ok "$w never skips itself silently"; else bad "$w has a Condition"; fi
+# A rollback to a release from before the watchdog: the unit stays installed but current/ has no watchdog.sh. ExecCondition skips the run (exit 1)
+# with a line that says why; with the script there it passes silently. Run the unit's own condition against a throwaway folder.
+cond="$(value "$w" ExecCondition)"
+exe="$(value "$w" ExecStart)"
+exe="${exe% %i}"
+case "$cond" in "/bin/sh -c 'test -f $exe || "*"; exit 1; }'") ok "$w checks for the same script its ExecStart runs ($exe) before it starts" ;; *) bad "$w ExecCondition: $cond" ;; esac
+inner="${cond#/bin/sh -c \'}"
+inner="${inner%\'}"
+fake="$work/rollback/usr/local/lib/bulig/current"
+mkdir -p "$fake"
+inner_fake="${inner//$exe/$fake/watchdog.sh}"
+sh -c "$inner_fake" >"$work/cond.out" 2>&1; r=$?
+if [ "$r" = 1 ] && grep -qF "bulig-watchdog: SKIPPED: the live release has no watchdog.sh" "$work/cond.out" && grep -qF "systemctl disable --now bulig-watchdog.timer" "$work/cond.out"; then ok "with no watchdog.sh in current/ the run is skipped (exit 1, not a failure) with a line that says why and how to turn the timer off"; else bad "missing script: exit $r: $(cat "$work/cond.out")"; fi
+: >"$fake/watchdog.sh"
+sh -c "$inner_fake" >"$work/cond.out" 2>&1; r=$?
+if [ "$r" = 0 ] && [ ! -s "$work/cond.out" ]; then ok "with the script there the condition passes and says nothing"; else bad "script present: exit $r: $(cat "$work/cond.out")"; fi
+case "$inner" in *'$'* | *%*) bad "$w ExecCondition has a \$ or % that systemd would expand" ;; *) ok "$w ExecCondition has nothing systemd would expand (\$ or %)" ;; esac
 want bulig-watchdog.timer OnCalendar "*:0/5"
 want bulig-watchdog.timer Unit bulig-watchdog@check.service
 want bulig-watchdog.timer WantedBy timers.target

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createKernel, LeaseHeldError, PostgresStore, SqliteStore, StoreBrokenError, type Store } from '../src/index.ts';
 import type { Plugin } from '@bulig/plugin-sdk';
 import { manifest, tempDb } from './helpers.ts';
@@ -384,3 +384,38 @@ for (const adapter of ADAPTERS) {
     });
   });
 }
+
+describe("the kernel's wait for another kernel's lease", () => {
+  it('gives up when leaseWaitMs runs out, not up to a second after it (order forced)', async () => {
+    // Every try is refused by a lease that runs out a minute from now, so between tries the kernel takes its longest pause, one
+    // second. The log says it waits "at most" leaseWaitMs, so that pause must be cut to what is left of the wait. Before, a
+    // 150 ms wait slept the whole second and gave up only then. The clocks are fake and the store answers at once, so the order
+    // is fixed and not left to timing. The store is the same on every adapter here, so this runs once.
+    let tries = 0;
+    const store = new SqliteStore(tempDb());
+    const refusing = withLease(store, {
+      acquireLease: async () => {
+        tries++;
+        throw new LeaseHeldError('kernel-a', new Date(Date.now() + 60_000));
+      },
+    });
+    const spy = spyLogger();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const k = createKernel({ store: refusing, plugins: [], enabled: [], logger: spy.logger, leaseHolder: 'kernel-b', leaseTtlMs: 5_000, leaseHeartbeatMs: 1_000, leaseWaitMs: 150 });
+      cleanups.push(() => k.stop());
+      let outcome: unknown = 'still waiting';
+      const started = k.start().then(
+        () => (outcome = 'started'),
+        (e: unknown) => (outcome = e),
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(outcome).toBeInstanceOf(LeaseHeldError);
+      expect(tries).toBe(2); // the first try, and one more as the wait ran out
+      expect(spy.warns.join('\n')).toMatch(/at most 150 ms/);
+      await started;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

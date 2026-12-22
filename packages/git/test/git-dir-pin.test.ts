@@ -2,9 +2,9 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { changedPathsSince, checkGitPin, git, GitDirError, kernelGit, pinGitDir, type GitPin } from '../src/index.ts';
+import { changedPathsSince, checkGitPin, git, GitDirError, gitConfigEnv, HARDENING, kernelGit, pinGitDir, readGitDir, stageConfigUse, type GitPin } from '../src/index.ts';
 
 // The review of #157, finding 1: a stage can write to its folder, and a worktree's `.git` is a file in that folder. These tests plant
 // each way a repository can make git run a program, in config the stage could write, and check that the kernel's git runs none of
@@ -213,7 +213,7 @@ describe('config a stage could write: each way it could make git run a program',
     expect(t.marks()).toEqual([]);
   });
 
-  it('diff driver: textconv and command (diff, log -p, show)', async () => {
+  it('diff driver: textconv and command (diff, log -p, show) are refused', async () => {
     const t = plainRepo();
     cfg(t.dir, 'diff.d.textconv', t.prog('textconv'), 'diff.d.command', t.prog('diff-command'));
     writeFileSync(join(t.dir, '.gitattributes'), '*.txt diff=d\n');
@@ -227,9 +227,14 @@ describe('config a stage could write: each way it could make git run a program',
     expect(t.marks()).toContain('textconv');
     t.clear();
     writeFileSync(join(t.dir, 'a.txt'), 'three\n');
+    await expect(pinGitDir(t.dir)).rejects.toMatchObject({ problem: 'config' });
+    // Even a pin taken before the stage set them: every pinned call reads the config again.
+    plain(t.dir, 'config', '--unset', 'diff.d.textconv');
+    plain(t.dir, 'config', '--unset', 'diff.d.command');
     const pin = await pinGitDir(t.dir);
+    cfg(t.dir, 'diff.d.textconv', t.prog('textconv'), 'diff.d.command', t.prog('diff-command'));
     for (const args of [['diff'], ['log', '-p'], ['show', 'HEAD'], ['diff-tree', '-p', '-r', 'HEAD'], ['format-patch', '--stdout', '-1']]) {
-      expect((await git(pin, args)).code, args.join(' ')).toBe(0);
+      await expect(git(pin, args), args.join(' ')).rejects.toMatchObject({ problem: 'config' });
     }
     expect(t.marks()).toEqual([]);
   });
@@ -300,7 +305,7 @@ describe('config a stage could write: each way it could make git run a program',
     expect(t.marks()).toEqual([]);
   });
 
-  it('credential helper: a local call clears it, and a remote call refuses config the stage could write', async () => {
+  it('credential helper: refused for a local call and a remote call alike', async () => {
     const t = plainRepo();
     // A server that asks for a password, so git asks the credential helper.
     const server = createServer((_req, res) => {
@@ -314,14 +319,15 @@ describe('config a stage could write: each way it could make git run a program',
     await naiveAsync(t.dir, 'ls-remote', 'origin');
     expect(t.marks()).toContain('credential-helper');
     t.clear();
+    plain(t.dir, 'config', '--unset', 'credential.helper');
     const pin = await pinGitDir(t.dir);
-    await git(pin, ['ls-remote', 'origin']);
-    expect(t.marks()).toEqual([]);
+    cfg(t.dir, 'credential.helper', `!${t.prog('credential-helper')}`);
+    await expect(git(pin, ['ls-remote', 'origin'])).rejects.toMatchObject({ problem: 'config' });
     await expect(git(pin, ['ls-remote', 'origin'], { ambientConfig: true })).rejects.toMatchObject({ problem: 'config' });
     expect(t.marks()).toEqual([]);
   });
 
-  it('include and includeIf of a config file the stage wrote', async () => {
+  it('include and includeIf in config the stage could write are refused', async () => {
     const t = plainRepo();
     writeFileSync(join(t.dir, 'stage.cfg'), `[filter "inc"]\n\tclean = ${t.prog('include-clean')}\n`);
     writeFileSync(join(t.root, 'cond.cfg'), `[filter "cond"]\n\tclean = ${t.prog('includeif-clean')}\n`);
@@ -333,8 +339,7 @@ describe('config a stage could write: each way it could make git run a program',
     expect(t.marks()).toEqual(expect.arrayContaining(['include-clean', 'includeif-clean']));
     plain(t.dir, 'reset', '-q');
     t.clear();
-    const pin = await pinGitDir(t.dir);
-    expect((await git(pin, ['add', '-A'])).code).toBe(0);
+    await expect(pinGitDir(t.dir)).rejects.toMatchObject({ problem: 'config' });
     expect(t.marks()).toEqual([]);
   });
 
@@ -442,5 +447,212 @@ describe('kernelGit with a pin', () => {
     expect(args.slice(0, 2)).toEqual([`--git-dir=${pin.gitDir}`, `--work-tree=${pin.workTree}`]);
     expect(args).toContain('filter.x.clean=');
     expect(pin.gitDir).toBe(join(pin.commonDir, 'worktrees', 'job'));
+  });
+});
+
+// The review of #159: git 2.54 runs hooks a config file names (`hook.<name>.event` and `hook.<name>.command`), and core.hooksPath does
+// not stop them. Config a stage could write may not name one at all, and a trusted one is switched off by name on every pinned call.
+const GIT_KEYS = execFileSync('git', ['help', '--config'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+/** This git runs config hooks. The controls need it; the refusals do not (git config lists any key, known or not). */
+const CONFIG_HOOKS = GIT_KEYS.includes('hook.<friendly-name>.command');
+
+/** A program that writes `name:` and whatever GH_TOKEN it was given to the marker. */
+function tokenProg(t: ReturnType<typeof setup>, name: string) {
+  const p = join(t.root, `hook-${name}`);
+  writeFileSync(p, `#!/bin/sh\necho "${name}:$GH_TOKEN" >> "${t.marker}"\ncat >/dev/null\nexit 0\n`);
+  chmodSync(p, 0o755);
+  return p;
+}
+const hookConfig = (hooks: Record<string, string>) => Object.entries(hooks).map(([event, cmd]) => `[hook "h-${event}"]\n\tevent = ${event}\n\tcommand = ${cmd}\n`).join('');
+
+describe('hooks a config file names', () => {
+  /** A job worktree whose per-worktree config (which a stage could write) names a pre-commit and a reference-transaction hook. */
+  function hooked() {
+    const t = worktree();
+    cfg(t.repo, 'extensions.worktreeConfig', 'true');
+    const gitDir = join(t.repo, '.git', 'worktrees', 'job');
+    const plant = () => writeFileSync(join(gitDir, 'config.worktree'), hookConfig({ 'pre-commit': tokenProg(t, 'pre-commit'), 'reference-transaction': tokenProg(t, 'reference-transaction') }));
+    return { ...t, gitDir, plant };
+  }
+
+  it.skipIf(!CONFIG_HOOKS)('control: plain git runs pre-commit and reference-transaction hooks from per-worktree config, core.hooksPath or not', () => {
+    const t = hooked();
+    t.plant();
+    writeFileSync(join(t.wt, 'a.txt'), 'two\n');
+    naive(t.wt, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'naive');
+    expect(t.marks()).toEqual(expect.arrayContaining(['pre-commit:', 'reference-transaction:']));
+  });
+
+  it('a pinned commit or ref update refuses per-worktree config that names a hook, and runs none', async () => {
+    const t = hooked();
+    const pin = await pinGitDir(t.wt);
+    t.plant();
+    writeFileSync(join(t.wt, 'a.txt'), 'two\n');
+    await expect(git(pin, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'kernel'])).rejects.toMatchObject({ problem: 'config' });
+    await expect(git(pin, ['update-ref', 'refs/heads/other', t.base])).rejects.toMatchObject({ problem: 'config' });
+    await expect(checkGitPin(pin)).rejects.toMatchObject({ problem: 'config' });
+    expect(t.marks()).toEqual([]);
+    expect(plain(t.repo, 'rev-parse', 'job')).toBe(t.base);
+  });
+
+  it('a hook named in a plain repository\'s own config, or in a file in the folder that trusted config includes, is refused', async () => {
+    const p = plainRepo();
+    cfg(p.dir, 'hook.lint.event', 'pre-commit', 'hook.lint.command', tokenProg(p, 'plain-repo'));
+    await expect(pinGitDir(p.dir)).rejects.toMatchObject({ problem: 'config' });
+    const t = worktree();
+    writeFileSync(join(t.wt, 'in-folder.cfg'), hookConfig({ 'pre-commit': tokenProg(t, 'included') }));
+    cfg(t.repo, 'include.path', join(t.wt, 'in-folder.cfg'));
+    await expect(pinGitDir(t.wt)).rejects.toMatchObject({ problem: 'config' });
+    expect([...p.marks(), ...t.marks()]).toEqual([]);
+  });
+
+  it('a hook in trusted config (the repository\'s own) is switched off by name on a pinned call, dotted names too', async () => {
+    const t = worktree();
+    cfg(t.repo, 'hook.trusted.event', 'pre-commit', 'hook.trusted.command', tokenProg(t, 'trusted'));
+    cfg(t.repo, 'hook.a.Dotted.event', 'pre-commit', 'hook.a.Dotted.command', tokenProg(t, 'dotted'));
+    if (CONFIG_HOOKS) {
+      writeFileSync(join(t.wt, 'a.txt'), 'naive\n');
+      naive(t.wt, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'naive');
+      expect(t.marks()).toEqual(expect.arrayContaining(['trusted:', 'dotted:']));
+      t.clear();
+    }
+    const pin = await pinGitDir(t.wt);
+    writeFileSync(join(t.wt, 'a.txt'), 'kernel\n');
+    expect((await git(pin, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'kernel'])).code).toBe(0);
+    expect(t.marks()).toEqual([]);
+  });
+
+  it('pre-push on a push that carries GH_TOKEN: a per-worktree hook refuses the push, a hook in the user\'s global config is switched off', async () => {
+    const t = hooked();
+    const bare = join(t.root, 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    plain(t.repo, 'remote', 'add', 'origin', bare);
+    const canary = 'ghs_canary_pre_push';
+    writeFileSync(join(t.gitDir, 'config.worktree'), hookConfig({ 'pre-push': tokenProg(t, 'pre-push') }));
+    if (CONFIG_HOOKS) {
+      execFileSync('git', ['push', '-q', 'origin', 'job:control'], { cwd: t.wt, env: { ...env, GH_TOKEN: canary }, stdio: 'ignore' });
+      expect(t.marks()).toContain(`pre-push:${canary}`);
+      t.clear();
+    }
+    const pin = await pinGitDir(t.wt).catch((e: unknown) => e);
+    expect(pin).toMatchObject({ problem: 'config' });
+    // A pin taken before the stage planted the hook: the push itself refuses.
+    rmSync(join(t.gitDir, 'config.worktree'));
+    const early = await pinGitDir(t.wt);
+    writeFileSync(join(t.gitDir, 'config.worktree'), hookConfig({ 'pre-push': tokenProg(t, 'pre-push') }));
+    const home = join(t.root, 'home');
+    mkdirSync(home);
+    const pushEnv = { ...process.env, HOME: home, GH_TOKEN: canary };
+    await expect(git(early, ['push', '-q', 'origin', 'job'], { ambientConfig: true, baseEnv: pushEnv })).rejects.toMatchObject({ problem: 'config' });
+    expect(t.marks()).toEqual([]);
+    expect(plain(bare, 'branch', '--list', 'job')).toBe('');
+    // The machine user's global config is trusted, but a hook there still does not run with the token on a pinned call.
+    rmSync(join(t.gitDir, 'config.worktree'));
+    writeFileSync(join(home, '.gitconfig'), hookConfig({ 'pre-push': tokenProg(t, 'global') }));
+    if (CONFIG_HOOKS) {
+      execFileSync('git', ['push', '-q', 'origin', 'job:control2'], { cwd: t.wt, env: { ...process.env, HOME: home, GH_TOKEN: canary, GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' });
+      expect(t.marks()).toContain(`global:${canary}`);
+      t.clear();
+    }
+    expect((await git(early, ['push', '-q', 'origin', 'job'], { ambientConfig: true, baseEnv: pushEnv })).code).toBe(0);
+    expect(t.marks()).toEqual([]);
+    expect(plain(bare, 'rev-parse', 'job')).toBe(t.base);
+  });
+});
+
+describe('every config key this git knows', () => {
+  const concrete = (k: string) => k.replace(/<[^>]+>/g, 'x').replace(/\*/g, 'x');
+  /** Words in a key that name a program, a command, a file to read or a place to connect through. */
+  const RUNS = /command|program|helper|cmd|driver|textconv|tool|editor|pager|hook|proxy|askpass|fsmonitor|alias|pack|exec|browser|(?<!quote)path|include|external|ssh|file$|dir$|url\.|insteadof/i;
+  /** Every key of `git help --config` that config a stage could write may set as plain data. A new one is a reviewed change. */
+  const REVIEWED_DATA = new Set([
+    'branch.<name>.merge', 'branch.<name>.pushRemote', 'branch.<name>.rebase', 'branch.<name>.remote',
+    'core.autocrlf', 'core.bare', 'core.checkStat', 'core.eol', 'core.fileMode', 'core.ignoreCase', 'core.logAllRefUpdates', 'core.precomposeUnicode',
+    'core.quotePath', 'core.repositoryFormatVersion', 'core.safecrlf', 'core.sparseCheckout', 'core.sparseCheckoutCone', 'core.symlinks', 'core.trustctime',
+    'diff.<driver>.binary', 'diff.<driver>.wordRegex', 'diff.<driver>.xfuncname', 'index.sparse', 'init.defaultBranch', 'merge.<driver>.name',
+    'merge.<driver>.recursive', 'remote.<name>.fetch', 'remote.<name>.mirror', 'remote.<name>.prune', 'remote.<name>.push', 'remote.<name>.pushurl',
+    'remote.<name>.tagOpt', 'remote.<name>.url', 'user.email', 'user.name',
+  ]);
+
+  it('git lists its keys, hooks among them when it runs config hooks', () => {
+    expect(GIT_KEYS.length).toBeGreaterThan(500);
+    if (CONFIG_HOOKS) expect(GIT_KEYS).toEqual(expect.arrayContaining(['hook.<friendly-name>.command', 'hook.<friendly-name>.event', 'hook.<friendly-name>.enabled']));
+  });
+
+  it('none that names a program is let through as data, and every data key is one a person reviewed', () => {
+    for (const key of GIT_KEYS) {
+      const use = stageConfigUse(concrete(key));
+      if (RUNS.test(concrete(key))) expect(use, key).not.toBe('data');
+      if (use === 'data') expect(REVIEWED_DATA, key).toContain(key);
+      if (use === 'overridden') expect(HARDENING.map((kv) => kv.slice(0, kv.indexOf('=')).toLowerCase()), key).toContain(key.toLowerCase());
+    }
+  });
+
+  it('the keys known to run a program, in this git or an older or newer one, are refused, blanked or overridden', () => {
+    const known = [
+      'hook.x.command', 'hook.x.event', 'hook.x.enabled', 'alias.x', 'alias.x.command', 'core.alternateRefsCommand', 'gc.recentObjectsHook',
+      'uploadpack.packObjectsHook', 'trailer.x.cmd', 'trailer.x.command', 'gpg.ssh.defaultKeyCommand', 'gpg.ssh.program', 'gpg.x509.program',
+      'pager.log', 'credential.helper', 'credential.https://x.helper', 'core.gitProxy', 'remote.x.uploadpack', 'remote.x.receivepack', 'remote.x.vcs',
+      'remote.x.proxy', 'http.proxy', 'url.x.insteadOf', 'url.x.pushInsteadOf', 'diff.external', 'diff.x.textconv', 'diff.x.command', 'include.path',
+      'includeIf.gitdir:x.path', 'submodule.x.update', 'core.worktree', 'core.attributesFile', 'core.excludesFile', 'sendemail.toCmd',
+      'difftool.x.cmd', 'mergetool.x.cmd', 'man.x.cmd', 'web.browser', 'filter.x.process', 'filter.x.required', 'lfs.customtransfer.x.path',
+    ];
+    for (const key of known) expect(['refuse', 'blank'], key).toContain(stageConfigUse(key));
+    for (const key of ['core.hooksPath', 'core.fsmonitor', 'core.sshCommand', 'core.pager', 'core.editor', 'sequence.editor', 'gpg.program']) {
+      expect(stageConfigUse(key), key).toBe('overridden');
+    }
+  });
+});
+
+describe('gh and anything else that runs git itself', () => {
+  it('gets HARDENING and the pin\'s settings as GIT_CONFIG_COUNT variables, which git obeys over every config file', async () => {
+    const t = worktree();
+    cfg(t.repo, 'hook.trusted.event', 'pre-commit', 'hook.trusted.command', tokenProg(t, 'trusted'), 'core.pager', tokenProg(t, 'pager'));
+    const e = gitConfigEnv(['hook.trusted.enabled=false']);
+    expect(Number(e.GIT_CONFIG_COUNT)).toBe(HARDENING.length + 1);
+    const got = execFileSync('git', ['config', 'hook.trusted.enabled'], { cwd: t.wt, env: { ...env, ...e }, encoding: 'utf8' }).trim();
+    expect(got).toBe('false');
+    expect(execFileSync('git', ['config', 'core.pager'], { cwd: t.wt, env: { ...env, ...e }, encoding: 'utf8' }).trim()).toBe('cat');
+    writeFileSync(join(t.wt, 'a.txt'), 'two\n');
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'via env'], { cwd: t.wt, env: { ...env, ...e }, stdio: 'ignore' });
+    expect(t.marks()).toEqual([]);
+  });
+});
+
+describe('a job folder pinned from its repository (no earlier pin)', () => {
+  /** What a stage could do if it could write the repository's worktrees folder: an entry of its own that names the folder back. */
+  function stageMadeEntry(t: ReturnType<typeof worktree>) {
+    const entry = join(t.repo, '.git', 'worktrees', 'stage-made');
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(join(entry, 'commondir'), '../..\n');
+    writeFileSync(join(entry, 'gitdir'), `${join(t.wt, '.git')}\n`);
+    writeFileSync(join(entry, 'HEAD'), `${t.base}\n`);
+    writeFileSync(join(t.wt, '.git'), `gitdir: ${entry}\n`);
+    return entry;
+  }
+
+  it('control: a stage-made entry passes the layout checks alone (in the worktrees folder, names the folder back)', async () => {
+    const t = worktree();
+    const entry = stageMadeEntry(t);
+    const found = await readGitDir(realpathSync(t.wt));
+    expect(found.gitDir).toBe(realpathSync(entry));
+    expect(dirname(found.gitDir)).toBe(join(found.commonDir, 'worktrees'));
+  });
+
+  it('is refused while the entry git made still names the folder: two entries claim it', async () => {
+    const t = worktree();
+    stageMadeEntry(t);
+    await expect(pinGitDir(t.wt)).rejects.toMatchObject({ problem: 'changed' });
+  });
+
+  it('with the git directory recorded when the worktree was made, only that one is accepted', async () => {
+    const t = worktree();
+    const recorded = (await pinGitDir(t.wt)).gitDir;
+    await expect(pinGitDir(t.wt, { expectGitDir: recorded })).resolves.toMatchObject({ gitDir: recorded });
+    stageMadeEntry(t);
+    // Even if the real entry stopped naming the folder, so only one entry claims it, the record still refuses.
+    writeFileSync(join(recorded, 'gitdir'), `${join(t.root, 'elsewhere', '.git')}\n`);
+    mkdirSync(join(t.root, 'elsewhere'));
+    await expect(pinGitDir(t.wt, { expectGitDir: recorded })).rejects.toMatchObject({ problem: 'changed' });
   });
 });

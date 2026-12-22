@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 // WHERE A WORK FOLDER'S GIT DIRECTORY IS, FIXED BEFORE A STAGE RUNS (the review of #157, finding 1).
@@ -124,9 +124,11 @@ export async function readGitDir(wt: string): Promise<Omit<GitPin, 'workTree' | 
 /**
  * Pin a work folder's git directory without running git. With `repo` (default: the repository of a `<repo>/.worktrees/<id>` folder),
  * the folder must be one of that repository's linked worktrees: its `.git` must point into the repository's own `worktrees/` folder,
- * whatever a stage wrote. Without one, `.git` is trusted as it is now: call it before the stage runs.
+ * whatever a stage wrote, and exactly one entry there may name the folder back (a stage that made a second one could otherwise pass
+ * its own git directory off as the real one). With `expectGitDir` (the git directory recorded when git made the worktree), `.git` must
+ * lead there and nowhere else. Without either, `.git` is trusted as it is now: call it before the stage runs.
  */
-export async function readPin(workTree: string, opts: { repo?: string } = {}): Promise<GitPin> {
+export async function readPin(workTree: string, opts: { repo?: string; expectGitDir?: string } = {}): Promise<GitPin> {
   let wt: string;
   try {
     wt = await realpath(workTree);
@@ -134,6 +136,10 @@ export async function readPin(workTree: string, opts: { repo?: string } = {}): P
     throw new GitDirError('absent', 'the folder is not there');
   }
   const found = await readGitDir(wt);
+  if (opts.expectGitDir !== undefined) {
+    const expected = await realpath(opts.expectGitDir).catch(() => resolve(opts.expectGitDir!));
+    if (found.gitDir !== expected) throw new GitDirError('changed', ".git does not point at the git directory recorded when the worktree was made");
+  }
   const repo = opts.repo ?? layoutRepo(workTree);
   if (repo !== undefined) {
     let trusted: string;
@@ -145,8 +151,27 @@ export async function readPin(workTree: string, opts: { repo?: string } = {}): P
     if (found.commonDir !== trusted || dirname(found.gitDir) !== join(trusted, 'worktrees')) {
       throw new GitDirError('changed', ".git does not point into the job's repository");
     }
+    if ((await worktreeEntriesNaming(join(trusted, 'worktrees'), wt)) !== 1) {
+      throw new GitDirError('changed', "more than one of the repository's worktree entries names the folder, so the one git made cannot be told");
+    }
   }
   return { workTree: wt, ...found, inside: isWithin(found.gitDir, wt) || isWithin(found.commonDir, wt) };
+}
+
+/** How many entries in a repository's `worktrees/` folder name `wt` (a real path) as their worktree. An unreadable entry names nothing. */
+async function worktreeEntriesNaming(worktrees: string, wt: string): Promise<number> {
+  let count = 0;
+  for (const name of await readdir(worktrees).catch(() => [] as string[])) {
+    const entry = join(worktrees, name);
+    try {
+      const back = await smallFile(join(entry, 'gitdir'));
+      if (back === undefined) continue;
+      if ((await realpath(dirname(resolve(entry, oneLine(back, 'gitdir'))))) === wt) count++;
+    } catch {
+      // not a worktree entry that names a folder that exists
+    }
+  }
+  return count;
 }
 
 /** Throws GitDirError('changed') unless `.git` still says what it said when `pin` was made, and still leads to the same directories. */

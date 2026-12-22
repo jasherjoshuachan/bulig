@@ -75,7 +75,7 @@ describe('changedPathsSince', () => {
     expect(run(dir, 'status', '--porcelain')).toBe(statusBefore);
   });
 
-  it('is not changed by a diff driver, a textconv or diff.external in the folder\'s own config', async () => {
+  it('refuses a folder whose own config names a diff driver, a textconv or diff.external, and runs none of them', async () => {
     const { root, dir, base } = repo();
     const marker = join(root, 'ran');
     const script = join(root, 'driver.sh');
@@ -86,8 +86,8 @@ describe('changedPathsSince', () => {
     run(dir, 'config', 'diff.evil.command', script);
     writeFileSync(join(dir, '.git/info/attributes'), '*.ts diff=evil\n');
     writeFileSync(join(dir, 'src/a.ts'), 'export const a = 5;\n');
-    const r = await changedPathsSince(dir, base);
-    expect(r.paths).toEqual(['src/a.ts']);
+    // The folder's `.git` is inside it, so its config is config a stage could write: only plain data may be set there.
+    await expect(changedPathsSince(dir, base)).rejects.toMatchObject({ problem: 'config' });
     expect(() => readFileSync(marker)).toThrow();
   });
 

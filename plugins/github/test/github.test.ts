@@ -2519,7 +2519,7 @@ describe('a job worktree whose .git a stage repointed (the review of #157, findi
     const t = await tampered();
     t.h.fire(ask, payload(t));
     const failed = (await t.h.waitFor(answer)).payload as { error: string };
-    expect(failed.error).toMatch(/refusing to run git in the job folder: \.git does not point into the job's repository/);
+    expect(failed.error).toMatch(/refusing to run git in the job folder: \.git does not point at the git directory recorded when the worktree was made/);
     expect(existsSync(t.marker)).toBe(false);
     expect(t.h.calls()).toEqual([]);
     expect(git(t.h.origin, 'branch', '--list', 'bulig/repoint-1')).toBe('');
@@ -2542,5 +2542,62 @@ describe('a job worktree whose .git a stage repointed (the review of #157, findi
     const calls = h.calls() as { gitDir?: string | null }[];
     expect(calls.length).toBeGreaterThan(0);
     for (const c of calls) expect(c.gitDir).toBe(real);
+  });
+});
+
+describe('a job worktree whose config names a hook, or whose git directory a stage made (the review of #159)', () => {
+  const tokenHook = (root: string, marker: string, name: string) => {
+    const p = join(root, `hook-${name}`);
+    writeFileSync(p, `#!/bin/sh\necho "${name}:$GH_TOKEN" >> "${marker}"\ncat >/dev/null\nexit 0\n`);
+    chmodSync(p, 0o755);
+    return p;
+  };
+
+  it('pr.requested is refused before the push and before gh when per-worktree config names a pre-push hook: the token is never seen', async () => {
+    process.env.TEST_GH_TOKEN = 'tok-secret-prepush';
+    const h = await setup({ tokenEnv: 'TEST_GH_TOKEN' });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/hook-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const marker = join(h.root, 'hook-ran.log');
+    git(h.repo, 'config', 'extensions.worktreeConfig', 'true');
+    const gitDir = join(h.repo, '.git', 'worktrees', h.job.id);
+    const hooks = ['pre-push', 'reference-transaction', 'post-checkout'].map((ev) => `[hook "h-${ev}"]\n\tevent = ${ev}\n\tcommand = ${tokenHook(h.root, marker, ev)}\n`).join('');
+    writeFileSync(join(gitDir, 'config.worktree'), hooks);
+    h.fire('pr.requested', { cwd, branch: 'bulig/hook-1', title: 't', body: 'b', expectSha: sha });
+    const failed = (await h.waitFor('pr.failed')).payload as { error: string };
+    expect(failed.error).toMatch(/hook\.h-pre-push\.(event|command)/);
+    expect(existsSync(marker)).toBe(false);
+    expect(h.calls()).toEqual([]);
+    expect(git(h.origin, 'branch', '--list', 'bulig/hook-1')).toBe('');
+  });
+
+  it('gh gets the kernel\'s git settings, and every hook trusted config names switched off, through GIT_CONFIG_COUNT', async () => {
+    const h = await setup();
+    git(h.repo, 'config', 'hook.trusted.event', 'post-checkout');
+    git(h.repo, 'config', 'hook.trusted.command', 'true');
+    await openPr(h, 'bulig/gh-env-1');
+    const calls = h.calls() as { gitDir?: string | null; gitConfig?: string[] }[];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.gitConfig).toEqual(expect.arrayContaining(['core.hooksPath=/dev/null', 'core.fsmonitor=false', 'hook.trusted.enabled=false']));
+  });
+
+  it('a git directory a stage made under the repository\'s worktrees folder is refused: only the one recorded at creation is accepted', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/made-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const real = join(h.repo, '.git', 'worktrees', h.job.id);
+    const made = join(h.repo, '.git', 'worktrees', 'stage-made');
+    mkdirSync(made);
+    writeFileSync(join(made, 'commondir'), '../..\n');
+    writeFileSync(join(made, 'gitdir'), `${join(cwd, '.git')}\n`);
+    writeFileSync(join(made, 'HEAD'), `${git(cwd, 'rev-parse', 'HEAD')}\n`);
+    writeFileSync(join(cwd, '.git'), `gitdir: ${made}\n`);
+    // Even with the real entry no longer naming the folder, so that only the stage's entry claims it.
+    writeFileSync(join(real, 'gitdir'), `${join(h.root, 'gone', '.git')}\n`);
+    mkdirSync(join(h.root, 'gone'));
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    const failed = (await h.waitFor('commit.failed')).payload as { error: string };
+    expect(failed.error).toMatch(/the git directory recorded when the worktree was made/);
   });
 });

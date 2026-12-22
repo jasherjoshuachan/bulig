@@ -1104,6 +1104,8 @@ export interface InstallOptions {
   runner?: InstallRunner | undefined;
   onSpawn?: ((child: ChildProcess) => () => void) | undefined;
   log?: { info(line: string): void; warn(line: string): void } | undefined;
+  /** The folder's git directory, pinned before the stage (gitPinBeforeRun). Without one it is pinned here, from the folder as it is now. */
+  pin?: GitPin | undefined;
 }
 /**
  * What happened. `why` is a short fixed phrase and `note` is the one sentence put at the end of the stage's prompt. Both are built from fixed
@@ -1455,7 +1457,9 @@ export async function installPackages(cwd: string, opts: InstallOptions = {}): P
     const refusal = checkInstallFiles(pkg.text, lock.text, allowedInstallHosts(opts.allowDomains));
     if (refusal) return refuse(refusal.why, 'warn', refusal.detail);
     // Exit 0 and nothing else: 1 is "not ignored", 128 is "not a git folder" or "beyond a symbolic link".
-    const ignored = await git(cwd, ['check-ignore', '-q', '--', 'node_modules/.package-lock.json']).catch(() => undefined);
+    // Asked through the folder's pinned git directory, like every other git call in a folder a stage writes to.
+    const pin = opts.pin ?? (await pinGitDir(cwd).catch(() => undefined));
+    const ignored = pin ? await git(pin, ['check-ignore', '-q', '--', 'node_modules/.package-lock.json']).catch(() => undefined) : undefined;
     if (!ignored || ignored.code !== 0) return refuse('git could not confirm node_modules is ignored');
 
     dir = realpathSync(mkdtempSync(join(tmpdir(), NPM_CACHE_PREFIX)));
@@ -1730,6 +1734,7 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
           let stageReq: StageRequest = req;
           {
             const installed = await installPackages(req.cwd, {
+              pin,
               enabled: cfg.installPackages,
               timeoutMs: cfg.installTimeoutMs,
               allowDomains: cfg.allowDomains,

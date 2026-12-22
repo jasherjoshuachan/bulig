@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
 import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
 import { readCredential } from '@bulig/credentials';
-import { GitDirError, kernelGit, pinGitDir, pinnedConfig, type GitPin } from '@bulig/git';
+import { DROPPED_ENV as GH_DROPPED_ENV, GitDirError, gitConfigEnv, kernelGit, pinGitDir, pinnedConfig, type GitPin } from '@bulig/git';
 import { exec, type ExecResult } from './exec.ts';
 import { onDeployRequested } from './deploy.ts';
 import { onRevertRequested } from './revert.ts';
@@ -352,19 +352,41 @@ export default definePlugin({
       const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv, pin: where, config });
       return exec(git, cmd.args, { cwd: where.workTree, env: cmd.env });
     };
-    // gh runs git itself (to find the repository from its remotes, to look at the worktree). In a job worktree it is told the pinned git
-    // directory, so it never reads a `.git` file a stage could have rewritten either.
-    const runGh = (where: string | GitPin, args: string[], signal?: AbortSignal) => {
-      const pinned = typeof where === 'string' ? {} : { GIT_DIR: where.gitDir, GIT_WORK_TREE: where.workTree };
-      return exec(gh, args, { cwd: typeof where === 'string' ? where : where.workTree, env: { ...env(true), ...pinned }, timeoutMs: cfg.ghTimeoutMs ?? 120_000, ...(signal && { signal }) });
+    // gh runs git itself (to find the repository from its remotes, to look at the worktree, to switch branches after a merge). Every
+    // git it starts gets HARDENING through GIT_CONFIG_COUNT, which git reads like `-c`, above every config file. In a job worktree gh is
+    // also told the pinned git directory, so it never reads a `.git` file a stage could have rewritten, and the worktree's config is
+    // checked first exactly as for a push (pinnedConfig with ambientConfig): config a stage could write that sets anything but plain
+    // data refuses the call, and every hook a config file names is switched off by name (the review of #159).
+    const runGh = async (where: string | GitPin, args: string[], signal?: AbortSignal): Promise<ExecResult> => {
+      let pinned: NodeJS.ProcessEnv = gitConfigEnv();
+      if (typeof where !== 'string') {
+        if (where.inside) throw new StepError("the job folder's git directory is inside the folder a stage writes to, so gh is not run there");
+        const config = await pinnedConfig(where, { ambientConfig: true, baseEnv: env(false), bin: git });
+        pinned = { ...gitConfigEnv(config), GIT_DIR: where.gitDir, GIT_WORK_TREE: where.workTree };
+      }
+      return exec(gh, args, { cwd: typeof where === 'string' ? where : where.workTree, env: { ...ghEnv(), ...pinned }, timeoutMs: cfg.ghTimeoutMs ?? 120_000, ...(signal && { signal }) });
     };
+    /** gh's environment: the token, and none of the variables that would point its git somewhere else or carry other config. */
+    const ghEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env(true)).filter(([k]) => !GH_DROPPED_ENV.test(k)));
+    // The git directory git made for each job worktree, recorded when it was made: a later step accepts that one and no other, even
+    // after a restart (the state survives one), so a git directory a stage made under the repository's worktrees folder never passes.
+    const gitDirKey = (cwd: string) => `gitdir:${resolve(cwd)}`;
     /** The GitPin of a job worktree, or a StepError that says why no git command may run there. */
     const jobPin = async (cwd: string): Promise<GitPin> => {
       try {
-        return await pinGitDir(cwd);
+        const expectGitDir = await ctx.state.get<string>(gitDirKey(cwd));
+        return await pinGitDir(cwd, typeof expectGitDir === 'string' ? { expectGitDir } : {});
       } catch (err) {
         throw new StepError(`refusing to run git in the job folder: ${err instanceof GitDirError ? err.message : message(err)}`);
       }
+    };
+    /** Record the git directory of a job worktree git has just made (or one found already there and pinned from its repository). */
+    const recordGitDir = async (cwd: string): Promise<void> => {
+      if ((await ctx.state.get(gitDirKey(cwd))) !== undefined) return;
+      await ctx.state.set(gitDirKey(cwd), (await jobPin(cwd)).gitDir);
+    };
+    const forgetGitDir = async (cwd: string): Promise<void> => {
+      await ctx.state.delete(gitDirKey(cwd)).catch(() => false);
     };
     // For calls that talk to GitHub. A temporary failure is tried again; any other failure is returned at once.
     // With a signal, the wait between tries ends when the signal fires, and no further try is made.
@@ -430,7 +452,10 @@ export default definePlugin({
           base = await resolveBase(repoPath, remote);
           if (!base) throw new StepError('could not find a base branch (tried origin/HEAD, origin/main, origin/master, main, master)');
           must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, base]));
+          // Git has just made it, before any stage: this is the git directory every later step must find.
+          await forgetGitDir(cwd);
         }
+        await recordGitDir(cwd);
         ignoreWorktrees(repoPath, await runGit(repoPath, ['rev-parse', '--git-path', 'info/exclude']));
         ctx.emit('worktree.ready', base ? { cwd, branch, base } : { cwd, branch }, event.jobId);
       } catch (err) {
@@ -477,6 +502,7 @@ export default definePlugin({
         assertPlainWorktree(repoPath, cwd);
         if (existsSync(cwd)) must('git worktree remove', await runGit(repoPath, ['worktree', 'remove', '--force', cwd]));
         else await runGit(repoPath, ['worktree', 'prune']);
+        await forgetGitDir(cwd);
         if (!['main', 'master', 'HEAD'].includes(branch)) await runGit(repoPath, ['branch', '-D', branch]); // already gone is fine
         ctx.emit('worktree.cleaned', { cwd, branch }, event.jobId);
       } catch (err) {
@@ -672,6 +698,7 @@ export default definePlugin({
       try {
         assertPlainWorktree(repoPath, worktree);
         await runGit(repoPath, ['worktree', 'remove', '--force', worktree]);
+        if (!existsSync(worktree)) await forgetGitDir(worktree);
       } catch (err) {
         ctx.log.warn(`github: left the worktree alone: ${message(err)}`);
       }

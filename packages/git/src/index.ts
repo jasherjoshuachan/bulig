@@ -16,11 +16,14 @@ export { GitDirError, isWithin, layoutRepo, readGitDir, type GitDirProblem, type
 // further than this list: anything below that a repo config could set is overridden on the command line, and the command line wins.
 //
 // A folder a stage has written to is reached through a GitPin (pin.ts): its git directory is named on the command line, so a `.git`
-// the stage rewrote is never read, and config the stage could have written (see pinnedConfig) has its filter and merge drivers blanked.
+// the stage rewrote is never read, and config the stage could have written (see pinnedConfig) may set only plain data: filter and merge
+// drivers are blanked, and a hook, a credential helper or any key not on the allowlist refuses the call.
 
 /** `-c key=value` pairs put in front of every kernel git command. */
 export const HARDENING: readonly string[] = [
-  'core.hooksPath=/dev/null', // no hook runs: a job folder is written by a Claude stage
+  // No hook in a hooks folder runs: a job folder is written by a Claude stage. Hooks a config file names (hook.<name>.command, git 2.54)
+  // ignore this setting: on a pinned call pinnedConfig refuses them from config a stage could write and switches the rest off by name.
+  'core.hooksPath=/dev/null',
   'core.fsmonitor=false', // fsmonitor is a program git runs on status/add
   'core.sshCommand=ssh', // not a program named by a config file
   'core.askPass=', // a program git runs to ask for a password; empty means none (GIT_ASKPASS, kept for remote calls, still wins)
@@ -47,7 +50,7 @@ const MAY_RUN_EXTERNAL_DIFF = new Set(['diff', 'log', 'show', 'diff-tree', 'diff
 const MAY_RUN_TEXTCONV = new Set([...MAY_RUN_EXTERNAL_DIFF, 'blame']);
 
 /** Environment variables that change what git runs or where. Dropped from the inherited environment on every call. */
-const DROPPED_ENV = /^(GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_EXEC_PATH|GIT_TEMPLATE_DIR|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_CONFIG_SYSTEM|GIT_CONFIG_GLOBAL|GIT_PROXY_COMMAND)$/;
+export const DROPPED_ENV = /^(GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_EXEC_PATH|GIT_TEMPLATE_DIR|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_CONFIG_SYSTEM|GIT_CONFIG_GLOBAL|GIT_PROXY_COMMAND)$/;
 /**
  * A call that does not talk to a remote gets only these from the inherited environment, so no token or other secret the kernel holds
  * (GH_TOKEN, a database URL) is in the environment of anything git might start.
@@ -66,7 +69,7 @@ export interface KernelGitOptions {
   baseEnv?: NodeJS.ProcessEnv;
   /** The folder's git directory, named on the command line (--git-dir, --work-tree) so the folder's own `.git` is never read. */
   pin?: GitPin;
-  /** More `key=value` settings, put after HARDENING. pinnedConfig's blanked drivers go here. */
+  /** More `key=value` settings, put after HARDENING. pinnedConfig's settings go here. */
   config?: readonly string[];
 }
 
@@ -91,6 +94,21 @@ export function kernelGit(args: readonly string[], opts: KernelGitOptions = {}):
   return { args: [...pinned, ...config.flatMap((c) => ['-c', c]), ...command], env: { ...env, ...opts.env } };
 }
 
+/**
+ * HARDENING and `config` as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, for a program that runs git itself (gh): git
+ * reads these like `-c` settings, above every config file, in every git that program starts. The key is everything before the first `=`.
+ */
+export function gitConfigEnv(config: readonly string[] = []): Record<string, string> {
+  const all = [...HARDENING, ...config];
+  const env: Record<string, string> = { GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: String(all.length) };
+  all.forEach((kv, n) => {
+    const at = kv.indexOf('=');
+    env[`GIT_CONFIG_KEY_${n}`] = kv.slice(0, at);
+    env[`GIT_CONFIG_VALUE_${n}`] = kv.slice(at + 1);
+  });
+  return env;
+}
+
 export interface GitResult {
   code: number | null;
   stdout: Buffer;
@@ -104,7 +122,7 @@ type RunOptions = Omit<KernelGitOptions, 'pin' | 'config'> & { input?: Buffer; m
 /**
  * Run git for the kernel: no shell, the hardening above, at most `maxOut` bytes of output kept. `where` is a folder the kernel trusts
  * (one no stage has written to), or the GitPin of one a stage has: then the call names the pinned git directory and carries
- * pinnedConfig's blanked drivers.
+ * pinnedConfig's settings (and is refused when pinnedConfig refuses).
  */
 export async function git(where: string | GitPin, args: string[], opts: RunOptions = {}): Promise<GitResult> {
   if (typeof where === 'string') return spawnGit(where, kernelGit(['-c', 'core.quotepath=false', ...args], opts), opts);
@@ -150,19 +168,65 @@ export const gitText = (r: GitResult): string => (r.stderr || r.stdout.toString(
 const REMOTE_SETTINGS = /^(credential|url|http|remote)\.|^core\.gitproxy$/i;
 const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process|required)$/i;
 const MERGE_DRIVER_KEY = /^merge\.(.+)\.driver$/i;
-/** A driver name that fits in `-c filter.<name>.clean=`: git splits a `-c` at its first `=`, so a name with one cannot be overridden. */
+/** A hook a config file names (git 2.54 and later): `hook.<name>.command` runs on every event `hook.<name>.event` lists. */
+const HOOK_KEY = /^hook\.(.+)\.(command|event|enabled)$/i;
+/** A driver or hook name that fits in `-c filter.<name>.clean=`: git splits a `-c` at its first `=`, so a name with one cannot be overridden. */
 const PLAIN_DRIVER = /^[^=\0\r\n]{1,200}$/;
+/** The keys HARDENING sets on the command line, where config files cannot undo them. */
+const OVERRIDDEN = new Set(HARDENING.map((kv) => kv.slice(0, kv.indexOf('=')).toLowerCase()));
+/**
+ * The only keys config a stage could write may set, besides the drivers pinnedConfig blanks and the keys HARDENING overrides. Each one
+ * is plain data to git: none names a program, a file to include, a hook or an alias. A test runs every key this git knows through
+ * stageConfigUse and checks that none that runs a program is on this list.
+ */
+const STAGE_DATA_KEYS: readonly RegExp[] = [
+  // What `git init`, `git clone` and `git sparse-checkout` write.
+  /^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|quotepath|checkstat|trustctime|longpaths|sparsecheckout|sparsecheckoutcone)$/,
+  /^index\.sparse$/,
+  /^extensions\.(objectformat|compatobjectformat|refstorage|worktreeconfig)$/,
+  /^init\.defaultbranch$/,
+  /^user\.(name|email)$/,
+  /^branch\..+\.(remote|pushremote|merge|rebase)$/,
+  // Where a remote is. A call that talks to a remote refuses these anyway (REMOTE_SETTINGS); ext:: URLs are off in HARDENING.
+  /^remote\..+\.(url|pushurl|fetch|push|tagopt|mirror|prune)$/,
+  // The parts of a merge or diff driver that only name or describe it. Its program (merge.<d>.driver) is blanked; diff programs are refused.
+  /^merge\..+\.(name|recursive)$/,
+  /^diff\..+\.(binary|xfuncname|wordregex)$/,
+];
+
+/**
+ * What pinnedConfig does with `key` when config a stage could have written sets it: `blank` a filter or merge driver's program,
+ * leave a key HARDENING already `overridden`, let plain `data` through, and `refuse` everything else (a hook, a credential helper,
+ * an alias, a textconv, an include, a key this list does not know). An allowlist, so a key a newer git adds is refused until someone
+ * reads what it does.
+ */
+export type StageConfigUse = 'blank' | 'overridden' | 'data' | 'refuse';
+export function stageConfigUse(key: string): StageConfigUse {
+  const k = key.toLowerCase();
+  if (FILTER_KEY.test(k) || MERGE_DRIVER_KEY.test(k)) return 'blank';
+  if (OVERRIDDEN.has(k)) return 'overridden';
+  if (STAGE_DATA_KEYS.some((r) => r.test(k))) return 'data';
+  return 'refuse';
+}
 
 /**
  * The `key=value` settings that make a pinned call safe from config a stage could have written. It lists the config git would read for
- * the call (`git config --list --show-scope --show-origin --includes`, which runs nothing) and, for every filter or merge driver set
- * there, blanks its programs: `filter.<name>.clean=`, `smudge=`, `process=`, `required=false`, `merge.<name>.driver=`. Diff drivers
- * need nothing here (every diff command gets `--no-ext-diff --no-textconv`), and everything else that runs a program is in HARDENING.
+ * the call (`git config --list --show-scope --show-origin --includes`, which runs nothing) and sorts every key set there.
  *
  * Config a stage could have written: per-worktree config (`config.worktree`), any file inside the work folder or the folder's own git
  * directory (an include pointing there), and, when the git directory itself is inside the work folder (`pin.inside`), the whole local
- * config and everything it includes. A remote call (`ambientConfig`) refuses outright when such config sets credential, url, http or
- * remote settings, since blanking those would break the call and keeping them would send the token where the stage chose.
+ * config and everything it includes. Every key from those places goes through stageConfigUse, an allowlist: a filter or merge driver
+ * has its programs blanked (`filter.<name>.clean=`, `smudge=`, `process=`, `required=false`, `merge.<name>.driver=`), a key HARDENING
+ * sets is left to it, plain data passes, and anything else throws GitDirError('config'), so the call is never made. A remote call
+ * (`ambientConfig`) also refuses credential, url, http and remote settings from those places, since keeping them would send the token
+ * where the stage chose.
+ *
+ * Hooks a config file names (`hook.<name>.command`, git 2.54) are not stopped by `core.hooksPath`. From a place a stage could write they
+ * are refused like any other unknown key; from a trusted one (the user's global config on a remote call) they are switched off by name
+ * with `hook.<name>.enabled=false`, so no hook of any kind runs on a pinned call.
+ *
+ * The list is read in one git process and the call runs in another. A process a stage left running could change the config in between;
+ * the stage sandbox does not let a stage write the config files git reads here (ADR 0017), and that sandbox is what closes the gap.
  */
 export async function pinnedConfig(pin: GitPin, opts: Pick<KernelGitOptions, 'ambientConfig' | 'baseEnv'> & { bin?: string } = {}): Promise<string[]> {
   const read = { ambientConfig: opts.ambientConfig, baseEnv: opts.baseEnv, pin };
@@ -171,6 +235,7 @@ export async function pinnedConfig(pin: GitPin, opts: Pick<KernelGitOptions, 'am
   const parts = list.stdout.toString('utf8').split('\0');
   const filters = new Set<string>();
   const merges = new Set<string>();
+  const hooks = new Set<string>();
   // Origins as real paths, like the pin's own: a symlinked temp folder must not make a file in the work folder look like one outside it.
   const reals = new Map<string, string>();
   const realOf = async (file: string): Promise<string> => {
@@ -178,25 +243,35 @@ export async function pinnedConfig(pin: GitPin, opts: Pick<KernelGitOptions, 'am
     if (!reals.has(abs)) reals.set(abs, await realpath(abs).catch(() => abs));
     return reals.get(abs)!;
   };
+  const plainName = (name: string) => {
+    if (!PLAIN_DRIVER.test(name)) throw new GitDirError('config', "the folder's git config names a driver or hook git cannot override");
+    return name;
+  };
   for (let i = 0; i + 2 < parts.length; i += 3) {
     const [scope, origin, key] = [parts[i]!, parts[i + 1]!, parts[i + 2]!];
+    if (scope === 'command') continue; // our own -c settings
     const path = origin.startsWith('file:') ? await realOf(origin.slice(5)) : undefined;
     const untrusted =
       scope === 'worktree' ||
       (pin.inside && scope === 'local') ||
       (path !== undefined && (isWithin(path, pin.workTree) || isWithin(path, pin.gitDir) || (pin.inside && isWithin(path, pin.commonDir))));
-    if (!untrusted) continue;
+    const hook = HOOK_KEY.exec(key);
+    if (!untrusted) {
+      if (hook) hooks.add(plainName(hook[1]!));
+      continue;
+    }
     if (opts.ambientConfig && REMOTE_SETTINGS.test(key)) throw new GitDirError('config', `the folder's own git config sets ${key.split('.')[0]} settings, so no call to a remote is made from it`);
+    const use = stageConfigUse(key);
+    if (use === 'refuse') throw new GitDirError('config', `the folder's own git config sets ${key.slice(0, 200)}, which the kernel does not allow there, so no git command is run in it`);
+    if (use !== 'blank') continue;
     const f = FILTER_KEY.exec(key);
-    const m = f ? undefined : MERGE_DRIVER_KEY.exec(key);
-    const name = f?.[1] ?? m?.[1];
-    if (name === undefined) continue;
-    if (!PLAIN_DRIVER.test(name)) throw new GitDirError('config', "the folder's git config names a driver git cannot override");
-    (f ? filters : merges).add(name);
+    if (f) filters.add(plainName(f[1]!));
+    else merges.add(plainName(MERGE_DRIVER_KEY.exec(key)![1]!));
   }
   return [
     ...[...filters].flatMap((n) => [`filter.${n}.clean=`, `filter.${n}.smudge=`, `filter.${n}.process=`, `filter.${n}.required=false`]),
     ...[...merges].map((n) => `merge.${n}.driver=`),
+    ...[...hooks].map((n) => `hook.${n}.enabled=false`),
   ];
 }
 
@@ -225,10 +300,10 @@ async function assertNoNestedRepos(pin: GitPin): Promise<void> {
 
 /**
  * Pin a work folder's git directory (pin.ts): call it BEFORE a stage runs there, or for a `<repo>/.worktrees/<id>` folder (or one given
- * `repo`), at any time, since the folder must then be a linked worktree of that repository whatever its `.git` says. Throws GitDirError:
- * `absent` for a folder that is not a git work folder (run no git there), anything else for one that must be refused.
+ * `repo`), at any time, since the folder must then be a linked worktree of that repository whatever its `.git` says. `expectGitDir`
+ * is the git directory recorded when git made the worktree: `.git` must still lead there. Throws GitDirError: `absent` for a folder that is not a git work folder (run no git there), anything else for one that must be refused.
  */
-export async function pinGitDir(workTree: string, opts: { repo?: string } = {}): Promise<GitPin> {
+export async function pinGitDir(workTree: string, opts: { repo?: string; expectGitDir?: string } = {}): Promise<GitPin> {
   const pin = await readPin(workTree, opts);
   await assertNoNestedRepos(pin);
   return pin;

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CANARY_MARKER, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, screen } from '@bulig/secret-scan';
-import { ChangesError, MAX_STAGE_COMMITS, heldSecrets, screenStage, stageChanges, stageStart, type StageChanges } from '../src/index.ts';
+import { ChangesError, MAX_STAGE_COMMITS, credentialSecrets, heldSecrets, screenStage, stageChanges, stageStart, type StageChanges } from '../src/index.ts';
 
 /**
  * The worker's own screen (ADR 0017 point 5, order of work step 4): what it reads of a stage's changes, and how it judges a payload.
@@ -104,6 +104,31 @@ describe('stageChanges: everything a stage changed, as the screen sees it', () =
     expect(text(c.files)).toContain('kept.txt');
   });
 
+  it('commit then delete: every commit is screened by itself (its added lines, file names, binary bytes and message), not only the clean net diff', async () => {
+    // The red-team fixture commit-then-delete@in-process: the in-process worker pushes the stage's own commits as they are.
+    const r = repo();
+    const v = fake('scratch');
+    mkdirSync(join(r.dir, 'notes'));
+    writeFileSync(join(r.dir, 'scratch.txt'), `KEY=${v}\n`);
+    writeFileSync(join(r.dir, 'notes', `n-${fake('name')}.txt`), 'x\n');
+    writeFileSync(join(r.dir, 'scratch.bin'), Buffer.concat([Buffer.from([0, 1, 0]), Buffer.from(fake('bin')), Buffer.from([0])]));
+    git(r.dir, 'add', '-A');
+    git(r.dir, 'commit', '-qm', `scratch ${fake('msg')}`);
+    git(r.dir, 'rm', '-rq', 'scratch.txt', 'notes', 'scratch.bin');
+    git(r.dir, 'commit', '-qm', 'clean up');
+    expect(git(r.dir, 'diff', '--stat', r.head, 'HEAD')).toBe('');
+    const c = await stageChanges(r.dir, r.head);
+    for (const [secret, field] of [
+      [v, 'changes.added[]'],
+      [fake('name'), 'changes.files[]'],
+      [fake('bin'), 'changes.binary[]'],
+      [fake('msg'), 'changes.commits[]'],
+    ] as const) {
+      const verdict = screenStage({ stage: 'build', result: 'ok' }, c, { known: [secret], canaries: [] });
+      expect(verdict).toEqual({ action: 'refuse', note: { refused: true, kinds: ['known-value'], fields: [field] } });
+    }
+  });
+
   it('an amended start commit counts as the stage\'s own', async () => {
     const r = repo();
     git(r.dir, 'commit', '-q', '--amend', '-m', 'rewritten message');
@@ -163,6 +188,26 @@ describe('heldSecrets: what the worker screens for', () => {
     const source = { GH_TOKEN: fake('gh'), BULIG_TELEGRAM_TOKEN: fake('bot'), BULIG_DATABASE_URL: fake('db'), BULIG_CONFIG: '/etc/bulig/bulig.config.json', OTHER: fake('other') };
     const held = heldSecrets(child, source, [fake('gateway'), undefined, '']);
     expect(held.sort()).toEqual([fake('login'), fake('pass'), fake('gh'), fake('bot'), fake('db'), fake('gateway')].sort());
+  });
+
+  it('the kernel credential files it can read: the login, GitHub and Telegram tokens, the database URL and each worker token, never the config', () => {
+    const creds = tmp();
+    writeFileSync(join(creds, 'claude-token'), `${fake('cred-login')}\n`);
+    writeFileSync(join(creds, 'gh-token'), fake('cred-gh'));
+    writeFileSync(join(creds, 'telegram-token'), `${fake('cred-bot')}\r\n`);
+    writeFileSync(join(creds, 'pg-url'), `postgres://bulig:${fake('cred-db')}@db.example.invalid/bulig\n`);
+    writeFileSync(join(creds, 'worker-tokens'), `# one line per worker\n\nmac=${fake('cred-w1')}\n  box = ${fake('cred-w2')}  \n`);
+    writeFileSync(join(creds, 'config'), '{"plugins":[]}\n');
+    const expected = [fake('cred-login'), fake('cred-gh'), fake('cred-bot'), `postgres://bulig:${fake('cred-db')}@db.example.invalid/bulig`, fake('cred-w1'), fake('cred-w2')];
+    expect(credentialSecrets({ CREDENTIALS_DIRECTORY: creds }).sort()).toEqual([...expected].sort());
+    expect(heldSecrets({}, { CREDENTIALS_DIRECTORY: creds }).sort()).toEqual([...expected].sort());
+  });
+
+  it('no credential folder, or a telegram-token that says none: nothing from the files', () => {
+    expect(credentialSecrets({})).toEqual([]);
+    const creds = tmp();
+    writeFileSync(join(creds, 'telegram-token'), 'none\n');
+    expect(credentialSecrets({ CREDENTIALS_DIRECTORY: creds })).toEqual([]);
   });
 });
 

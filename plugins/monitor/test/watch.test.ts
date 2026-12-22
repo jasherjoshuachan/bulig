@@ -115,19 +115,53 @@ describe('idle check', () => {
     await m.plugin.stop!();
   });
 
-  it('keeps seen times across a restart, and drops them when no idle check is configured', async () => {
+  it('gives each restored job a fresh grace period after a restart, so missed events never make a false alert', async () => {
+    const state = new Map<string, unknown>();
+    const a = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
+    a.setJob(jobId(1), 'running');
+    a.setJob(jobId(2), 'running');
+    await a.deliver('job.status', { to: 'running' }, jobId(1));
+    await a.deliver('job.status', { to: 'running' }, jobId(2));
+    await a.plugin.stop!();
+    // Down for an hour: the jobs may have sent many events this plugin never saw. Job 2 ended meanwhile, with no event seen.
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+
+    const b = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
+    b.setJob(jobId(1), 'running');
+    b.setJob(jobId(2), 'done');
+    await b.tick(0);
+    expect(b.changes()).toEqual([]);
+    expect(seenKeys(state)).toEqual([`seen:${jobId(1)}`]);
+    await b.plugin.stop!();
+  });
+
+  it('still alerts on a restored job that stays silent for afterMin after the restart', async () => {
     const state = new Map<string, unknown>();
     const a = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
     a.setJob(jobId(1), 'running');
     await a.deliver('job.status', { to: 'running' }, jobId(1));
     await a.plugin.stop!();
-    await vi.advanceTimersByTimeAsync(10 * MIN);
+    await vi.advanceTimersByTimeAsync(60 * MIN);
 
     const b = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
     b.setJob(jobId(1), 'running');
     await b.tick(0);
-    expect(b.changes().map((c) => c.to)).toEqual(['alert']);
+    await b.tick(9 * MIN);
+    expect(b.changes()).toEqual([]);
+    await b.tick(MIN);
+    expect(b.changes()).toEqual([{ name: 'quiet', from: 'ok', to: 'alert', detail: '1 running job quiet for 10 min or more: 00000001' }]);
     await b.plugin.stop!();
+  });
+
+  it('writes nothing to state after stop(), and drops seen times when no idle check is configured', async () => {
+    const state = new Map<string, unknown>();
+    const b = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
+    await b.deliver('job.status', { to: 'running' }, jobId(1));
+    await b.plugin.stop!();
+    const before = JSON.stringify([...state.entries()]);
+    await b.deliver('stage.completed', {}, jobId(3));
+    await b.deliver('job.status', { to: 'done' }, jobId(1));
+    expect(JSON.stringify([...state.entries()])).toBe(before);
 
     const c = await setup([{ type: 'error', name: 'errs' }], state);
     expect(seenKeys(state)).toEqual([]);

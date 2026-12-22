@@ -14,7 +14,10 @@ export const MAX_FAILS = 1000;
 /** Most job ids an idle detail names; the rest are counted. */
 const MAX_NAMED = 5;
 const MIN_MS = 60_000;
-/** Statuses of a job that is still going. A seen time for a job in none of these is dropped. */
+/**
+ * Statuses of a job that is still going. A seen time for a job in none of these is dropped. The idle check needs only `running`;
+ * the other two keep the seen times that step 6's stale-job sweep reads (`awaiting_approval` with no event for 24 hours).
+ */
 const LIVE_STATUSES = ['queued', 'running', 'awaiting_approval'] as const;
 const TERMINAL = new Set(['done', 'failed', 'cancelled']);
 const JOB_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -23,11 +26,10 @@ const CHECK_KEY = 'check:';
 const SEEN_KEY = 'seen:';
 const FAILS_KEY = 'fails';
 
-/** What the plugin keeps per check: the state last reported, which version of the check found it, and when. */
+/** What the plugin keeps per check: the state last reported, and which version of the check found it. */
 interface Stored {
   state: MonitorState;
   fp: string;
-  at: number;
 }
 /** A job's last-seen time, and the status it last moved to when known. Step 6's stale-job sweep reads the same times. */
 interface Seen {
@@ -36,7 +38,7 @@ interface Seen {
 }
 
 const isStored = (v: unknown): v is Stored =>
-  !!v && typeof v === 'object' && ['ok', 'alert', 'unknown'].includes((v as Stored).state) && typeof (v as Stored).fp === 'string' && Number.isFinite((v as Stored).at);
+  !!v && typeof v === 'object' && ['ok', 'alert', 'unknown'].includes((v as Stored).state) && typeof (v as Stored).fp === 'string';
 const isSeen = (v: unknown): v is Seen => !!v && typeof v === 'object' && Number.isFinite((v as Seen).at);
 
 /** `detail` as it may leave the plugin: unchanged, or withheld with the kinds only when anything in it looks like a credential. */
@@ -95,8 +97,10 @@ export function createMonitorPlugin(options: { now?: () => number; fetch?: Fetch
       let fails: number[] = [];
 
       // State writes go one at a time, in order. A write that fails is logged; the copy in memory still holds, so nothing repeats.
+      // After stop() nothing more is written: a run or an event handler already past its own check ends without touching state.
       let chain: Promise<unknown> = Promise.resolve();
       const persist = (what: string, fn: () => Promise<unknown>): Promise<unknown> => {
+        if (stopped) return chain;
         chain = chain.then(fn).catch((err: unknown) => ctx.log.warn(`monitor: could not save ${what}: ${err instanceof Error ? err.message : String(err)}`));
         return chain;
       };
@@ -108,8 +112,11 @@ export function createMonitorPlugin(options: { now?: () => number; fetch?: Fetch
           if (fps.has(name) && isStored(value)) last.set(name, value);
           else await ctx.state.delete(key); // a check no longer in the config
         }
+        // A restored seen time is stamped now: events that arrived while the plugin was down were missed, so the old time would
+        // call a busy job quiet. Each job gets a fresh grace period; one that ended is dropped at the first idle run.
+        const restartedAt = now();
         for (const { key, value } of await ctx.state.list(SEEN_KEY)) {
-          if (tracksJobs && isSeen(value) && seen.size < MAX_SEEN) seen.set(key.slice(SEEN_KEY.length), value);
+          if (tracksJobs && isSeen(value) && seen.size < MAX_SEEN) seen.set(key.slice(SEEN_KEY.length), { ...value, at: restartedAt });
           else await ctx.state.delete(key);
         }
         const saved = await ctx.state.get<unknown>(FAILS_KEY);
@@ -205,7 +212,7 @@ export function createMonitorPlugin(options: { now?: () => number; fetch?: Fetch
         const prev = last.get(check.name);
         const from = prev && prev.fp === fp ? prev.state : 'new';
         if (from === found.state) return;
-        const next: Stored = { state: found.state, fp, at: now() };
+        const next: Stored = { state: found.state, fp };
         last.set(check.name, next);
         if (!(from === 'new' && found.state === 'ok')) {
           ctx.emit('monitor.changed', { name: check.name, from, to: found.state, detail: screenDetail(found.detail) });

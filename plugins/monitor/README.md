@@ -68,7 +68,10 @@ Plugins cannot read the event log, so the plugin keeps each job's last-seen time
 under `seen:<jobId>`. A job that ends (`done`, `failed`, `cancelled`) is dropped at once; at each idle run any job that is no longer
 `queued`, `running` or `awaiting_approval` is dropped too, for when its end event was missed. At most 1,000 jobs are kept; a new one
 past that drops the one seen longest ago. A running job the plugin never saw an event for (it started first) is counted from when
-the plugin first sees it, so a restart never reports a job as quiet on an old record. Seen times are kept only when an idle check is
+the plugin first sees it. On a restart, every saved seen time is stamped with the restart time: events that arrived while the plugin
+was down were missed, so an old time could call a busy job quiet. Each job gets a fresh grace period of `afterMin`, a job that stays
+silent through it still alerts, and a job that ended meanwhile is dropped at the first idle run. So a restart never reports a job as
+quiet on an old record. Seen times are kept only when an idle check is
 configured, and failure times (`fails`, at most 1,000, only within the longest window) only when an error check is.
 
 Only `running` jobs can be idle. A job `awaiting_approval` waits for a person; the stale-job sweep of step 6 reports those, from the

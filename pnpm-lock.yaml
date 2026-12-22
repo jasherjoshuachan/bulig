@@ -104,6 +104,45 @@ importers:
         specifier: ^4.1.0
         version: 4.6.5
 
+  packages/redteam:
+    devDependencies:
+      '@bulig/channel-cli':
+        specifier: workspace:*
+        version: link:../../plugins/channel-cli
+      '@bulig/channel-telegram':
+        specifier: workspace:*
+        version: link:../../plugins/channel-telegram
+      '@bulig/core':
+        specifier: workspace:*
+        version: link:../core
+      '@bulig/gate-evidence':
+        specifier: workspace:*
+        version: link:../../plugins/gate-evidence
+      '@bulig/gate-promise':
+        specifier: workspace:*
+        version: link:../../plugins/gate-promise
+      '@bulig/github':
+        specifier: workspace:*
+        version: link:../../plugins/github
+      '@bulig/memory':
+        specifier: workspace:*
+        version: link:../../plugins/memory
+      '@bulig/pipeline-dev':
+        specifier: workspace:*
+        version: link:../../plugins/pipeline-dev
+      '@bulig/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../secret-scan
+      '@bulig/worker-claude-code':
+        specifier: workspace:*
+        version: link:../../plugins/worker-claude-code
+      '@bulig/worker-gateway':
+        specifier: workspace:*
+        version: link:../../plugins/worker-gateway
+
   packages/scope:
     dependencies:
       '@bulig/text':

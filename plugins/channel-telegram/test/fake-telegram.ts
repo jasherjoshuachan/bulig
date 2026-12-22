@@ -49,11 +49,11 @@ export class FakeTelegram {
     await new Promise<void>((r) => this.server.close(() => r()));
   }
 
-  /** A text message from a chat. */
-  say(chatId: number, text: string, fromId?: number): void {
+  /** A text message from a chat. `extra` adds fields to the message, such as `forward_origin` for a forwarded one. */
+  say(chatId: number, text: string, fromId?: number, extra: Record<string, unknown> = {}): void {
     this.updates.push({
       update_id: this.nextUpdateId++,
-      message: { message_id: this.nextMessageId++, text, chat: { id: chatId }, ...(fromId !== undefined && { from: { id: fromId } }) },
+      message: { message_id: this.nextMessageId++, text, chat: { id: chatId }, ...(fromId !== undefined && { from: { id: fromId } }), ...extra },
     });
   }
 

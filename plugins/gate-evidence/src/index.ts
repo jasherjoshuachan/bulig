@@ -67,11 +67,13 @@ export default definePlugin({
     const sources = new Set(cfg.evidenceSources ?? ['worker-claude-code']);
 
     ctx.on('stage.completed', (e: BuligEvent) => {
-      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown; changedPaths?: unknown };
+      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown; changedPaths?: unknown; screen?: unknown };
       const stage = String(p.stage ?? '');
       const result = typeof p.result === 'string' ? p.result : '';
+      // The worker's screen note (ADR 0017 point 5), carried on as it came: pipeline-dev cleans it and enforces it.
+      const screen = p.screen !== undefined ? { screen: p.screen } : {};
       // The same fields the pipeline reads from stage.completed, and nothing it does not need.
-      const pass = { stage, ok: true, result, sessionId: p.sessionId, costUsd: p.costUsd };
+      const pass = { stage, ok: true, result, sessionId: p.sessionId, costUsd: p.costUsd, ...screen };
 
       if (!on) return ctx.emit('stage.checked', { ...pass, checked: false }, e.jobId);
 
@@ -87,7 +89,7 @@ export default definePlugin({
       const summary = evidenceSummary(records);
 
       if (findings.length && mode === 'enforce') {
-        return ctx.emit('stage.failed', { stage, error: `evidence gate: ${clean(shown.join('; '), 400)}`, blocked: true, unverified: shown, evidenceSummary: summary, evidenceLog: evidenceLog(records) }, e.jobId);
+        return ctx.emit('stage.failed', { stage, error: `evidence gate: ${clean(shown.join('; '), 400)}`, blocked: true, unverified: shown, evidenceSummary: summary, evidenceLog: evidenceLog(records), ...screen }, e.jobId);
       }
       ctx.emit('stage.checked', { ...pass, checked: true, mode, evidenceSummary: summary, evidenceLines: evidenceLines(records), evidenceLog: evidenceLog(records), unverified: shown }, e.jobId);
     });

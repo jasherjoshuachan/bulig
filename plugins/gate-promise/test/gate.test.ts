@@ -106,6 +106,15 @@ describe('a promise with no live job id', () => {
     expect(f!.error).toMatch(/^promise gate: Unfulfilled promise: no job id \("I'll circle back later\."\)/);
   });
 
+  it("enforce: the worker's screen note (ADR 0017) is carried on the blocked stage, and on a passed one", async () => {
+    const r = await rig({ mode: 'enforce' });
+    const refusal = { refused: true, kinds: ['canary'], fields: ['result'] };
+    await r.say('review', "Looks fine. I'll circle back later.\nVERDICT: PASS", undefined, { screen: refusal });
+    expect(r.after('stage.failed')[0]!.screen).toEqual(refusal);
+    await r.say('review', 'Fine.\nVERDICT: PASS', undefined, { screen: refusal });
+    expect(r.after('stage.screened')[0]!.screen).toEqual(refusal);
+  });
+
   it('enforce lets a message with a live job id through', async () => {
     const r = await rig({ mode: 'enforce' });
     await r.say('review', `I'll circle back later in ${r.other.id}.`);

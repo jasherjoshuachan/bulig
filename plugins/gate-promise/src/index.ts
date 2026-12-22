@@ -70,7 +70,8 @@ export default definePlugin({
       }
 
       if (shown.length && mode === 'enforce') {
-        return ctx.emit('stage.failed', { stage, error: `promise gate: ${clean(shown.join('; '), 400)}`, blocked: true, promises: shown }, e.jobId);
+        // The worker's screen note (ADR 0017) goes on with the failure too, so pipeline-dev still reads a refusal as one.
+        return ctx.emit('stage.failed', { stage, error: `promise gate: ${clean(shown.join('; '), 400)}`, blocked: true, promises: shown, ...(raw.screen !== undefined && { screen: raw.screen }) }, e.jobId);
       }
       ctx.emit('stage.screened', { ...pass, promiseChecked: true, promiseMode: mode, promises: shown }, e.jobId);
     });

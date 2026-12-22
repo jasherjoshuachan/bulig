@@ -10,6 +10,7 @@
   "dependencies": {
     "@bulig/git": "workspace:*",
     "@bulig/plugin-sdk": "workspace:*",
+    "@bulig/secret-scan": "workspace:*",
     "@bulig/text": "workspace:*",
     "@bulig/worker-claude-code": "workspace:*",
     "zod": "^4.1.0"

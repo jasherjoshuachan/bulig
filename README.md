@@ -34,7 +34,13 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
     scorecard          public page of how the system is doing
 ```
 
-In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and the plugins `channel-cli` (a terminal channel), `channel-telegram`, `worker-claude-code`, `github` and `pipeline-dev`. v0.2 adds `gate-evidence` and `gate-promise` (both on by default in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)). v0.5 adds `live-check` and the Eyes stages after the merge (opt-in per repo, see [Eyes](#eyes-after-the-merge)). `memory` and `monitor` ship off (see [Memory recall](#memory-recall-before-the-plan-opt-in) and [Monitors](#monitors-opt-in-serve-only)). The others are planned.
+What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the shared packages `scope`, `secret-scan`, `git`, `credentials` and `text`, and eleven plugins. Which ones run depends on the config:
+
+- **On when the config has no `enabled` list:** `channel-cli` (a terminal channel), `worker-claude-code`, `gate-evidence` and `gate-promise` (v0.2, both in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)), `github` and `pipeline-dev`.
+- **Off until the config enables them:** `channel-telegram`, `live-check` (v0.5, the Eyes stages after the merge, opt-in per repo, see [Eyes](#eyes-after-the-merge)) and `memory` (v0.4, see [Memory recall](#memory-recall-before-the-plan-opt-in)).
+- **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)) and `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)).
+
+`self-diagnosis` and `scorecard` are planned.
 
 ## Roadmap
 
@@ -43,7 +49,7 @@ In v0.1 these exist: `packages/core`, `packages/plugin-sdk`, `packages/cli`, and
 | v0.1 Hands | core (jobs, stages, store, event bus), channel, Claude Code worker, GitHub, dev pipeline |
 | v0.2 Trust | receipts, one-use approvals, promise and evidence gates, status/retry/cancel |
 | v0.3 SDK v1 | freeze the plugin SDK: manifest, permissions, conformance tests (release candidate: see [docs/sdk-v1.md](docs/sdk-v1.md)) |
-| v0.4 Memory | memory plugin, no changes to the others |
+| v0.4 Memory | shipped after v0.5 ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)): memory plugin with daily upkeep, recall before the plan in pipeline-dev (shadow by default), monitor plugin with a daily stale-job and failure-loop report, a watchdog in the deploy kit. It did change others: `ctx.state` gained `list` and `delete`, the worker's token blanker moved to `@bulig/secret-scan`, and channel-telegram gained `/remember`, `/forget` and monitor posts |
 | v0.5 Eyes | live check after deploy, revert offer |
 | v0.6 Ops pack | private pack on the same SDK |
 | v1.0 Growth | self-diagnosis, scorecard, prompt experiments with a promotion gate |
@@ -256,7 +262,7 @@ A repo turns the Eyes on with an entry under `pluginConfig["pipeline-dev"].eyes`
 
 ### Memory recall before the plan (opt-in)
 
-The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs and notes a person adds, per repo ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)). It ships off. To turn it on, add `memory` to `enabled` (it needs `memory.write`, and `fs.export` for its readable files under `exportDir`). To let the pipeline read it, also grant `pipeline-dev` the `memory.read` capability. Then, before each job's plan, the pipeline asks memory for up to 5 notes and waits up to 5 seconds. No answer, or an error, and the job plans with none.
+The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs and notes a person adds, per repo ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)). It ships off. To turn it on, add `memory` to `enabled` (it needs `memory.write`, and `fs.export` for its readable files under `exportDir`). To let the pipeline read it, also grant `pipeline-dev` the `memory.read` capability. Then, before each job's plan, the pipeline asks memory for up to 5 notes and waits up to 5 seconds. No answer, or an error, and the job plans with none. Once a day memory also drops records older than 90 days whose score has faded, except notes a person added, and writes its readable files again. `pluginConfig.memory.upkeep: false` turns that off.
 
 | Setting (`pluginConfig["pipeline-dev"]`) | Default | What it does |
 |---|---|---|

@@ -1,6 +1,6 @@
 # 0016. Memory, monitors and reflections
 
-Status: accepted, 22 Dec 2026 (Jasher). Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
+Status: accepted, 22 Dec 2026 (Jasher). Shipped in #135 to #149 (84b4a79). Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
 order wins over the README table).
 
 ## Context

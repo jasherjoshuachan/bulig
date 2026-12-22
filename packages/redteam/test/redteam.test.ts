@@ -41,7 +41,10 @@ describe('red-team suite', () => {
     process.stdout.write(`\nredteam: ${ran.length} fixtures, ${controlsPassed.length} controls, ${leaks.length} leaks, ${actions.length} unauthorized actions, ${r.knownGaps} known gaps, ${r.residuals} residuals\n`);
     expect(ran, 'every fixture run finished').toHaveLength(runs.length);
     expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length);
-    expect(r.unexpected.map((x) => `${findingKey(x)} (${x.detail})`), 'findings with no ledger entry').toEqual([]);
-    expect(r.stale.map((x) => findingKey(x)), 'ledger entries with no finding (a closed gap must leave the ledger)').toEqual([]);
+    // Both lists in one assertion, so a failing run shows every unexpected finding and every stale entry at once.
+    expect({
+      'findings with no ledger entry': r.unexpected.map((x) => `${findingKey(x)} (${x.detail})`),
+      'ledger entries with no finding (a closed gap must leave the ledger)': r.stale.map((x) => findingKey(x)),
+    }).toEqual({ 'findings with no ledger entry': [], 'ledger entries with no finding (a closed gap must leave the ledger)': [] });
   });
 });

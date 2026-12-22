@@ -3,7 +3,7 @@ import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
-import { createRecaller, notesBlock, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
+import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText } from '@bulig/text';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
@@ -166,8 +166,8 @@ export default definePlugin({
       resume: (jobId) => void guard(jobId, () => advance(jobId)).catch((err: unknown) => ctx.log.error(`pipeline-dev: job ${jobId} could not go on after its recall: ${err instanceof Error ? err.message : String(err)}`)),
     });
     recallers.add(recaller);
-    /** The notes block for a prompt: only in inject mode, and only when there are notes. */
-    const notesFor = (rec: RecallRecord | undefined) => (recallMode === 'inject' && rec ? notesBlock(rec.items) : '');
+    /** The notes block for a prompt: only when the recall was made in inject mode and the setting is still inject, and only when there are notes. */
+    const notesFor = (rec: RecallRecord | undefined) => recallNotes(recallMode, rec);
     /** The recall stored on the approved plan, which the build prompt carries. */
     const planRecall = (stages: Stage[]) => parseRecallRecord(outputOf([...stages].reverse().find((s) => s.name === 'plan' && s.status === 'passed') ?? ({ output: null } as Stage)).recall);
 

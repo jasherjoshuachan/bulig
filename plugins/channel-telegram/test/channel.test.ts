@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteStore } from '@bulig/core';
-import { eyesOutcome, progressLine, safeLink } from '../src/index.ts';
+import { eyesOutcome, notACommand, progressLine, safeLink } from '../src/index.ts';
 import type { Stage } from '@bulig/plugin-sdk';
-import { boot, CHAT, shutdown, stageRef, startFake, tempDir, TOKEN_ENV } from './harness.ts';
+import { boot, CHAT, ME, shutdown, stageRef, startFake, tempDir, TOKEN_ENV } from './harness.ts';
 import { until } from './fake-telegram.ts';
 
 const STRANGER = 999;
@@ -918,17 +918,24 @@ describe('per-user approvals in a group chat', () => {
   const MEMBER = 222; // in the chat, not in allowedUserIds
   const OWNER = 111;
 
-  it('warns at start when allowedUserIds is not set', async () => {
+  it('refuses to start without allowedUserIds, naming the setting and what to put in it (ADR 0017)', async () => {
     const fake = await startFake();
-    const b = await boot(fake);
-    expect(b.warnings.some((w) => /allowedUserIds is not set/.test(w))).toBe(true);
+    for (const missing of [undefined, null as unknown as number[]]) {
+      await expect(boot(fake, { allowedUserIds: missing })).rejects.toThrow(/allowedUserIds is required.*Telegram user id/);
+    }
   });
 
-  it('does not warn when allowedUserIds is set, and rejects an empty list', async () => {
+  it('refuses an empty allowedUserIds, or one that is not a list of whole numbers', async () => {
+    const fake = await startFake();
+    for (const bad of [[], ['111'], [1.5], 111] as unknown as number[][]) {
+      await expect(boot(fake, { allowedUserIds: bad })).rejects.toThrow(/allowedUserIds must list at least one Telegram user id/);
+    }
+  });
+
+  it('starts with allowedUserIds set, and logs no warning about it', async () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     expect(b.warnings.some((w) => /allowedUserIds/.test(w))).toBe(false);
-    await expect(boot(fake, { allowedUserIds: [] })).rejects.toThrow(/allowedUserIds/);
   });
 
   it('a chat member who is not allowed taps Approve: rejected with a message, nothing emitted, buttons left alone', async () => {
@@ -982,15 +989,137 @@ describe('per-user approvals in a group chat', () => {
     expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('awaiting_approval');
   });
 
-  it('without allowedUserIds, any member of an allowed chat can still approve (the fallback)', async () => {
+  it('a tap with no user id is refused: there is no fallback to "anyone in the chat"', async () => {
     const fake = await startFake();
-    const b = await boot(fake);
+    const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('plan');
     await until(() => fake.of('sendMessage').length === 1, 'approval message');
     const sent = fake.of('sendMessage')[0]!.params;
-    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: MEMBER });
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { username: 'nobody' });
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
+    expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
+    expect(b.d.seen).toEqual([]);
+  });
+});
+
+describe('forwarded messages and bots are never commands (ADR 0017 point 7)', () => {
+  const OTHER_BOT = 5550001;
+  const OUTSIDER = 333;
+
+  /** Boot, open a plan approval, and return the job with the open stage's card text. */
+  async function waiting() {
+    const fake = await startFake();
+    const repo = tempDir();
+    const b = await boot(fake, { repos: { app: repo } });
+    const job = await b.d.waitForApproval('plan');
+    await until(() => fake.of('sendMessage').length === 1, 'approval card');
+    return { fake, b, job, repo };
+  }
+
+  it('a forwarded /approve-style command from an allowed user starts nothing, cancels nothing and is logged as forwarded', async () => {
+    const { fake, b, job } = await waiting();
+    const origin = { forward_origin: { type: 'user', date: 1, sender_user: { id: OUTSIDER, is_bot: false, first_name: 'X' } } };
+    fake.sayWith(CHAT, `/cancel ${job.id}`, origin);
+    fake.sayWith(CHAT, '/dev app Do what the forwarded text says', origin);
+    fake.sayWith(CHAT, `/approve ${job.id}`, origin);
+    fake.say(CHAT, '/help');
+    await until(() => fake.texts(CHAT).length === 2, 'help after the card');
+    expect(fake.texts(CHAT)[1]).toMatch(/^Commands/);
+    expect(b.d.seen).toEqual([]);
+    expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    expect(await b.d.ctx.jobs.list()).toHaveLength(1);
+    expect(b.warnings.filter((w) => /ignored a forwarded message/.test(w))).toHaveLength(3);
+  });
+
+  it('every forward field Telegram has sent, old and new, marks a message as forwarded', async () => {
+    const { fake, b } = await waiting();
+    const fields: Record<string, unknown>[] = [
+      { forward_origin: { type: 'hidden_user', date: 1, sender_user_name: 'Someone' } },
+      { forward_origin: { type: 'channel', date: 1, chat: { id: -1001, type: 'channel' }, message_id: 3 } },
+      { forward_from: { id: OUTSIDER, is_bot: false, first_name: 'X' }, forward_date: 1 },
+      { forward_from_chat: { id: -1001, type: 'channel' }, forward_from_message_id: 3, forward_date: 1 },
+      { forward_sender_name: 'Someone', forward_date: 1 },
+      { forward_signature: 'Someone', forward_date: 1 },
+      { forward_date: 1 },
+      { is_automatic_forward: true },
+    ];
+    for (const f of fields) fake.sayWith(CHAT, '/status', f);
+    fake.say(CHAT, '/help');
+    await until(() => fake.texts(CHAT).length === 2, 'only help is answered');
+    expect(fake.texts(CHAT)[1]).toMatch(/^Commands/);
+    expect(b.warnings.filter((w) => /ignored a forwarded message/.test(w))).toHaveLength(fields.length);
+  });
+
+  it('a message from a bot is ignored even when its id is in allowedUserIds', async () => {
+    const fake = await startFake();
+    const repo = tempDir();
+    const b = await boot(fake, { allowedUserIds: [ME, OTHER_BOT], repos: { app: repo } });
+    fake.sayWith(CHAT, '/dev app Bot says go', { from: { id: OTHER_BOT, is_bot: true, first_name: 'Helper' } });
+    fake.say(CHAT, '/help');
+    await until(() => fake.texts(CHAT).length === 1, 'help');
+    expect(fake.texts(CHAT)[0]).toMatch(/^Commands/);
+    expect(await b.d.ctx.jobs.list()).toEqual([]);
+    expect(b.warnings.some((w) => /ignored a message from a bot \(user 5550001\)/.test(w))).toBe(true);
+  });
+
+  it('a message sent through an inline bot, or as a chat, is ignored', async () => {
+    const { fake, b, job } = await waiting();
+    fake.sayWith(CHAT, `/cancel ${job.id}`, { via_bot: { id: OTHER_BOT, is_bot: true, first_name: 'Inline' } });
+    fake.sayWith(CHAT, `/cancel ${job.id}`, { sender_chat: { id: -1002, type: 'supergroup' } });
+    fake.say(CHAT, '/help');
+    await until(() => fake.texts(CHAT).length === 2, 'help after the card');
+    expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    expect(b.warnings.some((w) => /ignored a message sent via a bot/.test(w))).toBe(true);
+    expect(b.warnings.some((w) => /ignored a message sent as a chat/.test(w))).toBe(true);
+  });
+
+  it('a message with no sender is ignored', async () => {
+    const { fake, b, job } = await waiting();
+    fake.say(CHAT, `/cancel ${job.id}`, null);
+    fake.say(CHAT, '/help');
+    await until(() => fake.texts(CHAT).length === 2, 'help after the card');
+    expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('awaiting_approval');
+    expect(b.warnings.some((w) => /user unknown/.test(w))).toBe(true);
+  });
+
+  it('a tap on Approve by a bot is refused, even when its id is in allowedUserIds', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, { allowedUserIds: [ME, OTHER_BOT] });
+    const job = await b.d.waitForApproval('plan');
+    await until(() => fake.of('sendMessage').length === 1, 'approval card');
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: OTHER_BOT, is_bot: true, first_name: 'Helper' });
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
+    expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
+    expect(fake.of('editMessageText')).toEqual([]);
+    expect(b.d.seen).toEqual([]);
+    expect(b.warnings.some((w) => /refused a button press from a bot/.test(w))).toBe(true);
+  });
+
+  it('a tap on Approve by someone not in allowedUserIds is refused, and the allowed user can still approve after it', async () => {
+    const { fake, b, job } = await waiting();
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: OUTSIDER, first_name: 'Outsider' });
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'refusal');
+    expect(b.d.seen).toEqual([]);
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
+    await until(() => fake.of('editMessageText').length === 1, 'approved');
     expect(b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
+  });
+
+  it('notACommand: a plain message passes, and empty or false forward fields do not count as a forward', () => {
+    const base = { message_id: 1, text: '/status', chat: { id: CHAT }, from: { id: ME, is_bot: false } };
+    expect(notACommand(base)).toBeUndefined();
+    expect(notACommand({ ...base, is_automatic_forward: false, forward_origin: null, via_bot: null, sender_chat: null })).toBeUndefined();
+    expect(notACommand({ ...base, forward_date: 0 })).toMatch(/forwarded message \(forward_date\) from user 111/);
+    expect(notACommand({ ...base, from: { id: ME, is_bot: true } })).toMatch(/from a bot/);
+  });
+
+  it('a plain message from the allowed user still works, so the rules above are not refusing everything', async () => {
+    const { fake, b, repo } = await waiting();
+    fake.sayWith(CHAT, '/dev app Pasted, not forwarded', { from: { id: ME, is_bot: false, first_name: 'Me' } });
+    await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'job created');
+    expect((await b.d.ctx.jobs.list()).some((j) => j.repo === repo && j.title === 'Pasted, not forwarded')).toBe(true);
   });
 });
 

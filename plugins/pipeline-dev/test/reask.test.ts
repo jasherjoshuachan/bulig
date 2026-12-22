@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel, SqliteStore, type Kernel } from '@bulig/core';
 import { createTelegramChannel } from '../../channel-telegram/src/index.ts';
-import { FakeTelegram, until } from '../../channel-telegram/test/fake-telegram.ts';
+import { FakeTelegram, ME, until } from '../../channel-telegram/test/fake-telegram.ts';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
 import pipeline from '../src/index.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, logger, newDb, openApproval, settle, type Sent } from './harness.ts';
@@ -278,7 +278,7 @@ describe('re-asking through Telegram', () => {
         plugins: [pipeline, fakeGithub([]), fakeWorker({ test: PASS, review: PASS }, worker), createTelegramChannel({ sleep: async () => {} })],
         enabled: ['pipeline-dev', 'fake-github', 'fake-worker', 'channel-telegram'],
         grants: { 'pipeline-dev': ['merge.request', 'jobs.write'], 'channel-telegram': ['channel.send:telegram', 'approval.grant'] },
-        pluginConfig: { 'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], apiBase: fake.apiBase, pollTimeoutSec: 0 } },
+        pluginConfig: { 'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0 } },
         logger,
       });
       kernels.push(k);

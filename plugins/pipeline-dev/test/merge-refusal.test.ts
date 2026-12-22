@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createKernel, type Kernel } from '@bulig/core';
 import { createTelegramChannel } from '../../channel-telegram/src/index.ts';
-import { FakeTelegram, until } from '../../channel-telegram/test/fake-telegram.ts';
+import { FakeTelegram, ME, until } from '../../channel-telegram/test/fake-telegram.ts';
 import github from '../../github/src/index.ts';
 import pipeline from '../src/index.ts';
 import { fakeWorker, logger, settle } from './harness.ts';
@@ -68,7 +68,7 @@ async function rig(ghConfig: Record<string, unknown> = {}) {
     },
     pluginConfig: {
       github: { ghBin: FAKE_GH, ...ghConfig },
-      'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], apiBase: fake.apiBase, pollTimeoutSec: 0 },
+      'channel-telegram': { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0 },
     },
     logger,
   });

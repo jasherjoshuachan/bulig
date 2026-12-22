@@ -9,6 +9,7 @@ import gatePromise from '@bulig/gate-promise';
 import github from '@bulig/github';
 import liveCheck from '@bulig/live-check';
 import memory from '@bulig/memory';
+import monitor from '@bulig/monitor';
 import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
@@ -19,6 +20,7 @@ import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
 import { cmdWorker } from './worker-cmd.ts';
 import { memoryWiringWarning, recallLines, recallNote } from './recall-view.ts';
+import { monitorWiringWarning } from './monitor-wiring.ts';
 
 export interface Io {
   out(line: string): void;
@@ -207,7 +209,7 @@ export function assertEyesWiring(config: Pick<BuligConfig, 'enabled' | 'grants' 
   }
 }
 
-/** The plugins `run`, `approve`, `deny` and `resume` load: the terminal channel and the core. Telegram belongs to `serve`. */
+/** The plugins `run`, `approve`, `deny` and `resume` load: the terminal channel and the core. Telegram and the monitor belong to `serve`. */
 const terminalPlugins = (channel: CliChannel): Plugin[] => [channel.plugin, ...CORE_PLUGINS];
 
 /**
@@ -248,7 +250,7 @@ async function openSession(
   // The gateway belongs to `serve`: a one-shot command must not open the port or hand its stages to anyone.
   const gatewayOn = config.enabled.includes('worker-gateway') && plugins.includes(gateway);
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
-  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway'] : []);
+  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor'] : []);
   assertEyesWiring(config, io.home);
   const memoryWarning = memoryWiringWarning(config);
   if (memoryWarning) io.err(`warn: ${memoryWarning}`);
@@ -501,6 +503,8 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
   if (!config.enabled.includes('channel-telegram') && !config.enabled.includes('channel-cli')) {
     throw new UserError('serve needs a channel. Enable "channel-telegram" in the config.');
   }
+  const monitorWarning = monitorWiringWarning(config);
+  if (monitorWarning) io.err(`warn: ${monitorWarning}`);
   let stop: () => void = () => {};
   const stopped = new Promise<void>((resolve) => (stop = resolve));
   let leaseLost = false;
@@ -509,7 +513,8 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
     io,
     'all',
     undefined,
-    (channel) => io.servePlugins ?? [telegram, gateway, channel.plugin, ...CORE_PLUGINS],
+    // The monitor goes last: its timers start in register, so every other plugin is already up when its first check reports.
+    (channel) => io.servePlugins ?? [telegram, gateway, channel.plugin, ...CORE_PLUGINS, monitor],
     (reason) => {
       // Lost lease means stop writing at once (ADR 0010). The kernel has already stopped writing. Stop the workers too, and
       // end non-zero so a supervisor restarts serve; the next start resumes from the record.

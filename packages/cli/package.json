@@ -14,6 +14,7 @@
     "@bulig/github": "workspace:*",
     "@bulig/live-check": "workspace:*",
     "@bulig/memory": "workspace:*",
+    "@bulig/monitor": "workspace:*",
     "@bulig/pipeline-dev": "workspace:*",
     "@bulig/plugin-sdk": "workspace:*",
     "@bulig/text": "workspace:*",

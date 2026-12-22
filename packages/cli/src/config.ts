@@ -11,8 +11,12 @@ export const BUILTIN_PLUGINS = ['channel-cli', 'worker-claude-code', ...GATE_PLU
  * memory keeps lessons and notes and answers recalls (ADR 0016); pipeline-dev asks it only when granted "memory.read".
  */
 export const OPT_IN_PLUGINS = ['channel-telegram', 'live-check', 'memory'] as const;
-/** Plugins only `serve` loads, off until the config enables them: the endpoint for workers on other machines (ADR 0011). */
-export const SERVER_PLUGINS = ['worker-gateway'] as const;
+/**
+ * Plugins only `serve` loads, off until the config enables them: the endpoint for workers on other machines (ADR 0011), and the
+ * monitor (ADR 0016), whose checks run on their own timers for as long as the process lives. A one-off command would run each
+ * check once and keep a state change no chat ever saw, so `run` and the other one-off commands leave it out.
+ */
+export const SERVER_PLUGINS = ['worker-gateway', 'monitor'] as const;
 
 /**
  * Where the kernel keeps its record. SQLite at `dbPath` is the default. For Postgres the config holds only the NAME of the

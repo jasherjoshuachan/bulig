@@ -6,8 +6,11 @@ import { z } from 'zod';
 export const GATE_PLUGINS = ['gate-evidence', 'gate-promise'] as const;
 /** What runs when the config has no `enabled` list. The gates are in it; see `defaultEnabled` for how to leave one out. */
 export const BUILTIN_PLUGINS = ['channel-cli', 'worker-claude-code', ...GATE_PLUGINS, 'github', 'pipeline-dev'] as const;
-/** Plugins the CLI ships but leaves off until the config turns them on, because they need setup. live-check is for the Eyes (ADR 0015). */
-export const OPT_IN_PLUGINS = ['channel-telegram', 'live-check'] as const;
+/**
+ * Plugins the CLI ships but leaves off until the config turns them on, because they need setup. live-check is for the Eyes (ADR 0015).
+ * memory keeps lessons and notes and answers recalls (ADR 0016); pipeline-dev asks it only when granted "memory.read".
+ */
+export const OPT_IN_PLUGINS = ['channel-telegram', 'live-check', 'memory'] as const;
 /** Plugins only `serve` loads, off until the config enables them: the endpoint for workers on other machines (ADR 0011). */
 export const SERVER_PLUGINS = ['worker-gateway'] as const;
 

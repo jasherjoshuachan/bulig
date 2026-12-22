@@ -8,6 +8,7 @@ import gate from '@bulig/gate-evidence';
 import gatePromise from '@bulig/gate-promise';
 import github from '@bulig/github';
 import liveCheck from '@bulig/live-check';
+import memory from '@bulig/memory';
 import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
@@ -17,6 +18,7 @@ import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
 import { cmdWorker } from './worker-cmd.ts';
+import { memoryWiringWarning, recallLines, recallNote } from './recall-view.ts';
 
 export interface Io {
   out(line: string): void;
@@ -151,8 +153,11 @@ export function kernelPluginConfig(config: BuligConfig, resume: 'all' | false | 
   };
 }
 
-/** The built-in plugins `run` and `serve` share. Each command adds its own channel(s); one list so the two cannot drift apart. */
-export const CORE_PLUGINS: Plugin[] = [worker, gate, gatePromise, github, liveCheck, pipeline];
+/**
+ * The built-in plugins `run` and `serve` share. Each command adds its own channel(s); one list so the two cannot drift apart.
+ * A plugin here runs only when `enabled` lists it: memory and live-check are opt-in.
+ */
+export const CORE_PLUGINS: Plugin[] = [worker, gate, gatePromise, github, liveCheck, memory, pipeline];
 
 const GATE_FOR_EVENT: Record<string, string> = { 'stage.checked': 'gate-evidence', 'stage.screened': 'gate-promise' };
 
@@ -245,6 +250,8 @@ async function openSession(
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
   assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway'] : []);
   assertEyesWiring(config, io.home);
+  const memoryWarning = memoryWiringWarning(config);
+  if (memoryWarning) io.err(`warn: ${memoryWarning}`);
   // Settle the store's URL first: if the variable is missing or malformed, nothing has been locked yet.
   const postgresUrl = !io.openStore && config.store.kind === 'postgres' ? connectionString(config, io) : undefined;
   mkdirSync(dirname(config.dbPath), { recursive: true });
@@ -631,7 +638,7 @@ function printStages(stages: Stage[], io: Io): void {
     const cost = typeof o.costUsd === 'number' ? `$${o.costUsd.toFixed(4)}` : '-';
     const session = typeof o.sessionId === 'string' ? o.sessionId : '-';
     // An approval stage shows its id: `bulig approve` and `bulig deny` name it.
-    const note = s.name.startsWith('approve-') ? ` stage ${s.id}` : o.interrupted ? ' (interrupted)' : typeof o.verdict === 'string' ? ` ${o.verdict}` : '';
+    const note = s.name.startsWith('approve-') ? ` stage ${s.id}` : o.interrupted ? ' (interrupted)' : typeof o.verdict === 'string' ? ` ${o.verdict}` : s.name === 'plan' ? recallNote(o) : '';
     io.out(`${pad(s.name, 15)}${pad(String(s.attempt), 5)}${pad(s.status, 9)}${pad(secs(s.startedAt, s.endedAt), 9)}${pad(cost, 9)}${session}${note}`);
   }
 }
@@ -644,11 +651,13 @@ async function cmdHistory(args: string[], io: Io): Promise<number> {
     if (matches.length !== 1) throw new UserError(matches.length ? `"${idArg}" matches ${matches.length} jobs` : `no job starts with "${idArg}"`);
     const job = matches[0]!;
     io.out(`job ${job.id}  ${job.status}  ${job.title}`);
-    printStages(await store.listStages(job.id), io);
+    const stages = await store.listStages(job.id);
+    printStages(stages, io);
+    for (const line of recallLines(stages)) io.out(line);
     io.out('');
     io.out('events');
     for (const e of await store.eventsForJob(job.id)) {
-      io.out(`${pad(String(e.seq), 5)}${pad(e.at.slice(11, 19), 9)}${pad(e.type, 20)}${pad(e.source, 20)}${summary(e.payload)}`);
+      io.out(`${pad(String(e.seq), 5)}${pad(e.at.slice(11, 19), 9)}${pad(e.type, 24)}${pad(e.source, 20)}${summary(e.payload)}`);
     }
   });
   return 0;

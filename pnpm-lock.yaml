@@ -44,6 +44,9 @@ importers:
       '@bulig/live-check':
         specifier: workspace:*
         version: link:../../plugins/live-check
+      '@bulig/memory':
+        specifier: workspace:*
+        version: link:../../plugins/memory
       '@bulig/pipeline-dev':
         specifier: workspace:*
         version: link:../../plugins/pipeline-dev
@@ -229,6 +232,9 @@ importers:
       '@bulig/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@bulig/memory':
+        specifier: workspace:*
+        version: link:../memory
 
   plugins/worker-claude-code:
     dependencies:

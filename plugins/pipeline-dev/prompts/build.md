@@ -10,7 +10,7 @@ The approved plan:
 
 A reviewer's notes on that plan:
 {{critique}}
-{{feedback}}
+{{feedback}}{{notes}}
 The approved scope. These are the only files you may create, change or delete:
 {{scope}}
 

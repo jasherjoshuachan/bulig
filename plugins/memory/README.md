@@ -2,8 +2,9 @@
 
 Bulig should not make the same mistake twice on the same repo. This plugin writes down what the record of a finished job proves,
 keeps notes a person adds through a channel, and answers a recall with the records that fit a task best. It is step 3 of
-[ADR 0016](../../docs/adr/0016-memory-monitors-and-reflections.md). Recall inside `pipeline-dev` (shadow mode first) is step 4 and is
-not wired yet, and the CLI does not ship this plugin yet, so today it runs only where a host enables it.
+[ADR 0016](../../docs/adr/0016-memory-monitors-and-reflections.md). `pipeline-dev` asks it for notes before each job's plan (step 4,
+shadow mode first: see Recall below). The CLI ships it off: add `memory` to `enabled` and grant it `memory.write` (and `fs.export` for the
+readable files) to turn it on, and grant `pipeline-dev` `memory.read` so the pipeline asks it before each plan.
 
 ## Records
 
@@ -36,9 +37,13 @@ the whole record is refused and the plugin emits `memory.refused { reason: "cred
 - **A cut never leaves a fragment.** A clean command longer than 200 characters is cut at a whole word and ends with ` [cut]`. A command
   that arrived at the worker's 300-character cap may already end inside a word, so that last word always goes. A token that crosses
   the cut is therefore either refused whole or dropped whole, never kept as a piece the screen no longer knows.
-- **A repo path** is screened whole before it is cut to an alias. A hit stores nothing for that job, or refuses that note. A path over
-  4,096 characters gets the alias `unnamed` and is not read.
+- **A repo path** is screened whole before it is cut to an alias. A hit stores nothing for that job, or refuses that note. A job's path
+  over 4,096 characters gets the alias `unnamed` and is not read; a person's note whose repo path is that long is refused (`too-long`).
 - **A person's note** is screened as sent and as flattened. It is never cut: one over 500 characters is refused.
+- **A refused note is still in the event log.** The kernel stores every event's payload, so the text of a refused
+  `memory.add.requested` stays in Bulig's event log (and in the chat it was typed in) even though memory kept none of it. A person
+  whose note was refused as a credential should rotate that credential.
+- **A `ref`** is echoed back only when it is a short plain token that does not look like a credential.
 - **The export and recall** show records as stored and cut nothing.
 
 ## Lessons at job end
@@ -65,17 +70,24 @@ makes it repo-scoped (global otherwise). The text is flattened to one line and m
 { id, ref? }` removes a record by id. Both are accepted only when the event's source, which the kernel stamps with the sending
 plugin's name, is in `personSources` (default `channel-telegram` and `channel-cli`, and every entry must be a channel). A person's
 record never fades, so no other plugin may plant or remove one. The answer is `memory.added { id, scope, type, source, ref? }`,
-`memory.removed { id, removed, ref? }` or `memory.refused { reason, kinds?, ref? }`, with `ref` echoed when it is a short plain token.
+`memory.removed { id, removed, ref? }` or `memory.refused { reason, kinds?, ref? }`, with `ref` echoed when it is a short plain token
+that the credential screen passes.
 
 The Telegram `/remember` and `/forget` commands that send these are a separate change.
 
 ## Recall and ranking
 
-`memory.recall.requested { repo, task, limit? }` is answered with `memory.recalled { items }` on the same job: at most `limit`
-(default 5, at most 20) records from `global` and the job's repo, best first, each `{ id, type, scope, source, text, score, data? }`.
-Anything that goes wrong answers with no items, so a caller never waits out its timeout. Any plugin may ask, but only a recall from a
-plugin in `recallSources` (default `pipeline-dev`) counts as a use: it bumps `uses` and `lastUsedAt` and ties the records to the job's
-outcome. Otherwise any plugin could keep records fresh, or recall them for a job it knows will fail and drag their confidence down.
+`memory.recall.requested { repo, task, limit?, ref?, shadow? }` is answered with `memory.recalled { items, requestedBy, ref? }` on
+the same job: at most `limit` (default 5, at most 20) records from `global` and the job's repo, best first, each
+`{ id, type, scope, source, text, score, data? }`. `requestedBy` is the plugin that asked, as the kernel stamped it, so a caller can
+tell an answer to its own request from an answer to another plugin's. Anything that goes wrong answers with no items, so a caller
+never waits out its timeout. Any plugin may ask, but only a recall from a plugin in `recallSources` (default `pipeline-dev`) counts
+as a use: it bumps `uses` and `lastUsedAt` and ties the records to the job's outcome. Otherwise any plugin could keep records fresh,
+or recall them for a job it knows will fail and drag their confidence down.
+
+A recall with `shadow: true` is answered the same way and counts for nothing: no `uses`, no `lastUsedAt`, no confidence change when
+the job ends. `pipeline-dev` sends it in shadow mode, where the items are stored on the plan stage for a person to read but are not
+put in any prompt, so the job's outcome says nothing about them.
 
 score = relevance x importance x confidence x recency
 
@@ -116,5 +128,5 @@ checks both on itself and stores or writes nothing without them.
   that runs on a write or a recall. Steps whose cap is a parameter (word splitting, the cut, the credential screen) run with it taken
   off; steps that cap inside themselves run with their cap, and the test file lists which is which.
 - At most 500 records per scope. A write to a full scope is refused (`reason: "full"`) until upkeep (ADR 0016 point 8) makes room.
-- Confidence moves on any counted recall (one from `recallSources`), including a shadow-mode recall from pipeline-dev, where the
-  records are not in the prompt. Step 4 should settle that before pipeline-dev starts calling recall.
+- Confidence moves only on a counted recall: one from `recallSources` that is not `shadow`. In pipeline-dev that means only once a
+  person sets `recall` to `"inject"`.

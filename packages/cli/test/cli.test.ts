@@ -259,6 +259,27 @@ describe('a whole job through the CLI', () => {
     expect(detail.out).toContain('status   done');
   });
 
+  it('with memory enabled and memory.read granted, the plan waits for memory, and history shows the recall in shadow mode', async () => {
+    const w = world({
+      enabled: ['channel-cli', 'worker-claude-code', 'github', 'memory', 'pipeline-dev'],
+      grants: {
+        'channel-cli': ['channel.send:terminal', 'approval.grant'],
+        'pipeline-dev': ['merge.request', 'jobs.write', 'memory.read'],
+        'worker-claude-code': ['claude.run', 'fs.worktree'],
+        github: ['git.push', 'gh.pr'],
+        memory: ['memory.write'],
+      },
+    });
+    const run = await w.run('run', '--repo', w.repo, '--title', 'Add multiply function', '--issue', 'Add src/multiply.js');
+    expect(run.err).toBe('');
+    expect(run.out).toContain('approval needed: plan');
+    const history = await w.run('history', jobIdFrom(run.out));
+    // "0 notes" and not "no notes (timeout)": memory answered (it has nothing yet), so the plan did not wait out the 5 s.
+    expect(history.out).toMatch(/^plan\s.* recall: 0 notes, shadow$/m);
+    expect(history.out).toMatch(/memory\.recall\.requested\s+pipeline-dev/);
+    expect(history.out).toMatch(/memory\.recalled\s+memory/);
+  });
+
   it('deny cancels the job', async () => {
     const w = world();
     const run = await w.run('run', '--repo', w.repo, '--title', 'Try it');

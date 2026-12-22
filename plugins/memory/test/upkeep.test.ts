@@ -155,6 +155,25 @@ describe('the daily timer', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('a run stopped part way never reports, even when the plugin is started again before it ends', async () => {
+    const plugin = createMemoryPlugin();
+    const a = await setup({ plugin });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const list = a.ctx.state.list;
+    a.ctx.state.list = async (prefix) => {
+      await gate;
+      return list(prefix);
+    };
+    await a.tick(DAILY_FIRST_MS); // the first registration's run starts and waits on the store
+    await plugin.stop!();
+    const b = await setup({ plugin, config: { upkeep: false } }); // started again while that run still waits
+    release();
+    await a.tick(0);
+    expect(a.of('memory.upkeep')).toEqual([]);
+    await b.plugin.stop!();
+  });
+
   it('never starts a run while one is still going: the next look is set only when the run ends', async () => {
     const m = await setup();
     let release!: () => void;

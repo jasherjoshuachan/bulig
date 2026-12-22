@@ -120,7 +120,8 @@ function checkConfig(cfg: MemoryConfig): void {
 export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?: number } = {}): Plugin {
   const now = options.now ?? Date.now;
   let daily: Daily | undefined;
-  let stopped = false;
+  // One flag per registration, so a stop() ends that registration's upkeep run for good, even if register() runs again meanwhile.
+  let life: { stopped: boolean } | undefined;
   return definePlugin({
     manifest: {
       name: 'memory',
@@ -132,7 +133,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
       needs: ['memory.write', 'fs.export'],
     },
     stop() {
-      stopped = true;
+      if (life) life.stopped = true;
       daily?.stop();
       daily = undefined;
     },
@@ -141,7 +142,9 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
       checkConfig(cfg);
       // A second register() without a stop() in between must not leave the first one's daily timer running.
       daily?.stop();
-      stopped = false;
+      if (life) life.stopped = true;
+      const mine = { stopped: false };
+      life = mine;
       const repos = cfg.repos ?? {};
       const personSources = new Set(cfg.personSources ?? DEFAULT_PERSON_SOURCES);
       const evidenceSources = new Set(cfg.evidenceSources ?? DEFAULT_EVIDENCE_SOURCES);
@@ -348,7 +351,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
         const report: UpkeepReport = { records: 0, dropped: 0, kept: 0, person: 0, unreadable: 0, scopes: 0 };
         const scopes = new Set<string>();
         for (const { key, value } of await ctx.state.list('mem:')) {
-          if (stopped) return;
+          if (mine.stopped) return;
           const rec = parseRecord(value);
           if (!rec || key !== recordKey(rec.scope, rec.id)) {
             report.unreadable++;
@@ -363,11 +366,11 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           report.kept++;
           if (rec.source === 'person') report.person++;
         }
-        if (stopped) return;
+        if (mine.stopped) return;
         // Standing falls with time, so every file is written again, not only the ones that lost a record.
         await exportScopes(scopes);
         report.scopes = exportDir !== undefined && ctx.can('fs.export') ? scopes.size : 0;
-        if (!stopped) ctx.emit('memory.upkeep', report);
+        if (!mine.stopped) ctx.emit('memory.upkeep', report);
       }
 
       if (cfg.upkeep !== false) {

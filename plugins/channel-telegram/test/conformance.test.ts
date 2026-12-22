@@ -32,6 +32,8 @@ describeConformance('channel-telegram', {
   invalidConfigs: [
     { config: { ...config, allowedChatIds: [] }, reason: 'no allowed chat' },
     { config: { ...config, allowedUserIds: ['x'] }, reason: 'allowedUserIds are not numbers' },
+    { config: { ...config, allowedUserIds: [] }, reason: 'allowedUserIds is empty' },
+    { config: { tokenEnv: config.tokenEnv, allowedChatIds: config.allowedChatIds, repos: config.repos }, reason: 'allowedUserIds is missing (ADR 0017)' },
     { config: { ...config, tokenEnv: 'CONFORMANCE_TELEGRAM_UNSET' }, reason: 'the token variable is not set' },
   ],
   respondToFetch,

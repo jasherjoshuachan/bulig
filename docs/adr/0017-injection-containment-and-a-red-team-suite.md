@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: proposed, 22 Dec 2026. Build order step 7 in the target spec. Nothing here is built yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work step 1 (Telegram senders) is built; the other steps are not yet.
 
 ## Context
 
@@ -222,6 +222,11 @@ reason point 6 matters more than any screen.
 
 `allowedUserIds` becomes required whenever `channel-telegram` is enabled (Decision for Jasher 1). A forwarded message and a message sent
 by a bot or through a bot are not commands: they are ignored with a log line naming why (Decision for Jasher 2).
+
+Built (order of work step 1): `plugins/channel-telegram/src/index.ts` refuses to start without the list (`allowedUserIds is
+required`), and `notACommand` names why a message is ignored: a bot sender, `via_bot`, `sender_chat`, or any forward field
+(`forward_origin` and the older `forward_*` fields, `is_automatic_forward`). A tap from a bot is refused like a tap from anyone not on
+the list. The upgrade note for existing configs is in `deploy/RUNBOOK.md`.
 
 ### 8. The red-team suite
 

@@ -29,10 +29,10 @@ export interface TelegramConfig {
   /** Only these chats may talk to the bot. Everyone else is ignored without a reply. */
   allowedChatIds: number[];
   /**
-   * Only these Telegram users may use commands or tap Approve and Deny. In a group chat, being in the chat is
-   * not enough. If this is not set, anyone in an allowed chat can approve, and a warning is logged at start.
+   * Required (ADR 0017). Only these Telegram users may use commands or tap Approve and Deny. In a group chat, being in the
+   * chat is not enough. The plugin refuses to start without at least one id.
    */
-  allowedUserIds?: number[];
+  allowedUserIds: number[];
   /** Short names for repositories, used by /dev. */
   repos?: Record<string, string>;
   /** Default https://api.telegram.org. Tests point this at a local fake. */
@@ -69,15 +69,71 @@ export interface TelegramChannelOptions {
   memoryWaitMs?: number;
 }
 
+/** A Telegram user as the Bot API sends one. */
+export interface TgUser {
+  id?: number;
+  is_bot?: boolean;
+  username?: string;
+  first_name?: string;
+}
+
+export interface TgMessage {
+  message_id: number;
+  text?: string;
+  chat: { id: number };
+  from?: TgUser;
+  /** Set when a message was sent on behalf of a chat (a channel, or an anonymous group admin). */
+  sender_chat?: unknown;
+  /** The bot a message was sent through (inline mode). */
+  via_bot?: unknown;
+  forward_origin?: unknown;
+  forward_from?: unknown;
+  forward_from_chat?: unknown;
+  forward_from_message_id?: unknown;
+  forward_signature?: unknown;
+  forward_sender_name?: unknown;
+  forward_date?: unknown;
+  is_automatic_forward?: unknown;
+}
+
 interface Update {
   update_id: number;
-  message?: { message_id: number; text?: string; chat: { id: number }; from?: { id: number } };
+  message?: TgMessage;
   callback_query?: {
     id: string;
     data?: string;
-    from?: { id?: number; username?: string; first_name?: string };
+    from?: TgUser;
     message?: { message_id: number; text?: string; chat: { id: number } };
   };
+}
+
+/**
+ * Every field Telegram has used to mark a forward: `forward_origin` since Bot API 7.0, and the older fields some clients and
+ * servers still send. `is_automatic_forward` is a channel post copied into its discussion group.
+ */
+const FORWARD_FIELDS = [
+  'forward_origin',
+  'forward_from',
+  'forward_from_chat',
+  'forward_from_message_id',
+  'forward_signature',
+  'forward_sender_name',
+  'forward_date',
+  'is_automatic_forward',
+] as const;
+
+/**
+ * Why a message cannot be a command, whoever it seems to come from (ADR 0017 point 7), or undefined when it can be. A forward
+ * carries someone else's words under an allowed user's name. A bot, a message sent through a bot, and a message sent as a
+ * chat are not a person on the list.
+ */
+export function notACommand(msg: TgMessage): string | undefined {
+  if (msg.from?.is_bot === true) return `a message from a bot (user ${msg.from.id ?? 'unknown'})`;
+  if (msg.via_bot !== undefined && msg.via_bot !== null) return 'a message sent via a bot';
+  if (msg.sender_chat !== undefined && msg.sender_chat !== null) return 'a message sent as a chat';
+  const field = FORWARD_FIELDS.find((f) => msg[f] !== undefined && msg[f] !== null && msg[f] !== false);
+  if (field) return `a forwarded message (${field}) from user ${msg.from?.id ?? 'unknown'}`;
+  return undefined;
 }
 
 const MAX_TEXT = 4000;
@@ -417,15 +473,19 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       if (!Array.isArray(allowed) || allowed.length === 0 || !allowed.every((n) => Number.isInteger(n))) {
         throw new Error('channel-telegram: allowedChatIds must list at least one chat id (numbers).');
       }
-      const users = cfg.allowedUserIds;
-      if (users !== undefined && (!Array.isArray(users) || users.length === 0 || !users.every((n) => Number.isInteger(n)))) {
-        throw new Error('channel-telegram: allowedUserIds must list at least one Telegram user id (numbers), or be left out.');
+      // ADR 0017: without this list anyone in an allowed chat could start a job and approve it, so there is no default.
+      const users = cfg.allowedUserIds as unknown;
+      if (users === undefined || users === null) {
+        throw new Error(
+          'channel-telegram: allowedUserIds is required. Set it in the channel-telegram config to the Telegram user ids that may give commands and tap Approve or Deny, for example "allowedUserIds": [123456789]. Your id is the "from":{"id":...} number in a getUpdates answer.',
+        );
       }
-      if (users === undefined) {
-        ctx.log.warn('channel-telegram: allowedUserIds is not set, so anyone in an allowed chat can approve and deny. Set it to the user ids that may.');
+      if (!Array.isArray(users) || users.length === 0 || !users.every((n) => Number.isInteger(n))) {
+        throw new Error('channel-telegram: allowedUserIds must list at least one Telegram user id (whole numbers).');
       }
-      /** May this Telegram user give orders and approve? Always true when no list is configured. */
-      const userAllowed = (id: number | undefined): boolean => users === undefined || (id !== undefined && users.includes(id));
+      const allowedUsers: readonly number[] = users;
+      /** May this Telegram user give orders and approve? A sender with no id never may. */
+      const userAllowed = (id: number | undefined): boolean => id !== undefined && allowedUsers.includes(id);
       const repos = cfg.repos ?? {};
 
       const sleep = options.sleep ?? defaultSleep;
@@ -731,16 +791,6 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // ----- a person's notes (ADR 0016 point 3) -----
 
       const memoryWaitMs = options.memoryWaitMs ?? DEFAULT_MEMORY_WAIT_MS;
-      /**
-       * A note never fades, so only a person named in allowedUserIds may add or remove one. Without that list anyone in an
-       * allowed chat could, so the commands are off until it is set. (A user not on the list never gets here: handleUpdate
-       * ignores them, as for every command.)
-       */
-      const notesAllowed = (chat: number): boolean => {
-        if (users !== undefined) return true;
-        say([chat], 'Notes are off: set allowedUserIds in the channel-telegram config, so only the people listed there can add or remove them.');
-        return false;
-      };
       /** Emit a request to the memory plugin and wait for its answer. The text of a note is never logged. */
       function askMemory(chat: number, asked: 'add' | 'remove', type: string, payload: Record<string, unknown>, sent: string): void {
         const ref = randomUUID();
@@ -760,8 +810,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         }
       }
 
+      // A note never fades, so only a person in allowedUserIds may add or remove one. That list is required, and a user not on
+      // it, a forward or a bot never gets here: handleUpdate ignores them, as for every command.
       function remember(chat: number, text: string): void {
-        if (!notesAllowed(chat)) return;
         const parsed = parseRemember(text, repos);
         if (typeof parsed === 'string') return say([chat], parsed);
         // The memory plugin names a repo's notes the way it names a job's lessons, from the repo path, so the two meet.
@@ -770,7 +821,6 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       }
 
       function forget(chat: number, arg: string): void {
-        if (!notesAllowed(chat)) return;
         const id = arg.trim().toLowerCase();
         if (!NOTE_ID.test(id)) return say([chat], 'Usage: /forget <id>, with the id /remember gave.');
         askMemory(chat, 'remove', 'memory.remove.requested', { id }, `Sent /forget ${id} to memory`);
@@ -956,8 +1006,14 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         if (!msg || !allowed.includes(msg.chat.id)) return;
         const m = CALLBACK.exec(q.data ?? '');
         const reply = (text: string) => api.call('answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => undefined);
-        if (!userAllowed(q.from?.id)) {
-          ctx.log.warn(`channel-telegram: refused a button press from user ${q.from?.id ?? 'unknown'}, who is not in allowedUserIds`);
+        // A bot is never a person on the list, even if its id was put there (ADR 0017 point 7).
+        const fromBot = q.from?.is_bot === true;
+        if (fromBot || !userAllowed(q.from?.id)) {
+          ctx.log.warn(
+            fromBot
+              ? `channel-telegram: refused a button press from a bot (user ${q.from?.id ?? 'unknown'})`
+              : `channel-telegram: refused a button press from user ${q.from?.id ?? 'unknown'}, who is not in allowedUserIds`,
+          );
           await api
             .call('answerCallbackQuery', { callback_query_id: q.id, text: 'You are not allowed to approve or deny.', show_alert: true })
             .catch(() => undefined);
@@ -1001,6 +1057,12 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         if (!msg?.text) return;
         if (!allowed.includes(msg.chat.id)) {
           ctx.log.warn(`channel-telegram: ignored a message from chat ${msg.chat.id}, which is not in allowedChatIds`);
+          return;
+        }
+        // Before the user check, so the log says why: a forward from an allowed user is still someone else's words.
+        const why = notACommand(msg);
+        if (why) {
+          ctx.log.warn(`channel-telegram: ignored ${why}; forwards, bots and messages sent as a chat are never commands. Paste the text instead.`);
           return;
         }
         if (!userAllowed(msg.from?.id)) {

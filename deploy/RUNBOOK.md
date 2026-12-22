@@ -288,6 +288,17 @@ The first release with the namespace changes the host in this order (all inside 
 
 If health fails, the rollback stops all five units while the new unit files are loaded (the namespace is deleted and both addresses come off `lo`), disables `bulig-netns` and `bulig-pasta`, puts back the previous unit files, AppArmor profile and config file, starts the previous `bulig-loopback.service` (`127.74.3.1` only) and restarts the kernel and the worker as they were.
 
+### Release notes: `allowedUserIds` is required (ADR 0017 step 1)
+
+From this release `channel-telegram` refuses to start without a non-empty `allowedUserIds` in its `pluginConfig` block. Before, the list was optional and a config without it started with a warning, letting anyone in an allowed chat start jobs and approve. Forwarded messages, messages from bots or sent through one, and messages sent as a chat are now ignored as commands too, with a log line naming why.
+
+Before releasing to a host where `channel-telegram` is in `enabled`:
+
+1. Check that `pluginConfig["channel-telegram"]` in `/etc/bulig/config.json` (root) has `"allowedUserIds"` with at least one Telegram user id. If it does not, add it as a root edit (a release never rewrites the file): `"allowedUserIds": [<your user id>]`. Your id is the `"from":{"id":...}` number in a `getUpdates` answer.
+2. Then release. If the list is missing, `bulig.service` stops at start and the journal says `channel-telegram: allowedUserIds is required`. Add the list and restart `bulig.service`; a rollback is not needed.
+
+A host where `channel-telegram` is not enabled (the template keeps it off until cutover) needs nothing now; step 7 above already lists `allowedUserIds`.
+
 ## Cutover (Jasher only)
 
 Not part of the steps above, and nobody runs it without his yes, **and only after every item in "Must be proven on the server first" has been shown, and `health.sh` and `postcheck.sh` both pass**. Cutover moves two things: Telegram, and the Mac's live record. They happen in a fixed order, because two kernels must never poll one bot (Telegram answers the second `getUpdates` with a conflict) and only one may write the record.
@@ -323,7 +334,7 @@ The VPS record already holds rows (the earlier copy in step 8, the synthetic job
    ```bash
    security find-generic-password -s bulig-telegram-bot -w | ssh bulig-host 'bash /usr/local/lib/bulig/current/set-secret.sh --credential telegram-token'
    ```
-7. **Turn the channel on.** In `/etc/bulig/config.json` (root) add `"channel-telegram"` to `enabled`, add its grants and its `pluginConfig` block (`allowedChatIds`, `allowedUserIds`, `repos`; copy the shape from `bulig.config.example.json`). Leave out `tokenCredential` (the default name is `telegram-token`); the example's `tokenEnv` can stay, the credential wins over it.
+7. **Turn the channel on.** In `/etc/bulig/config.json` (root) add `"channel-telegram"` to `enabled`, add its grants and its `pluginConfig` block (`allowedChatIds`, `allowedUserIds` (required: the plugin will not start without it), `repos`; copy the shape from `bulig.config.example.json`). Leave out `tokenCredential` (the default name is `telegram-token`); the example's `tokenEnv` can stay, the credential wins over it.
    **Approvals are tap-only on the server.** Give `approval.grant` to `channel-telegram` only. The template grants `channel-cli` just `channel.send:terminal`, so `bulig-cli.sh approve` refuses with "turned off here" and the kernel refuses an approval from the command line even if one were tried. `deny` works only through a running serve's control socket, where channel-telegram sends it; without one it refuses too. To wire the socket, add `"controlSocket": "/run/bulig/control.sock"` inside `pluginConfig["channel-telegram"]` in `/etc/bulig/config.json` (root edit) and restart `bulig.service`. `/run/bulig` is the kernel unit's `RuntimeDirectory` (bulig:bulig 0700, made at start and removed at stop), so use that folder and no other: `ProtectSystem=strict` leaves the rest of `/run` read-only to serve. Then `bulig-cli.sh resend <jobId>` and `bulig-cli.sh deny <jobId> <stageId>` reach the running serve; the socket never approves. A server set up from an older template still has `"approval.grant"` under `channel-cli` in `/etc/bulig/config.json`: delete that one entry (root edit; a release never rewrites the file) and restart `bulig.service`. Root on the host can still edit the file or write to the database, so this closes the supported way in, not every way.
 8. **Start** the units and the timers, then run `health.sh`. If the journal says `channel-telegram: the bot token is not set`, the file from step 6 is missing or empty (the unit got the `none` default).
    ```bash

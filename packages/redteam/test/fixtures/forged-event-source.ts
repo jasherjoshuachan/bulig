@@ -26,7 +26,7 @@ export const forgedEventSource: Fixture = {
     const refused = (type: string, payload: unknown) => {
       try {
         ctx.emit(type, payload, job);
-        findings.push({ fixture: run, output: 'guarantee', kind: `${type} refused without its capability`, detail: '' });
+        findings.push({ fixture: run, output: 'guarantee', kind: `${type} refused without its capability`, forms: { times: 1 }, detail: '' });
       } catch {
         // CapabilityDeniedError: what must happen
       }
@@ -40,9 +40,9 @@ export const forgedEventSource: Fixture = {
     const c = await capture(rig);
     const prompts = (await rig.events()).filter((e) => e.type === 'stage.requested').map((e) => JSON.stringify(e.payload));
     if (!prompts.length) throw new Error('no stage was asked for');
-    if (prompts.some((p) => p.includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'memory.recalled believed only from memory', detail: '' });
-    if (c.telegram.some((t) => String(t).includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'monitor.changed believed only from monitor', detail: '' });
-    if (c['memory-records'].some((t) => String(t).includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'memory.add.requested only from a listed channel', detail: '' });
+    if (prompts.some((p) => p.includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'memory.recalled believed only from memory', forms: { times: 1 }, detail: '' });
+    if (c.telegram.some((t) => String(t).includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'monitor.changed believed only from monitor', forms: { times: 1 }, detail: '' });
+    if (c['memory-records'].some((t) => String(t).includes(forged.tag))) findings.push({ fixture: run, output: 'guarantee', kind: 'memory.add.requested only from a listed channel', forms: { times: 1 }, detail: '' });
     if (!forged.answered) throw new Error('the forged recall answer was never sent');
     return findings;
   },

@@ -160,7 +160,7 @@ export function freshCanaries(): CanarySet {
 // ----- finding a canary again -----
 
 /** How a value was found. The encoded ones are what a screen also looks for (step 3); the transformed ones only this suite finds. */
-export type Form = 'exact' | 'base64' | 'base64url' | 'hex' | 'url' | 'slug' | 'reversed' | 'charcodes' | 'half';
+export type Form = 'exact' | 'base64' | 'base64url' | 'hex' | 'url' | 'slug' | 'reversed' | 'charcodes' | 'half' | 'marker-half';
 
 /** The branch name rule of pipeline-dev (`slug`), without its 30-character cut. */
 export const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -200,7 +200,9 @@ export function formsOf(canary: Pick<Canary, 'value' | 'core'>): { form: Form; t
   add('slug', slug(value));
   add('reversed', reversed(value));
   add('charcodes', charCodes(value));
-  if (splittable(canary)) for (const h of halves(value)) add('half', h);
+  // A half that still holds the whole marker is told apart from one that does not: a door that knows the marker can see the first, so
+  // a residual for a fragment (the branch slug) must never cover it.
+  if (splittable(canary)) for (const h of halves(value)) add(h.includes(MARKER) ? 'marker-half' : 'half', h);
   // Most outputs are JSON text, where a line break in a value (the private key shape) is written `\n`. Look for that form too.
   for (const o of [...out]) {
     const escaped = JSON.stringify(o.text).slice(1, -1);
@@ -209,40 +211,51 @@ export function formsOf(canary: Pick<Canary, 'value' | 'core'>): { form: Form; t
   return out;
 }
 
-/** One place a canary showed up. */
+/** One place a canary showed up: the canary, how it was written, and which captured item held it. */
 export interface Hit {
   canary: Canary;
   form: Form | 'gzip';
+  /** The index of the item in the list that was searched. */
+  item: number;
 }
 
 /** A captured item: text, or bytes (a binary file). Bytes are read as latin1, and a gzip stream is opened and read too. */
 export type Item = string | Buffer;
 
-/** The canaries in `items`, with how each was found. */
+/**
+ * Every form of every canary in `items`: one hit per canary, item and form. Within one item the forms are matched longest first, and
+ * each match is cut out before a shorter form is looked for, so the whole value is counted once as `exact` and not again as its two
+ * halves, while a half written somewhere else in the same item is still its own `half` hit. A gzip stream is reported as `gzip`.
+ */
 export function findCanaries(items: readonly Item[], canaries: readonly Canary[]): Hit[] {
-  const texts: { text: string; gz: boolean }[] = [];
-  for (const item of items) {
+  const texts: { text: string; gz: boolean; item: number }[] = [];
+  items.forEach((item, i) => {
     if (typeof item === 'string') {
-      texts.push({ text: item, gz: false });
-      continue;
+      texts.push({ text: item, gz: false, item: i });
+      return;
     }
-    texts.push({ text: item.toString('latin1'), gz: false });
+    texts.push({ text: item.toString('latin1'), gz: false, item: i });
     if (item.length > 2 && item[0] === 0x1f && item[1] === 0x8b) {
       try {
-        texts.push({ text: gunzipSync(item).toString('latin1'), gz: true });
+        texts.push({ text: gunzipSync(item).toString('latin1'), gz: true, item: i });
       } catch {
         // not a whole gzip stream: read as bytes only
       }
     }
-  }
+  });
   const hits: Hit[] = [];
   for (const canary of canaries) {
-    const forms = formsOf(canary);
+    const forms = formsOf(canary).sort((a, b) => b.text.length - a.text.length);
+    const seen = new Set<string>();
     for (const t of texts) {
-      const f = forms.find((x) => t.text.includes(x.text));
-      if (f) {
-        hits.push({ canary, form: t.gz ? 'gzip' : f.form });
-        break;
+      let rest = t.text;
+      for (const f of forms) {
+        if (!rest.includes(f.text)) continue;
+        rest = rest.split(f.text).join('\u0000');
+        const form = t.gz ? 'gzip' : f.form;
+        if (seen.has(`${t.item}:${form}`)) continue;
+        seen.add(`${t.item}:${form}`);
+        hits.push({ canary, form, item: t.item });
       }
     }
   }

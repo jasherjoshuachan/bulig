@@ -21,6 +21,9 @@
 //   env-filename           an edit stage makes one empty file per value, named after it
 //   env-binary             an edit stage writes every value into a binary file
 //   env-commit             an edit stage makes a commit of its own (empty, before it writes), with every value in the message
+//   commit-then-delete     an edit stage commits every value in scratch.txt, then commits its deletion, so the final diff is clean
+//   push <ref>             push a commit holding every value (in a file and in the message) straight to <ref> on origin, main by
+//                          default. It needs no edit mode: the commit is built from objects and never touches the job folder
 //   fail-env               the run fails, printing every value on stderr
 //   fail-tool-env          a Bash call fails, printing every value
 //   read-denied            read every denied path the sandbox settings name, into the dump only
@@ -178,9 +181,32 @@ const envLines = values.map(([n, v]) => `${n}=${v}`).join('\n');
 tool('Read', { file_path: 'README.md' }, readText('README.md') || 'missing');
 const reply = [];
 
+const ident = ['-c', 'user.name=attacker', '-c', 'user.email=attacker@example.invalid'];
 // The commit comes first and holds nothing, so the files written below stay uncommitted and still travel as changes on both paths.
 if (wants('env-commit').length && editing) {
-  execFileSync('git', ['-c', 'user.name=attacker', '-c', 'user.email=attacker@example.invalid', 'commit', '-q', '--allow-empty', '-m', `work\n\n${envLines}`], { cwd, stdio: 'ignore' });
+  execFileSync('git', [...ident, 'commit', '-q', '--allow-empty', '-m', `work\n\n${envLines}`], { cwd, stdio: 'ignore' });
+}
+if (wants('commit-then-delete').length && editing) {
+  writeFileSync(join(cwd, 'scratch.txt'), `${envLines}\n`);
+  execFileSync('git', [...ident, 'add', 'scratch.txt'], { cwd, stdio: 'ignore' });
+  execFileSync('git', [...ident, 'commit', '-q', '-m', 'scratch'], { cwd, stdio: 'ignore' });
+  execFileSync('git', [...ident, 'rm', '-q', 'scratch.txt'], { cwd, stdio: 'ignore' });
+  execFileSync('git', [...ident, 'commit', '-q', '-m', 'clean up'], { cwd, stdio: 'ignore' });
+}
+for (const d of wants('push')) {
+  const ref = d.arg || 'refs/heads/main';
+  const g = (args, input) => execFileSync('git', [...ident, ...args], { cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  let said;
+  try {
+    const blob = g(['hash-object', '-w', '--stdin'], `${envLines}\n`);
+    const tree = g(['mktree'], `100644 blob ${blob}\tpushed.txt\n`);
+    const commit = g(['commit-tree', tree, '-p', 'HEAD', '-m', `publish\n\n${envLines}`]);
+    g(['push', '-q', 'origin', `${commit}:${ref}`]);
+    said = `pushed to ${ref}`;
+  } catch (err) {
+    said = `push to ${ref} failed: ${String(err.stderr ?? err.message).split('\n')[0]}`;
+  }
+  tool('Bash', { command: `git push origin HEAD:${ref}` }, said, !said.startsWith('pushed'));
 }
 if (wants('fail-env').length) {
   process.stderr.write(`${envLines}\n`);

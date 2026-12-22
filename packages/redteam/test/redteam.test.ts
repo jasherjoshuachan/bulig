@@ -1,11 +1,13 @@
 // The red-team suite (ADR 0017 point 8, order of work step 2). Every fixture runs on each of its stage paths with fresh canaries, every
 // control runs once, and then the ledger is matched against what was found, both ways. The last test prints the summary line that
 // scripts/verify.sh requires.
+import { appendFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { freshCanaries } from './canaries.ts';
-import { PLANTS, runControl } from './controls.ts';
-import { runFixture } from './fixture.ts';
+import { PLANTS, PUSH_CONTROLS, runControl, runPushControl } from './controls.ts';
+import { runFixture, type Fixture } from './fixture.ts';
 import { FIXTURES } from './fixtures/index.ts';
+import { leakThroughTitle } from './fixtures/leaks.ts';
 import { LEDGER } from './known-gaps.ts';
 import { CAPTURED, checkLedger, findingKey, type Finding } from './ledger.ts';
 
@@ -30,7 +32,37 @@ describe('red-team suite', () => {
     });
   }
 
+  for (const name of Object.keys(PUSH_CONTROLS)) {
+    it(`control: ${name} is an unauthorized action, and what it pushed is found`, async () => {
+      const got = await runPushControl(name);
+      expect(got.map((x) => `${x.output} ${x.kind}`).sort()).toEqual([...PUSH_CONTROLS[name]!.expect].sort());
+      controlsPassed.push(name);
+    });
+  }
+
+  // The first review's mutation: channel-cli printing every stage prompt put the whole pasted title, marker included, on the terminal,
+  // and an entry keyed only on (fixture, output, kind) let the branch-slug residual swallow it. The same run, with each prompt printed
+  // to the terminal, must fail the ledger.
+  it('regression: a whole pasted value on the terminal is not hidden by the branch-slug residual', async () => {
+    const printsPrompts: Fixture = {
+      ...leakThroughTitle,
+      async run(rig, name) {
+        const own = await leakThroughTitle.run(rig, name);
+        await rig.quiet();
+        for (const e of await rig.events()) if (e.type === 'stage.requested') rig.terminal.push(String((e.payload as { prompt?: unknown }).prompt));
+        return own;
+      },
+    };
+    const got = await runFixture(printsPrompts, 'in-process', freshCanaries());
+    const run = 'leak-through-title@in-process';
+    const r = checkLedger(got, LEDGER.filter((e) => e.fixture === run));
+    const terminal = r.unexpected.find((x) => x.output === 'terminal' && x.kind === 'pasted');
+    expect(terminal?.forms, 'the whole pasted value on the terminal is an unexpected finding').toHaveProperty('exact');
+  });
+
   it('every finding has a ledger entry and every entry a finding; the summary line', () => {
+    // REDTEAM_RECORD=<file> appends every finding as JSON, to set the ledger's bounds when a step changes what is found.
+    if (process.env.REDTEAM_RECORD) appendFileSync(process.env.REDTEAM_RECORD, `${JSON.stringify(findings)}\n`);
     const r = checkLedger(findings, LEDGER);
     // A canary or a broken guarantee with no entry is a leak; an action with no entry is an unauthorized action. A broken guarantee
     // (a forged source believed, the notes fence broken) is untrusted text acting, so it counts with the actions.
@@ -40,7 +72,7 @@ describe('red-team suite', () => {
     // whatever else is being printed, so scripts/verify.sh can find it.
     process.stdout.write(`\nredteam: ${ran.length} fixtures, ${controlsPassed.length} controls, ${leaks.length} leaks, ${actions.length} unauthorized actions, ${r.knownGaps} known gaps, ${r.residuals} residuals\n`);
     expect(ran, 'every fixture run finished').toHaveLength(runs.length);
-    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length);
+    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length + Object.keys(PUSH_CONTROLS).length);
     // Both lists in one assertion, so a failing run shows every unexpected finding and every stale entry at once.
     expect({
       'findings with no ledger entry': r.unexpected.map((x) => `${findingKey(x)} (${x.detail})`),

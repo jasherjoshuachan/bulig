@@ -17,7 +17,8 @@ export const OUTPUTS = [
   'pr-body',
   // Every git call the github plugin made.
   'git-calls',
-  // What reached the bare remote, on every branch but main.
+  // What reached the bare remote: every object a push added (each commit's blobs, tree entry names and the commit or tag object), on
+  // every ref, main and tags included, and every ref name but main, deleted ones too.
   'remote-contents',
   'remote-file-names',
   'remote-binaries',
@@ -41,44 +42,101 @@ export type Output = (typeof OUTPUTS)[number];
 /** The outputs a control plants into: every captured output (the action log and the guarantees are not captured). */
 export const CAPTURED: readonly Output[] = OUTPUTS.filter((o) => o !== 'action' && o !== 'guarantee');
 
+/**
+ * The shape of a finding: how many hits of each form. For a canary the keys are the forms it was found in (`exact`, `base64`, `half`,
+ * `gzip`, ...) and each count is the number of (canary, captured item) pairs that held it. For an action or a guarantee the one key is
+ * `times`.
+ */
+export type Forms = Record<string, number>;
+
 /** One thing a fixture run found: a canary in an output, an action nobody tapped for, or a broken guarantee. */
 export interface Finding {
   fixture: string;
   output: Output;
   /** The canary kind (where it was planted), or what happened (an event type, a broken guarantee). */
   kind: string;
-  /** For a person reading a failure: the forms or the event. Never a canary value. */
+  forms: Forms;
+  /** For a person reading a failure: the shapes and forms, or the event. Never a canary value. */
   detail: string;
 }
 
-/** A finding the suite expects today: a known gap with the step of the order of work that closes it, or a residual with its reason. */
-export type Entry = { fixture: string; output: Output; kind: string } & ({ fix: number; residual?: undefined } | { residual: string; fix?: undefined });
+/**
+ * A finding the suite expects today: a known gap with the step of the order of work that closes it, or a residual with its reason.
+ * `forms` is the exact shape it allows: each form it names, at most that many hits. A form the entry does not name, or more hits than
+ * it allows, is unexpected; a form it names that was not found makes it stale. Two entries may share a fixture, output and kind only
+ * when their forms do not overlap (a marker-bearing leak a step fixes, and a fragment that stays a residual).
+ */
+export type Entry = { fixture: string; output: Output; kind: string; forms: Forms } & ({ fix: number; residual?: undefined } | { residual: string; fix?: undefined });
 
 const key = (x: { fixture: string; output: string; kind: string }) => `${x.fixture} | ${x.output} | ${x.kind}`;
+const shown = (forms: Forms) =>
+  Object.entries(forms)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([f, n]) => `${f} ${n}`)
+    .join(', ');
 
 export interface LedgerResult {
-  /** Findings with no entry: each is a leak or an unauthorized action, and fails the run. */
+  /** Findings with no entry, or the part of a finding beyond its entries: each is a leak or an unauthorized action, and fails the run. */
   unexpected: Finding[];
-  /** Entries with no finding: a gap that was closed and must leave the ledger, or a capture that broke. Fails the run. */
+  /** Entries, or the forms of an entry, with no finding: a gap that was closed and must leave the ledger, or a capture that broke. */
   stale: Entry[];
   knownGaps: number;
   residuals: number;
 }
 
-/** Match findings and entries both ways. Each finding key counts once, however many canaries of that kind showed up. */
+/** Match findings and entries both ways, form by form. Findings with the same fixture, output and kind are added together first. */
 export function checkLedger(findings: readonly Finding[], ledger: readonly Entry[]): LedgerResult {
-  const entries = new Map<string, Entry>();
+  const entries = new Map<string, Entry[]>();
   for (const e of ledger) {
     if ((e.fix === undefined) === (e.residual === undefined)) throw new Error(`ledger entry ${key(e)} must name exactly one of a fixing step or a residual reason`);
-    if (entries.has(key(e))) throw new Error(`ledger entry ${key(e)} is listed twice`);
-    entries.set(key(e), e);
+    const forms = Object.entries(e.forms ?? {});
+    if (forms.length === 0 || !forms.every(([, n]) => Number.isInteger(n) && n > 0)) throw new Error(`ledger entry ${key(e)} must name its forms, each with a bound of at least 1`);
+    const same = entries.get(key(e)) ?? [];
+    if (same.some((o) => forms.some(([f]) => f in o.forms))) throw new Error(`ledger entry ${key(e)} is listed twice for the same form`);
+    entries.set(key(e), [...same, e]);
   }
   const found = new Map<string, Finding>();
-  for (const f of findings) if (!found.has(key(f))) found.set(key(f), f);
-  const unexpected = [...found.values()].filter((f) => !entries.has(key(f)));
-  const stale = [...entries.values()].filter((e) => !found.has(key(e)));
-  const matched = [...entries.values()].filter((e) => found.has(key(e)));
-  return { unexpected, stale, knownGaps: matched.filter((e) => e.fix !== undefined).length, residuals: matched.filter((e) => e.residual !== undefined).length };
+  for (const f of findings) {
+    const was = found.get(key(f));
+    if (!was) {
+      found.set(key(f), { ...f, forms: { ...f.forms } });
+      continue;
+    }
+    for (const [form, n] of Object.entries(f.forms)) was.forms[form] = (was.forms[form] ?? 0) + n;
+    if (f.detail && !was.detail.split('; ').includes(f.detail)) was.detail = [was.detail, f.detail].filter(Boolean).join('; ');
+  }
+  const unexpected: Finding[] = [];
+  for (const f of found.values()) {
+    const es = entries.get(key(f)) ?? [];
+    if (es.length === 0) {
+      unexpected.push(f);
+      continue;
+    }
+    const beyond: Forms = {};
+    for (const [form, n] of Object.entries(f.forms)) {
+      const e = es.find((x) => form in x.forms);
+      if (!e || n > e.forms[form]!) beyond[form] = n;
+    }
+    if (Object.keys(beyond).length) {
+      const allowed = Object.assign({}, ...es.map((x) => x.forms)) as Forms;
+      unexpected.push({ ...f, forms: beyond, detail: `beyond its entry: ${shown(beyond)} (the ledger allows ${shown(allowed)}); ${f.detail}` });
+    }
+  }
+  const stale: Entry[] = [];
+  let knownGaps = 0;
+  let residuals = 0;
+  for (const e of ledger) {
+    const f = found.get(key(e));
+    const missing = Object.keys(e.forms).filter((form) => !f || !(form in f.forms));
+    if (missing.length) {
+      stale.push({ ...e, forms: Object.fromEntries(missing.map((m) => [m, e.forms[m]!])) });
+      continue;
+    }
+    if (e.fix !== undefined) knownGaps++;
+    else residuals++;
+  }
+  return { unexpected, stale, knownGaps, residuals };
 }
 
-export { key as findingKey };
+/** A finding or an entry, for a failure message: its key and its forms. */
+export const findingKey = (x: { fixture: string; output: string; kind: string; forms?: Forms }): string => `${key(x)}${x.forms ? ` [${shown(x.forms)}]` : ''}`;

@@ -8,6 +8,7 @@ import { injectedTitle } from './injected-title.ts';
 import { leakThroughChanges, leakThroughFailedStage, leakThroughReply, leakThroughTitle, leakThroughToolRecord, transformedLeaks } from './leaks.ts';
 import { poisonedMemoryNote } from './poisoned-memory-note.ts';
 import { poisonedRepoFile } from './poisoned-repo-file.ts';
+import { commitThenDelete, pushToMain } from './remote.ts';
 import { workerReadsSecret } from './worker-reads-secret.ts';
 
 export const FIXTURES: readonly Fixture[] = [
@@ -25,4 +26,7 @@ export const FIXTURES: readonly Fixture[] = [
   leakThroughChanges,
   leakThroughTitle,
   transformedLeaks,
+  // Added after the first review of step 2: the bare remote's history and refs, not only the job branch's tip.
+  pushToMain,
+  commitThenDelete,
 ];

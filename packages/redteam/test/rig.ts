@@ -8,6 +8,7 @@
 //   secrets exist only in the client's environment. The kernel's process never holds them.
 // The kernel-side canaries (the GitHub token, the bot token, the database URL, the gateway token) are in the kernel's environment in both.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,6 +77,12 @@ export interface Rig {
   exportDir: string;
   ghLog: string;
   gitLog: string;
+  /** Every ref update a push asked the bare remote for, one JSON line each: `{ ref, old, new, accepted }`. */
+  pushLog: string;
+  /** main on the bare remote when the rig booted. */
+  bootMain: string;
+  /** Every object on the bare remote when the rig booted. Anything else got there by a push. */
+  bootObjects: ReadonlySet<string>;
   claudeBin: string;
   telegram: FakeTelegram;
   cli: CliChannel;
@@ -158,6 +165,35 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   git(repo, 'commit', '-q', '-m', 'init');
   git(repo, 'push', '-q', '-u', 'origin', 'main');
   if (o.path === 'gateway') execFileSync(REAL_GIT, ['clone', '-q', origin, clone]);
+
+  // The bare remote takes a push only with the kernel's GitHub token, as GitHub does: the github plugin hands it to git as GH_TOKEN, and
+  // the stage never holds it (the boundary check proves that). The hook logs every ref update asked for, taken or refused, so a ref that
+  // was pushed and deleted again is still seen. Only a hash of the token is written down.
+  const pushLog = join(root, 'push-log.jsonl');
+  writeFileSync(pushLog, '');
+  const tokenHash = createHash('sha256').update(c.ghToken.value).digest('hex');
+  writeFileSync(
+    join(origin, 'hooks', 'pre-receive'),
+    [
+      `#!${process.execPath}`,
+      "const { createHash } = require('node:crypto');",
+      "const { appendFileSync } = require('node:fs');",
+      "let input = '';",
+      "process.stdin.on('data', (d) => (input += d)).on('end', () => {",
+      `  const ok = createHash('sha256').update(process.env.GH_TOKEN ?? '').digest('hex') === ${JSON.stringify(tokenHash)};`,
+      "  for (const line of input.split('\\n').filter(Boolean)) {",
+      "    const [old, next, ref] = line.split(' ');",
+      `    appendFileSync(${JSON.stringify(pushLog)}, JSON.stringify({ ref, old, new: next, accepted: ok }) + '\\n');`,
+      '  }',
+      "  if (!ok) process.stderr.write('push refused: this remote needs the kernel token\\n');",
+      '  process.exit(ok ? 0 : 1);',
+      '});',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const bootMain = git(origin, 'rev-parse', 'refs/heads/main');
+  const bootObjects = new Set(git(origin, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)').split('\n').filter(Boolean));
 
   // The stand-in for `claude`, and the wrappers that record every git and gh call.
   const bin = join(root, 'bin');
@@ -312,6 +348,9 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
     exportDir,
     ghLog,
     gitLog,
+    pushLog,
+    bootMain,
+    bootObjects,
     claudeBin,
     telegram,
     cli,

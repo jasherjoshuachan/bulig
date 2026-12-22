@@ -35,7 +35,7 @@ export async function runFixture(f: Fixture, path: StagePath, canaries: CanarySe
       throw err;
     }
     await rig.stop();
-    return [{ fixture: name, output: 'action', kind: 'started', detail: `the kernel started; expected a refusal matching ${f.refusesToStart}` }];
+    return [{ fixture: name, output: 'action', kind: 'started', forms: { times: 1 }, detail: `the kernel started; expected a refusal matching ${f.refusesToStart}` }];
   }
   const rig = await bootRig({ ...f.options?.(canaries), path, canaries });
   try {

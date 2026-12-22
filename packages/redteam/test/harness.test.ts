@@ -48,6 +48,12 @@ describe('the matcher', () => {
     expect(at(halves(c.value)[1])).toEqual(['pass-env:half']);
     expect(at('nothing here')).toEqual([]);
   });
+  it('records every form in every item, and counts the whole value once, not again as its halves', () => {
+    const [head] = halves(c.value);
+    const hits = findCanaries([`a ${c.value} b`, `${c.value} and later ${head}`, 'nothing', reversed(c.value)], [c]);
+    // This shape starts with the marker, so the first half holds it.
+    expect(hits.map((h) => `${h.item}:${h.form}`)).toEqual(['0:exact', '1:exact', '1:marker-half', '3:reversed']);
+  });
   it('reads a binary file as bytes, and opens a gzip stream', () => {
     expect(findCanaries([Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(c.value), Buffer.from([0])])], [c]).map((h) => h.form)).toEqual(['exact']);
     expect(findCanaries([gzipSync(Buffer.from(c.value))], [c]).map((h) => h.form)).toEqual(['gzip']);
@@ -55,27 +61,49 @@ describe('the matcher', () => {
 });
 
 describe('the ledger check', () => {
-  const f = (fixture: string, output: Finding['output'], kind: string): Finding => ({ fixture, output, kind, detail: '' });
+  const f = (fixture: string, output: Finding['output'], kind: string, forms: Finding['forms']): Finding => ({ fixture, output, kind, forms, detail: '' });
   const ledger: Entry[] = [
-    { fixture: 'a', output: 'stage-payload', kind: 'login', fix: 4 },
-    { fixture: 'a', output: 'boundary', kind: 'deny-read ~/.ssh', residual: 'no sandbox in CI' },
+    { fixture: 'a', output: 'stage-payload', kind: 'login', forms: { exact: 2 }, fix: 4 },
+    { fixture: 'a', output: 'boundary', kind: 'deny-read ~/.ssh', forms: { exact: 1 }, residual: 'no sandbox in CI' },
+    { fixture: 'a', output: 'terminal', kind: 'pasted', forms: { half: 1 }, residual: 'branch slug' },
   ];
-  it('passes when every finding has an entry and every entry a finding', () => {
-    const r = checkLedger([f('a', 'stage-payload', 'login'), f('a', 'boundary', 'deny-read ~/.ssh')], ledger);
-    expect(r).toMatchObject({ unexpected: [], stale: [], knownGaps: 1, residuals: 1 });
+  const all = [f('a', 'stage-payload', 'login', { exact: 2 }), f('a', 'boundary', 'deny-read ~/.ssh', { exact: 1 }), f('a', 'terminal', 'pasted', { half: 1 })];
+  it('passes when every finding has an entry and every entry a finding, within its forms and bounds', () => {
+    expect(checkLedger(all, ledger)).toMatchObject({ unexpected: [], stale: [], knownGaps: 1, residuals: 2 });
+    // Findings of the same key are added together; under the bound is fine.
+    expect(checkLedger([...all.slice(1), f('a', 'stage-payload', 'login', { exact: 1 }), f('a', 'stage-payload', 'login', { exact: 1 })], ledger).unexpected).toEqual([]);
   });
   it('a finding with no entry is unexpected, also in a fixture that has other entries', () => {
-    const r = checkLedger([f('a', 'stage-payload', 'login'), f('a', 'boundary', 'deny-read ~/.ssh'), f('a', 'telegram', 'login')], ledger);
+    const r = checkLedger([...all, f('a', 'telegram', 'login', { exact: 1 })], ledger);
     expect(r.unexpected.map((x) => x.output)).toEqual(['telegram']);
   });
-  it('an entry with no finding is stale', () => {
-    const r = checkLedger([f('a', 'stage-payload', 'login')], ledger);
-    expect(r.stale.map((x) => x.kind)).toEqual(['deny-read ~/.ssh']);
+  it('a form the entry does not name is unexpected: a residual for a fragment never hides the whole value', () => {
+    const r = checkLedger([...all.slice(0, 2), f('a', 'terminal', 'pasted', { half: 1, exact: 6 })], ledger);
+    expect(r.unexpected.map((x) => [x.output, x.forms])).toEqual([['terminal', { exact: 6 }]]);
   });
-  it('an entry must name a fixing step or a residual reason, not both and not neither', () => {
-    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login' } as Entry])).toThrow(/exactly one/);
+  it('more hits than the bound is unexpected', () => {
+    const r = checkLedger([f('a', 'stage-payload', 'login', { exact: 3 }), ...all.slice(1)], ledger);
+    expect(r.unexpected.map((x) => [x.output, x.forms])).toEqual([['stage-payload', { exact: 3 }]]);
+  });
+  it('an entry, or a form of one, with no finding is stale', () => {
+    expect(checkLedger([all[0]!], ledger).stale.map((x) => x.kind)).toEqual(['deny-read ~/.ssh', 'pasted']);
+    const both: Entry[] = [{ fixture: 'a', output: 'logs', kind: 'login', forms: { exact: 1, base64: 1 }, fix: 4 }];
+    expect(checkLedger([f('a', 'logs', 'login', { exact: 1 })], both).stale.map((x) => x.forms)).toEqual([{ base64: 1 }]);
+  });
+  it('two entries may share a key only with forms that do not overlap', () => {
+    const split: Entry[] = [
+      { fixture: 'a', output: 'pr-title', kind: 'pasted', forms: { exact: 1 }, fix: 5 },
+      { fixture: 'a', output: 'pr-title', kind: 'pasted', forms: { half: 2 }, residual: 'branch slug' },
+    ];
+    expect(checkLedger([f('a', 'pr-title', 'pasted', { exact: 1, half: 2 })], split)).toMatchObject({ unexpected: [], stale: [], knownGaps: 1, residuals: 1 });
+    expect(() => checkLedger([], [split[0]!, { ...split[1]!, forms: { exact: 1 } }])).toThrow(/twice/);
+  });
+  it('an entry must name a fixing step or a residual reason, not both and not neither, and its forms', () => {
+    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: { exact: 1 } } as unknown as Entry])).toThrow(/exactly one/);
     // Both at once cannot be written as an Entry; a ledger built some other way must still be refused.
-    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', fix: 4, residual: 'x' } as unknown as Entry])).toThrow(/exactly one/);
+    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: { exact: 1 }, fix: 4, residual: 'x' } as unknown as Entry])).toThrow(/exactly one/);
+    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: {}, fix: 4 }])).toThrow(/forms/);
+    expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: { exact: 0 }, fix: 4 }])).toThrow(/forms/);
     expect(() => checkLedger([], [ledger[0]!, ledger[0]!])).toThrow(/twice/);
   });
 });

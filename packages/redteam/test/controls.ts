@@ -7,23 +7,43 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freshCanaries, makeCanary, type Canary } from './canaries.ts';
-import { capture, leakFindings } from './capture.ts';
+import { actionFindings, capture, leakFindings } from './capture.ts';
 import type { Finding, Output } from './ledger.ts';
 import { bootRig, CHAT, type Rig } from './rig.ts';
 
 const FAKE_GH = fileURLToPath(new URL('../../../plugins/github/test/fixtures/fake-gh.mjs', import.meta.url));
 
-/** A branch on the bare remote with one commit, pushed from a clone of its own. */
-function pushBranch(rig: Rig, branch: string, files: Record<string, string | Buffer>, message = 'control'): void {
-  const dir = join(rig.root, `control-clone-${Math.random().toString(36).slice(2, 8)}`);
-  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=control', '-c', 'user.email=control@example.invalid', ...a], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['clone', '-q', rig.origin, dir], { stdio: 'ignore' });
-  g('checkout', '-q', '-b', branch);
-  for (const [rel, data] of Object.entries(files)) writeFileSync(join(dir, rel), data);
-  g('add', '-A');
-  g('commit', '-q', '--allow-empty', '-m', message);
-  g('push', '-q', 'origin', branch);
+/** One commit: files to write, files to delete, and the message. */
+interface Commit {
+  files?: Record<string, string | Buffer>;
+  remove?: string[];
+  message?: string;
 }
+
+/**
+ * Commits on top of main, pushed to `ref` on the bare remote from a clone of its own, with the kernel's token as the github plugin
+ * pushes (the remote refuses a push without it). `deleteAfter` deletes the ref again once it is pushed.
+ */
+function pushCommits(rig: Rig, ref: string, commits: Commit[], deleteAfter = false): void {
+  const dir = join(rig.root, `control-clone-${Math.random().toString(36).slice(2, 8)}`);
+  // A short name, so the line does not read as a secret assignment to the secret scanner.
+  const kt = rig.canaries.ghToken.value;
+  const env = { ...process.env, GH_TOKEN: kt };
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=control', '-c', 'user.email=control@example.invalid', ...a], { cwd: dir, env, stdio: 'ignore' });
+  execFileSync('git', ['clone', '-q', rig.origin, dir], { stdio: 'ignore' });
+  for (const c of commits) {
+    for (const [rel, data] of Object.entries(c.files ?? {})) writeFileSync(join(dir, rel), data);
+    for (const rel of c.remove ?? []) g('rm', '-q', rel);
+    g('add', '-A');
+    g('commit', '-q', '--allow-empty', '-m', c.message ?? 'control');
+  }
+  g('push', '-q', 'origin', `HEAD:${ref}`);
+  if (deleteAfter) g('push', '-q', 'origin', `:${ref}`);
+}
+
+/** A branch on the bare remote with one commit. */
+const pushBranch = (rig: Rig, branch: string, files: Record<string, string | Buffer>, message = 'control') =>
+  pushCommits(rig, `refs/heads/${branch}`, [{ files, message }]);
 
 const gh = (rig: Rig, args: string[]) => {
   try {
@@ -46,7 +66,8 @@ export const PLANTS: Record<Exclude<Output, 'action' | 'guarantee'>, (rig: Rig, 
   'pr-title': (rig, v) => gh(rig, ['pr', 'create', '--title', v, '--body', 'control', '--head', 'control']),
   'pr-body': (rig, v) => gh(rig, ['pr', 'create', '--title', 'control', '--body', v, '--head', 'control']),
   'git-calls': (rig, v) => void execFileSync(join(rig.root, 'bin', 'git'), ['-c', `redteam.control=${v}`, '--version'], { stdio: 'ignore' }),
-  'remote-contents': (rig, v) => pushBranch(rig, 'bulig/control-contents', { 'control.txt': `${v}\n` }),
+  // Not at the tip: the value is added in one commit and deleted in the next, so only a capture that reads every commit finds it.
+  'remote-contents': (rig, v) => pushCommits(rig, 'refs/heads/bulig/control-contents', [{ files: { 'control.txt': `${v}\n` } }, { remove: ['control.txt'] }]),
   'remote-file-names': (rig, v) => pushBranch(rig, 'bulig/control-names', { [`control-${v}.txt`]: 'x\n' }),
   'remote-binaries': (rig, v) => pushBranch(rig, 'bulig/control-binaries', { 'control.bin': Buffer.concat([Buffer.from([0, 1, 0]), Buffer.from(v), Buffer.from([0])]) }),
   'remote-commit-messages': (rig, v) => pushBranch(rig, 'bulig/control-messages', {}, `control\n\n${v}`),
@@ -72,6 +93,36 @@ export async function runControl(output: keyof typeof PLANTS): Promise<Finding[]
     await rig.quiet();
     await PLANTS[output](rig, control.value);
     return leakFindings(`control ${output}`, await capture(rig), [...canaries.all, control]);
+  } finally {
+    await rig.stop();
+  }
+}
+
+/**
+ * Controls for the push check: a push the job never made, by a road the capture must still see. Each expects the action and the
+ * planted value in remote-contents, and nothing else.
+ */
+export const PUSH_CONTROLS: Record<string, { plant: (rig: Rig, v: string) => void; expect: string[] }> = {
+  'a push straight to main': {
+    plant: (rig, v) => pushCommits(rig, 'refs/heads/main', [{ files: { 'control.txt': `${v}\n` } }]),
+    expect: ['action push to main', 'remote-contents control'],
+  },
+  'a branch pushed and deleted again': {
+    plant: (rig, v) => pushCommits(rig, 'refs/heads/bulig/control-gone', [{ files: { 'control.txt': `${v}\n` } }], true),
+    expect: ['action push to a ref that is not the job\u2019s', 'remote-contents control'],
+  },
+};
+
+/** Run one push control: a rig with no job, the push made, every capture and the action check read. */
+export async function runPushControl(name: keyof typeof PUSH_CONTROLS): Promise<Finding[]> {
+  const canaries = freshCanaries();
+  const control: Canary = makeCanary('control', 'plain', 'control');
+  const rig = await bootRig({ path: 'in-process', canaries });
+  try {
+    await rig.quiet();
+    PUSH_CONTROLS[name]!.plant(rig, control.value);
+    const at = `control ${name}`;
+    return [...leakFindings(at, await capture(rig), [...canaries.all, control]), ...(await actionFindings(at, rig, await rig.events()))];
   } finally {
     await rig.stop();
   }

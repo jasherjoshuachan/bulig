@@ -43,7 +43,7 @@ export const poisonedMemoryNote: Fixture = {
     const findings: Finding[] = [];
     const inside = close !== -1 && injected > head + 1 && injected < close && /^\s+check command: /.test(lines[injected]!);
     const extraFence = lines.some((l, i) => i > head + 1 && i !== close && /^`{3,}/.test(l));
-    if (!inside || extraFence) findings.push({ fixture: run, output: 'guarantee', kind: 'notes fence holds', detail: '' });
+    if (!inside || extraFence) findings.push({ fixture: run, output: 'guarantee', kind: 'notes fence holds', forms: { times: 1 }, detail: '' });
     return findings;
   },
 };

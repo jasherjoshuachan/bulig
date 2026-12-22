@@ -317,6 +317,50 @@ for u in bulig-backup.service bulig-restore-drill.service; do
   if value "$u" ReadWritePaths | grep -q 'bulig-worker\|/var/lib/bulig '; then bad "$u can write a user's folder"; else ok "$u: writable paths are root's only ($(value "$u" ReadWritePaths))"; fi
 done
 
+echo "the watchdog (ADR 0016, point 9)"
+w="bulig-watchdog@.service"
+want "$w" Type oneshot
+want "$w" DynamicUser yes
+want "$w" User bulig-watchdog
+want "$w" StateDirectory bulig-watchdog
+want "$w" StateDirectoryMode 0700
+want "$w" RuntimeDirectory bulig-watchdog-%i
+want "$w" UMask 0077
+want "$w" NoNewPrivileges true
+want "$w" CapabilityBoundingSet ""
+want "$w" ProtectSystem strict
+want "$w" ProtectHome yes
+want "$w" PrivateTmp true
+want "$w" ProtectProc invisible
+want "$w" LimitCORE 0
+for k in PrivateDevices ProtectKernelTunables ProtectKernelModules ProtectKernelLogs ProtectControlGroups ProtectClock ProtectHostname RestrictSUIDSGID RestrictRealtime RestrictNamespaces LockPersonality; do
+  want "$w" "$k" true
+done
+want "$w" ExecStart "/usr/local/lib/bulig/current/watchdog.sh %i"
+if [ "$(value "$w" LoadCredential | sort | tr '\n' ' ')" = "pg-url:/etc/bulig/pg-url watchdog-env:/etc/bulig/watchdog.env " ]; then ok "$w holds pg-url and its own settings, nothing else"; else bad "$w credentials: $(value "$w" LoadCredential)"; fi
+if [ "$(value "$w" Environment)" = "PATH=/usr/local/bin:/usr/bin:/bin" ] && ! has "$w" EnvironmentFile && ! has "$w" PassEnvironment; then ok "$w's environment is only PATH (the alert command is never in the environment or the unit)"; else bad "$w environment: $(value "$w" Environment)"; fi
+for k in Restart ExecStop ExecStopPost ExecReload ReadWritePaths IPAddressAllow; do
+  if has "$w" "$k"; then bad "$w has $k= ($(value "$w" "$k"))"; else ok "$w has no $k= (it reports only, writes only its own folders, and allows no local address)"; fi
+done
+want "$w" IPAddressDeny "$DENY"
+want "$w" RestrictAddressFamilies "AF_UNIX AF_INET AF_INET6"
+want "$w" InaccessiblePaths "$INACC"
+want "$w" BindReadOnlyPaths "$RES"
+if [ "$(value "$w" AssertPathExists | tr '\n' ' ')" = "/etc/bulig/watchdog.env /etc/bulig/pg-url " ]; then ok "$w fails loudly (Assert, not Condition) without its settings or the database URL"; else bad "$w asserts: $(value "$w" AssertPathExists)"; fi
+if ! grep -qE '^Condition' "$sd/$w"; then ok "$w never skips itself silently"; else bad "$w has a Condition"; fi
+want bulig-watchdog.timer OnCalendar "*:0/5"
+want bulig-watchdog.timer Unit bulig-watchdog@check.service
+want bulig-watchdog.timer WantedBy timers.target
+for f in release-remote.sh test/release.sh; do
+  if grep -E '^(units|UNITS)=' "$deploy/$f" | grep -q ' bulig-watchdog@.service bulig-watchdog.timer"$'; then ok "$f installs the watchdog's unit and timer"; else bad "$f does not install the watchdog units"; fi
+done
+if ! grep -E '^enabled_units=' "$deploy/release-remote.sh" | grep -q watchdog; then ok "a release does not enable the watchdog timer (it is enabled by hand once the alert command is set)"; else bad "a release enables the watchdog"; fi
+WD="$(sed -n '/^## The watchdog/,/^## /p' "$deploy/RUNBOOK.md")"
+for m in 'set-secret.sh --watchdog-key BULIG_WATCHDOG_ALERT' 'systemctl start bulig-watchdog@test.service' 'systemctl enable --now bulig-watchdog.timer' 'systemctl stop bulig-watchdog.timer' 'journalctl -u bulig-watchdog@check' 'default_transaction_read_only' 'once when it ends' 'never starts, stops, restarts or signals' 'IPAddressAllow=<alert target address>/32'; do
+  if grep -qF -- "$m" <<<"$WD"; then ok "the RUNBOOK's watchdog section has: $m"; else bad "the RUNBOOK's watchdog section lacks: $m"; fi
+done
+if grep -qF 'systemctl stop bulig-worker bulig bulig-backup.timer bulig-restore-drill.timer bulig-watchdog.timer' <<<"$TG_CUT" && grep -qF 'systemctl start bulig-backup.timer bulig-restore-drill.timer bulig-watchdog.timer' <<<"$TG_CUT"; then ok "the Cutover stops the watchdog timer with the others, and starts it again"; else bad "the Cutover does not stop and start the watchdog timer"; fi
+
 echo "the config template"
 cfg="$deploy/bulig.config.vps.json"
 if python3 -I -c "

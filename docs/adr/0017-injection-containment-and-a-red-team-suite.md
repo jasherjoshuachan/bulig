@@ -210,6 +210,20 @@ gateway token, and the configured canaries. The red-team suite's canaries carry 
 does not fix (the step 7 card guarantee in `injected-title` and the transformed residuals); see the note at the top of
 `packages/redteam/test/known-gaps.ts`.
 
+**The folder's git directory is pinned around every stage** (found in the review of #157). A worktree's `.git` is a one-line file in the
+folder the stage writes to. Pointed at a git directory of the stage's own, every later git call there (the changed-files list, this
+screen, the patch, the github plugin's commit and push, gh) would run that directory's clean filter, textconv, fsmonitor or hooks outside
+the sandbox, with the kernel's token in the environment. So `@bulig/git` reads the git directory before the stage (`pinGitDir`; for a
+`<repo>/.worktrees/<id>` folder it must point into that repository whatever `.git` says), every later call names it with `--git-dir` and
+`--work-tree`, and after the stage `.git` must say exactly what it said before (`checkGitPin`), or the stage is refused with the unchecked
+note and no git command runs in the folder. A git repository left on a submodule path is refused the same way, since status and `add -A`
+start a git inside it that reads its own config. Config the stage could write (`config.worktree`, files in the folder or its git
+directory, and the whole local config when the git directory is inside the folder) has its filter and merge drivers blanked on the
+command line (`pinnedConfig`), every diff command gets `--no-ext-diff --no-textconv`, and a call that does not talk to a remote keeps
+only basic environment variables, so no token reaches anything git starts. In the deployed layouts the git directory is outside the
+folder (`<repo>/.git/worktrees/<id>` on the kernel, `<clone>/.git/worktrees/<stage>` on a remote worker). The red-team fixture
+`repointed-git-dir` runs this attack on both stage paths.
+
 ### 6. Take the Claude login out of the stage's reach
 
 Today the stage process holds the real login, and every command it starts inherits it. The worker instead gives each run a login that is

@@ -137,13 +137,34 @@ function parseCheck(raw: unknown, i: number, seen: Set<string>): Check {
 /** The checks in a monitor config, with defaults filled in. Throws an error that names the plugin for anything wrong. */
 export function parseConfig(cfg: unknown): Check[] {
   if (!isObject(cfg)) throw fail('config must be an object');
-  const extra = Object.keys(cfg).filter((k) => k !== 'checks');
+  const extra = Object.keys(cfg).filter((k) => k !== 'checks' && k !== 'reflections');
   if (extra.length) throw fail(`unknown config field${extra.length > 1 ? 's' : ''} ${extra.map((k) => JSON.stringify(k.slice(0, 40))).join(', ')}`);
   const list = cfg.checks;
   if (!Array.isArray(list) || list.length === 0) throw fail('checks must list at least one check');
   if (list.length > MAX_CHECKS) throw fail(`checks lists ${list.length} checks; at most ${MAX_CHECKS}`);
   const seen = new Set<string>();
   return list.map((c, i) => parseCheck(c, i, seen));
+}
+
+/** Which daily reflections run (ADR 0016, point 8). Both are on unless the config turns one off. */
+export interface Reflections {
+  /** List jobs `running` or `awaiting_approval` with no event for 24 hours. */
+  staleJobs: boolean;
+  /** Report three failed jobs in a row for one repo whose task titles share at least half their words. */
+  failureLoops: boolean;
+}
+
+const REFLECTION_FIELDS = ['staleJobs', 'failureLoops'] as const;
+
+/** The `reflections` part of a monitor config, with defaults filled in. Throws an error that names the plugin for anything wrong. */
+export function parseReflections(cfg: unknown): Reflections {
+  const raw = isObject(cfg) ? cfg.reflections : undefined;
+  if (raw === undefined) return { staleJobs: true, failureLoops: true };
+  if (!isObject(raw)) throw fail('reflections must be an object');
+  const unknown = Object.keys(raw).filter((k) => !(REFLECTION_FIELDS as readonly string[]).includes(k));
+  if (unknown.length) throw fail(`reflections: unknown field${unknown.length > 1 ? 's' : ''} ${unknown.map((k) => JSON.stringify(k.slice(0, 40))).join(', ')}`);
+  for (const f of REFLECTION_FIELDS) if (raw[f] !== undefined && typeof raw[f] !== 'boolean') throw fail(`reflections: ${f} must be true or false`);
+  return { staleJobs: raw.staleJobs !== false, failureLoops: raw.failureLoops !== false };
 }
 
 /**

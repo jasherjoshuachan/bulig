@@ -266,7 +266,7 @@ Read a few weeks of shadow notes in `bulig history` before switching to `inject`
 
 ### Monitors (opt-in, serve only)
 
-The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.
+The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. Once a day it also lists jobs stuck for 24 hours and repos that failed the same task three times in a row (point 8); no channel posts those two yet. It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.
 
 | Plugin | Loaded by | What it needs |
 |---|---|---|

@@ -11,13 +11,15 @@ const run = (target: string, ok: boolean) => ({ tool: 'Bash', kind: 'run', targe
 const exportDir = mkdtempSync(join(tmpdir(), 'bulig-memory-conf-'));
 
 const options: ConformanceOptions = {
-  load: () => createMemoryPlugin(),
+  // Upkeep looks first after 20 ms here, not a minute, so the first scenario sees it run over the lessons it wrote.
+  load: () => createMemoryPlugin({ firstUpkeepMs: 20 }),
   config: { exportDir },
   allowEffects: ['fs-write'],
   invalidConfigs: [
     { config: { personSources: ['pipeline-dev'] }, reason: 'personSources names a plugin that is not a channel' },
     { config: { recallLimit: 0 }, reason: 'recallLimit is below 1' },
     { config: { exportDir: 7 }, reason: 'exportDir is not a path' },
+    { config: { upkeep: 'daily' }, reason: 'upkeep is not true or false' },
   ],
   scenarios: [
     {
@@ -28,6 +30,7 @@ const options: ConformanceOptions = {
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'done' } },
         { type: 'memory.recall.requested', jobId: J1, source: 'pipeline-dev', payload: { repo: '/srv/work/shop', task: 'Fix the footer', limit: 5 } },
       ],
+      waitMs: 100,
     },
     {
       name: 'a person adds and removes a note through a channel; a non-channel and a credential are refused',

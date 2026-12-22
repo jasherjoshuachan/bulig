@@ -9,7 +9,7 @@ export async function fakeCtx(plugin: Plugin, opts: { config: Record<string, unk
   const emitted: Array<{ type: string; payload: any; jobId: string | undefined }> = [];
   const warns: string[] = [];
   const subs: Array<{ pattern: string; handler: EventHandler }> = [];
-  const broken = { stateSet: false, jobsList: false };
+  const broken = { stateSet: false, jobsList: false, jobsGet: false };
   let seq = 0;
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
   const ctx: PluginContext = {
@@ -23,7 +23,10 @@ export async function fakeCtx(plugin: Plugin, opts: { config: Record<string, unk
       create: async () => {
         throw new Error('not used');
       },
-      get: async (id) => (jobs.has(id) ? copy(jobs.get(id)!) : undefined),
+      get: async (id) => {
+        if (broken.jobsGet) throw new Error('store down');
+        return jobs.has(id) ? copy(jobs.get(id)!) : undefined;
+      },
       list: async (filter) => {
         if (broken.jobsList) throw new Error('store down');
         return [...jobs.values()].filter((j) => !filter?.status || j.status === filter.status).map(copy);
@@ -63,13 +66,15 @@ export async function fakeCtx(plugin: Plugin, opts: { config: Record<string, unk
   }
 
   /** Add a job, or move one to a status, without an event (as a kernel this plugin missed would). */
-  function setJob(id: string, status: JobStatus): void {
+  function setJob(id: string, status: JobStatus, opts: { repo?: string; title?: string; updatedAt?: string } = {}): void {
     const t = new Date().toISOString();
-    jobs.set(id, { id, repo: '/srv/work/shop', title: 'a job', body: '', status, createdAt: t, updatedAt: t });
+    jobs.set(id, { id, repo: opts.repo ?? '/srv/work/shop', title: opts.title ?? 'a job', body: '', status, createdAt: t, updatedAt: opts.updatedAt ?? t });
   }
 
+  const removeJob = (id: string) => void jobs.delete(id);
   const changes = () => emitted.filter((e) => e.type === 'monitor.changed').map((e) => e.payload as { name: string; from: string; to: string; detail: string });
-  return { ctx, state, emitted, warns, deliver, setJob, changes, broken };
+  const of = (type: string) => emitted.filter((e) => e.type === type).map((e) => e.payload);
+  return { ctx, state, emitted, warns, deliver, setJob, removeJob, changes, of, broken };
 }
 
 /** A job id shaped like the kernel's. */

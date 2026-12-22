@@ -105,6 +105,45 @@ With `exportDir` set, after each change the plugin writes one Markdown file per 
 sorted by importance x confidence x recency, with each record's id, type, source, dates and counts. The command, if any, is shown as
 an indented code line. The files are a view; the state is the record, and edits to the files are not read back.
 
+## Daily upkeep
+
+Step 6 of the ADR (point 8). Once a day the plugin drops records that have faded, then writes the readable export again. It only
+reports and drops; it never edits a record.
+
+A record is dropped when all three hold:
+
+- it is not a person's (`source: "person"` records are never dropped; only that person removes them);
+- it has faded: its standing (importance x confidence x recency) is below 0.05, so no task can recall it any more (relevance is at
+  most 1, and recall leaves out anything below 0.05);
+- it was created more than 90 days ago. Exactly 90 days is kept.
+
+So an old correction a person can still use (full confidence, last used 100 days ago: standing 0.099) stays, and a lesson created last
+month whose confidence fell to 0 stays until it is 90 days old. A key under `mem:` that does not read back as a record is left alone
+and counted: upkeep does not drop what it cannot read. Without `memory.write` it drops nothing and says so in the log.
+
+After the drops, every scope's file is written again (standing falls with time, so the order changes even where nothing was dropped),
+including a scope it emptied, which then reads "No records.". Then it emits, counts only, with no text, ids or scope names:
+
+```
+memory.upkeep { records, dropped, kept, person, unreadable, scopes }
+```
+
+| Field | Meaning |
+|---|---|
+| `records` | records read back whole (`dropped` + `kept`) |
+| `dropped` | records dropped this run |
+| `kept` | records left |
+| `person` | a person's records among those kept |
+| `unreadable` | keys under `mem:` that did not read back as a record, left alone |
+| `scopes` | readable files written (0 when there is no `exportDir` or no `fs.export`) |
+
+**Timer.** The time of the last run is kept under `upkeep` in the plugin's state, saved before the run starts. The first look is a
+minute after start; after that the timer looks at the wall clock at least once an hour (a timer's clock stops while a laptop sleeps)
+and runs when 24 hours have passed since the last run. So a restart, or a crash during a run, does not run the day again, and a host
+that was off for a week runs once when it comes back, not seven times. The next look is set only after a run ends, so two runs never
+overlap, and the run takes its turn with lessons, notes and recalls, never in between them. `stop()` clears the timer; nothing runs
+after it. `"upkeep": false` turns it off. The same timer file is in the monitor plugin (`src/daily.ts`, kept the same by a test).
+
 ## Config
 
 ```json
@@ -114,7 +153,8 @@ an indented code line. The files are a view; the state is the record, and edits 
   "personSources": ["channel-telegram"],
   "evidenceSources": ["worker-claude-code", "worker-gateway"],
   "recallSources": ["pipeline-dev"],
-  "recallLimit": 5
+  "recallLimit": 5,
+  "upkeep": true
 }
 ```
 
@@ -127,6 +167,6 @@ checks both on itself and stores or writes nothing without them.
   first 1,000 characters, and a command is read to 1,000 and kept to 200. The timing test feeds 1 MB of adversarial text to every step
   that runs on a write or a recall. Steps whose cap is a parameter (word splitting, the cut, the credential screen) run with it taken
   off; steps that cap inside themselves run with their cap, and the test file lists which is which.
-- At most 500 records per scope. A write to a full scope is refused (`reason: "full"`) until upkeep (ADR 0016 point 8) makes room.
+- At most 500 records per scope. A write to a full scope is refused (`reason: "full"`) until daily upkeep drops faded records.
 - Confidence moves only on a counted recall: one from `recallSources` that is not `shadow`. In pipeline-dev that means only once a
   person sets `recall` to `"inject"`.

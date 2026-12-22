@@ -2,8 +2,8 @@ import type { BuligEvent, EventHandler, Job, Plugin, PluginContext, Stage } from
 import { matchesPattern } from '@bulig/plugin-sdk';
 
 /** A small stand-in for the kernel, enough to drive the memory plugin's handlers and read what it stored and said. */
-export async function fakeCtx(plugin: Plugin, opts: { config?: Record<string, unknown>; grants?: string[] } = {}) {
-  const state = new Map<string, unknown>();
+export async function fakeCtx(plugin: Plugin, opts: { config?: Record<string, unknown>; grants?: string[]; state?: Map<string, unknown> } = {}) {
+  const state = opts.state ?? new Map<string, unknown>();
   const jobs = new Map<string, Job>();
   const stages = new Map<string, Stage[]>();
   const emitted: Array<{ type: string; payload: any; jobId: string | undefined }> = [];

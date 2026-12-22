@@ -7,9 +7,9 @@ const MIN = 60_000;
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-async function setup(checks: Array<Record<string, unknown>>, state?: Map<string, unknown>) {
+async function setup(checks: Array<Record<string, unknown>>, state?: Map<string, unknown>, extra: Record<string, unknown> = {}) {
   const plugin = createMonitorPlugin();
-  const k = await fakeCtx(plugin, { config: { checks }, ...(state && { state }) });
+  const k = await fakeCtx(plugin, { config: { checks, ...extra }, ...(state && { state }) });
   return { ...k, plugin, tick: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
 }
 const seenKeys = (state: Map<string, unknown>) => [...state.keys()].filter((key) => key.startsWith('seen:'));
@@ -153,7 +153,7 @@ describe('idle check', () => {
     await b.plugin.stop!();
   });
 
-  it('writes nothing to state after stop(), and drops seen times when no idle check is configured', async () => {
+  it('writes nothing to state after stop(), and drops seen times when no idle check and no stale sweep is configured', async () => {
     const state = new Map<string, unknown>();
     const b = await setup([{ type: 'idle', name: 'quiet', afterMin: 10 }], state);
     await b.deliver('job.status', { to: 'running' }, jobId(1));
@@ -163,7 +163,8 @@ describe('idle check', () => {
     await b.deliver('job.status', { to: 'done' }, jobId(1));
     expect(JSON.stringify([...state.entries()])).toBe(before);
 
-    const c = await setup([{ type: 'error', name: 'errs' }], state);
+    // The stale-job sweep reads the same seen times, so it is turned off here.
+    const c = await setup([{ type: 'error', name: 'errs' }], state, { reflections: { staleJobs: false } });
     expect(seenKeys(state)).toEqual([]);
     await c.plugin.stop!();
   });
@@ -204,8 +205,8 @@ describe('error check', () => {
     await b.plugin.stop!();
   });
 
-  it('counts failures when only an error check is configured, without keeping seen times', async () => {
-    const m = await setup([{ type: 'error', name: 'errs', failures: 1, windowMin: 5 }]);
+  it('counts failures when only an error check is configured and the stale sweep is off, without keeping seen times', async () => {
+    const m = await setup([{ type: 'error', name: 'errs', failures: 1, windowMin: 5 }], undefined, { reflections: { staleJobs: false } });
     await m.deliver('stage.failed', {}, jobId(1));
     await m.tick(0);
     expect(m.changes().map((c) => c.to)).toEqual(['alert']);
@@ -221,7 +222,7 @@ describe('several checks', () => {
       { type: 'error', name: 'errs', failures: 1, windowMin: 60, everyMin: 3 },
     ]);
     await m.tick(0);
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(3); // one per check, and the daily reflections
     await m.deliver('stage.failed', {}, jobId(9));
     await m.tick(3 * MIN);
     expect(m.changes()).toEqual([{ name: 'errs', from: 'ok', to: 'alert', detail: '1 failed stage in the last 60 min (alert at 1)' }]);

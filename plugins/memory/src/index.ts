@@ -1,6 +1,8 @@
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { findSecrets } from '@bulig/secret-scan';
+import { startDaily, type Daily } from './daily.ts';
 import { writeScopeFile } from './export.ts';
+import { shouldDrop, type UpkeepReport } from './upkeep.ts';
 import { lessonsFor, noteRuns, parseTrack, type Lesson } from './lessons.ts';
 import {
   MAX_PER_SCOPE,
@@ -29,6 +31,8 @@ import {
 export * from './records.ts';
 export { lessonsFor, noteRuns, parseTrack, isCheckCommand, type JobTrack, type Lesson, type RunNote } from './lessons.ts';
 export { renderScope, exportFileName } from './export.ts';
+export { shouldDrop, DROP_AFTER_DAYS, type UpkeepReport } from './upkeep.ts';
+export { DAY_MS, DAILY_CHECK_MS, DAILY_FIRST_MS, startDaily } from './daily.ts';
 
 export interface MemoryConfig {
   /** Folder for the readable export, one Markdown file per scope. A leading `~/` is the home folder. No export when unset. */
@@ -49,6 +53,8 @@ export interface MemoryConfig {
   recallSources?: string[];
   /** Records answered per recall when the request names no limit. Default 5, at most 20. */
   recallLimit?: number;
+  /** Daily upkeep: drop faded records older than 90 days that are not a person's, and write the export again. Default true. */
+  upkeep?: boolean;
 }
 
 /** Most records one recall may ask for. */
@@ -63,6 +69,7 @@ const REF = /^[A-Za-z0-9._:-]{1,64}$/;
 const ID = /^[0-9a-f]{1,32}$/;
 const TERMINAL = new Set(['done', 'failed', 'cancelled']);
 
+const UPKEEP_KEY = 'upkeep';
 const jobKey = (jobId: string) => `job:${jobId}`;
 const recallKey = (jobId: string) => `recall:${jobId}`;
 
@@ -90,6 +97,7 @@ function checkConfig(cfg: MemoryConfig): void {
   }
   const lim = cfg.recallLimit;
   if (lim !== undefined && (typeof lim !== 'number' || !Number.isInteger(lim) || lim < 1 || lim > MAX_RECALL)) throw bad(`recallLimit must be a whole number from 1 to ${MAX_RECALL}`);
+  if (cfg.upkeep !== undefined && typeof cfg.upkeep !== 'boolean') throw bad('upkeep must be true or false');
 }
 
 /**
@@ -104,9 +112,16 @@ function checkConfig(cfg: MemoryConfig): void {
  *
  * Every write is screened for credentials first; a hit refuses the whole record -> memory.refused { reason, kinds } with no text.
  * After each change the scope's readable file is written to `exportDir`.
+ *
+ * Once a day (ADR 0016, point 8, step 6), unless `upkeep` is false, it drops faded records older than 90 days that are not a
+ * person's and writes every scope's file again -> memory.upkeep { records, dropped, kept, person, unreadable, scopes }, counts only.
+ * `firstUpkeepMs` is the wait before the first daily look (default one minute), for tests.
  */
-export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin {
+export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?: number } = {}): Plugin {
   const now = options.now ?? Date.now;
+  let daily: Daily | undefined;
+  // One flag per registration, so a stop() ends that registration's upkeep run for good, even if register() runs again meanwhile.
+  let life: { stopped: boolean } | undefined;
   return definePlugin({
     manifest: {
       name: 'memory',
@@ -114,12 +129,22 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
       sdk: '1',
       description: 'Keeps lessons from finished jobs and notes from a person, per repo or global, ranked for recall and exported as Markdown.',
       subscribes: ['job.status', 'stage.completed', 'memory.add.requested', 'memory.remove.requested', 'memory.recall.requested'],
-      emits: ['memory.added', 'memory.removed', 'memory.refused', 'memory.recalled'],
+      emits: ['memory.added', 'memory.removed', 'memory.refused', 'memory.recalled', 'memory.upkeep'],
       needs: ['memory.write', 'fs.export'],
+    },
+    stop() {
+      if (life) life.stopped = true;
+      daily?.stop();
+      daily = undefined;
     },
     register(ctx: PluginContext) {
       const cfg = ctx.config as MemoryConfig;
       checkConfig(cfg);
+      // A second register() without a stop() in between must not leave the first one's daily timer running.
+      daily?.stop();
+      if (life) life.stopped = true;
+      const mine = { stopped: false };
+      life = mine;
       const repos = cfg.repos ?? {};
       const personSources = new Set(cfg.personSources ?? DEFAULT_PERSON_SOURCES);
       const evidenceSources = new Set(cfg.evidenceSources ?? DEFAULT_EVIDENCE_SOURCES);
@@ -315,6 +340,49 @@ export function createMemoryPlugin(options: { now?: () => number } = {}): Plugin
           await exportScopes(scopes);
         }),
       );
+
+      // ----- upkeep, once a day -----
+
+      /** Drop what has faded, write every scope's file again, and say how many. Runs in the serial chain like any other change. */
+      async function upkeep(): Promise<void> {
+        const t = now();
+        const writable = ctx.can('memory.write');
+        if (!writable) ctx.log.warn('memory: "memory.write" is not granted, so upkeep drops nothing today');
+        const report: UpkeepReport = { records: 0, dropped: 0, kept: 0, person: 0, unreadable: 0, scopes: 0 };
+        const scopes = new Set<string>();
+        for (const { key, value } of await ctx.state.list('mem:')) {
+          if (mine.stopped) return;
+          const rec = parseRecord(value);
+          if (!rec || key !== recordKey(rec.scope, rec.id)) {
+            report.unreadable++;
+            continue;
+          }
+          report.records++;
+          scopes.add(rec.scope);
+          if (writable && shouldDrop(rec, t) && (await ctx.state.delete(key))) {
+            report.dropped++;
+            continue;
+          }
+          report.kept++;
+          if (rec.source === 'person') report.person++;
+        }
+        if (mine.stopped) return;
+        // Standing falls with time, so every file is written again, not only the ones that lost a record.
+        await exportScopes(scopes);
+        report.scopes = exportDir !== undefined && ctx.can('fs.export') ? scopes.size : 0;
+        if (!mine.stopped) ctx.emit('memory.upkeep', report);
+      }
+
+      if (cfg.upkeep !== false) {
+        daily = startDaily({
+          ...(options.firstUpkeepMs !== undefined && { firstMs: options.firstUpkeepMs }),
+          now,
+          load: async () => ctx.state.get<number>(UPKEEP_KEY),
+          save: (at) => ctx.state.set(UPKEEP_KEY, at),
+          run: () => serial(upkeep),
+          warn: (m) => ctx.log.warn(`memory: upkeep: ${m}`),
+        });
+      }
 
       // ----- recall -----
 

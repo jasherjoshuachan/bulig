@@ -46,6 +46,8 @@ async function serve(handler: Handler) {
 
 async function setup(config: Record<string, unknown> = { allowPrivateHosts: true }) {
   const root = mkdtempSync(join(tmpdir(), 'bulig-live-'));
+  // Remove the folder even when createKernel or start() throws (the config test expects a throw).
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const seen: BuligEvent[] = [];
   let fire: (type: string, payload: unknown, jobId?: string) => void = () => {};
   const driver = definePlugin({
@@ -67,7 +69,6 @@ async function setup(config: Record<string, unknown> = { allowPrivateHosts: true
   let stopped = false;
   cleanups.push(async () => {
     if (!stopped) await k.stop();
-    rmSync(root, { recursive: true, force: true });
   });
   const job = await k.jobs.create({ repo: root, title: 'x' });
   const waitFor = async (type: string, ms = 10_000) => {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { assertBindable, GatewayConfigError, parseGatewayConfig, parseTokenMap } from '../src/config.ts';
@@ -167,8 +167,13 @@ describe('worker tokens', () => {
 
     it('a credential name cannot climb out of the credentials directory', () => {
       const d = credDir();
-      writeFileSync(join(d, '..', 'stolen'), 'mac=stolen-token-0123456789abc\n');
-      expect(() => parseGatewayConfig({ workers: { mac: { credential: '../stolen' } } }, { CREDENTIALS_DIRECTORY: d })).toThrow(/no token found/);
+      const stolen = join(d, '..', 'stolen');
+      writeFileSync(stolen, 'mac=stolen-token-0123456789abc\n');
+      try {
+        expect(() => parseGatewayConfig({ workers: { mac: { credential: '../stolen' } } }, { CREDENTIALS_DIRECTORY: d })).toThrow(/no token found/);
+      } finally {
+        rmSync(stolen, { force: true });
+      }
     });
 
     it('parseTokenMap reads id=token lines and skips comments', () => {

@@ -15,7 +15,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { git, gitText } from '@bulig/git';
+import { git, gitText, type GitPin } from '@bulig/git';
 // A function only, called after load: index.ts re-exports this file, so a value read from it at load time would not be set yet.
 import { secretValuesOf } from './index.ts';
 import { STAGE_RESULT_FIELDS, UNCHECKED_NOTE, noteOf, screen as defaultScreen, type ScreenNote, type ScreenOptions, type ScreenResult } from '@bulig/secret-scan';
@@ -49,8 +49,12 @@ export type StageStart = { git: false } | { git: true; head: string | undefined 
 
 const SHA = /^[0-9a-f]{40,64}$/;
 
-/** Read before the stage runs, so nothing the stage does can move it. Never throws. */
-export async function stageStart(dir: string): Promise<StageStart> {
+/**
+ * Read before the stage runs, so nothing the stage does can move it. Never throws. `pin` is the folder's GitPin, made before the stage;
+ * a folder with none (not a git work folder) is `{ git: false }`.
+ */
+export async function stageStart(dir: GitPin | undefined): Promise<StageStart> {
+  if (!dir) return { git: false };
   try {
     const inside = await git(dir, ['rev-parse', '--is-inside-work-tree']);
     if (inside.code !== 0 || inside.stdout.toString('utf8').trim() !== 'true') return { git: false };
@@ -130,7 +134,7 @@ interface Budget {
   left: number;
 }
 
-async function read(dir: string, args: string[], budget: Budget, env?: NodeJS.ProcessEnv): Promise<Buffer> {
+async function read(dir: GitPin, args: string[], budget: Budget, env?: NodeJS.ProcessEnv): Promise<Buffer> {
   const r = await git(dir, args, { maxOut: Math.max(0, budget.left), ...(env && { env }) });
   if (r.truncated) throw new ChangesError(`the changes are larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MiB, too large to screen`);
   if (r.code !== 0) throw new ChangesError(`git ${args[0]} failed: ${gitText(r)}`);
@@ -146,7 +150,7 @@ const GITLINK = '160000';
  * What one diff wrote into `into`: `cmd` is `diff` (with `--cached HEAD` on a scratch index) or `diff-tree` (one commit against each of
  * its parents, or against nothing for a root commit).
  */
-async function diffInto(dir: string, cmd: string[], into: StageChanges, budget: Budget, env?: NodeJS.ProcessEnv): Promise<void> {
+async function diffInto(dir: GitPin, cmd: string[], into: StageChanges, budget: Budget, env?: NodeJS.ProcessEnv): Promise<void> {
   const [verb, ...rest] = cmd;
   const tree = verb === 'diff-tree' ? ['-r', '-m', '--root', '--no-commit-id'] : [];
   // Names and blob ids: ":<old mode> <new mode> <old id> <new id> <status>\0<path>\0" per entry.
@@ -173,9 +177,10 @@ async function diffInto(dir: string, cmd: string[], into: StageChanges, budget: 
  * Everything the stage changed since `start` (stageStart's head): each commit it made, by itself, and its uncommitted work, as the
  * github plugin would commit it (ignored files stay out). With no `start` (a folder with no commit yet) every commit and every file is
  * the stage's. Reads the folder through a scratch index, so the folder's own is untouched. Throws ChangesError when any of it cannot
- * be read (too many commits, too many bytes, a git error): the caller then refuses.
+ * be read (too many commits, too many bytes, a git error): the caller then refuses. `dir` is the folder's GitPin, made before the stage
+ * and checked after it (checkGitPin), so a `.git` the stage rewrote is never read.
  */
-export async function stageChanges(dir: string, start: string | undefined): Promise<StageChanges> {
+export async function stageChanges(dir: GitPin, start: string | undefined): Promise<StageChanges> {
   const out: StageChanges = { files: [], added: [], binary: [], commits: [] };
   const budget: Budget = { left: MAX_CHANGE_BYTES };
   if (start !== undefined && !SHA.test(start)) throw new ChangesError('no commit to start from');

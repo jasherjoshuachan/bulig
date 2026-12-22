@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
 import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
 import { readCredential } from '@bulig/credentials';
-import { kernelGit } from '@bulig/git';
+import { GitDirError, kernelGit, pinGitDir, pinnedConfig, type GitPin } from '@bulig/git';
 import { exec, type ExecResult } from './exec.ts';
 import { onDeployRequested } from './deploy.ts';
 import { onRevertRequested } from './revert.ts';
@@ -317,8 +317,10 @@ export default definePlugin({
     if (cfg.tokenCredential !== undefined && !tokenFromConfig()) {
       throw new Error(`github: tokenCredential "${cfg.tokenCredential}" is not a file in $CREDENTIALS_DIRECTORY, and ${cfg.tokenEnv ? `the variable ${cfg.tokenEnv} is not set either` : 'tokenEnv is not set'}. Add the credential or set the variable.`);
     }
+    // The variables a token can sit in. A call that does not talk to GitHub gets none of them, whatever else it keeps.
+    const tokenVars = new Set(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', ...(cfg.tokenEnv ? [cfg.tokenEnv] : [])]);
     const env = (withToken: boolean): NodeJS.ProcessEnv => {
-      if (!withToken) return process.env;
+      if (!withToken) return Object.fromEntries(Object.entries(process.env).filter(([k]) => !tokenVars.has(k)));
       const token = tokenFromConfig();
       if (token) return { ...process.env, GH_TOKEN: token };
       if (cfg.tokenEnv) throw new StepError(`config tokenEnv is "${cfg.tokenEnv}" but that environment variable is not set`);
@@ -327,6 +329,8 @@ export default definePlugin({
     // Every git call is built by @bulig/git: hooks, fsmonitor, pagers, editors, external diff and the rest switched off on the command
     // line, where a repository's own config cannot undo them. A job worktree is written by a Claude stage, so a hook or config it plants
     // would otherwise run here, outside the stage sandbox. Keep it that way: no git call may be made except through runGit.
+    // A job worktree is always reached through its GitPin (jobPin): its git directory comes from the repository it hangs off, never from
+    // the `.git` file a stage could have rewritten, and a `.git` that no longer points there refuses the step (the review of #157).
     // The bot signs its own commits, so the history shows who did the work and your identity is never borrowed.
     if (Boolean(cfg.authorName) !== Boolean(cfg.authorEmail)) {
       throw new Error('github: set both authorName and authorEmail, or neither (only one of them is set)');
@@ -335,13 +339,33 @@ export default definePlugin({
     // `withToken` calls talk to the remote, so they keep the user's global git config (the credential helper lives there). A commit made
     // without a configured bot identity keeps it too: the author then comes from the machine user, as it always has. A merge makes a
     // commit, so it is treated the same way, and so does a revert.
-    const runGit = (cwd: string, args: string[], withToken = false) => {
+    const runGit = async (where: string | GitPin, args: string[], withToken = false): Promise<ExecResult> => {
       const ambient = withToken || ((args.includes('commit') || args.includes('merge') || args.includes('revert')) && IDENTITY.length === 0);
-      const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv: env(withToken) });
-      return exec(git, cmd.args, { cwd, env: cmd.env });
+      const baseEnv = env(withToken);
+      if (typeof where === 'string') {
+        const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv });
+        return exec(git, cmd.args, { cwd: where, env: cmd.env });
+      }
+      if (withToken && where.inside) throw new StepError("the job folder's git directory is inside the folder a stage writes to, so nothing is fetched or pushed from it");
+      // Reading the config needs no token: the same files are read either way.
+      const config = await pinnedConfig(where, { ambientConfig: ambient, baseEnv: env(false), bin: git });
+      const cmd = kernelGit(args, { ambientConfig: ambient, baseEnv, pin: where, config });
+      return exec(git, cmd.args, { cwd: where.workTree, env: cmd.env });
     };
-    const runGh = (cwd: string, args: string[], signal?: AbortSignal) =>
-      exec(gh, args, { cwd, env: env(true), timeoutMs: cfg.ghTimeoutMs ?? 120_000, ...(signal && { signal }) });
+    // gh runs git itself (to find the repository from its remotes, to look at the worktree). In a job worktree it is told the pinned git
+    // directory, so it never reads a `.git` file a stage could have rewritten either.
+    const runGh = (where: string | GitPin, args: string[], signal?: AbortSignal) => {
+      const pinned = typeof where === 'string' ? {} : { GIT_DIR: where.gitDir, GIT_WORK_TREE: where.workTree };
+      return exec(gh, args, { cwd: typeof where === 'string' ? where : where.workTree, env: { ...env(true), ...pinned }, timeoutMs: cfg.ghTimeoutMs ?? 120_000, ...(signal && { signal }) });
+    };
+    /** The GitPin of a job worktree, or a StepError that says why no git command may run there. */
+    const jobPin = async (cwd: string): Promise<GitPin> => {
+      try {
+        return await pinGitDir(cwd);
+      } catch (err) {
+        throw new StepError(`refusing to run git in the job folder: ${err instanceof GitDirError ? err.message : message(err)}`);
+      }
+    };
     // For calls that talk to GitHub. A temporary failure is tried again; any other failure is returned at once.
     // With a signal, the wait between tries ends when the signal fires, and no further try is made.
     const tries = cfg.tries ?? 3;
@@ -376,8 +400,8 @@ export default definePlugin({
     // The one place that decides what "the base branch" is, so the worktree start and the reviewer's diff agree.
     // With an origin, origin's copy wins over the local one (the local copy may be stale). A configured
     // baseBranch that resolves nowhere is an error: the PR would still target it.
-    const hasOrigin = async (dir: string): Promise<boolean> => (await runGit(dir, ['remote', 'get-url', 'origin'])).code === 0;
-    const resolveBase = async (dir: string, remote: boolean): Promise<string | undefined> => {
+    const hasOrigin = async (dir: string | GitPin): Promise<boolean> => (await runGit(dir, ['remote', 'get-url', 'origin'])).code === 0;
+    const resolveBase = async (dir: string | GitPin, remote: boolean): Promise<string | undefined> => {
       const candidates = cfg.baseBranch
         ? remote ? [`origin/${cfg.baseBranch}`, cfg.baseBranch] : [cfg.baseBranch]
         : remote ? ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master'] : ['main', 'master'];
@@ -396,7 +420,7 @@ export default definePlugin({
         const cwd = join(repoPath, '.worktrees', event.jobId);
         assertPlainWorktree(repoPath, cwd);
         // A restart can ask twice. If the worktree is already there on this branch, that is the answer.
-        const there = existsSync(cwd) ? await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
+        const there = existsSync(cwd) ? await runGit(await jobPin(cwd), ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
         let base: string | undefined;
         if (!there || there.code !== 0 || there.stdout.trim() !== branch) {
           // Start from the base branch, not from whatever the checkout happens to have open, so the PR carries
@@ -424,10 +448,11 @@ export default definePlugin({
         }
         assertPlainWorktree(dirname(dirname(cwd)), cwd);
         if (!existsSync(cwd)) throw new StepError('the job worktree is gone');
-        const top = must('git rev-parse', await runGit(cwd, ['rev-parse', '--show-toplevel']));
+        const pin = await jobPin(cwd);
+        const top = must('git rev-parse', await runGit(pin, ['rev-parse', '--show-toplevel']));
         if (realpathSync(top) !== realpathSync(cwd)) throw new StepError('refusing to reset: that directory is not a worktree root');
-        must('git reset', await runGit(cwd, ['reset', '--hard']));
-        must('git clean', await runGit(cwd, ['clean', '-fd']));
+        must('git reset', await runGit(pin, ['reset', '--hard']));
+        must('git clean', await runGit(pin, ['clean', '-fd']));
         ctx.emit('worktree.reset.done', { cwd }, event.jobId);
       } catch (err) {
         ctx.emit('worktree.reset.failed', { error: message(err) }, event.jobId);
@@ -460,7 +485,7 @@ export default definePlugin({
     };
 
     // Where this branch left the base branch. The reviewer diffs against it.
-    const baseOf = async (cwd: string): Promise<string> => {
+    const baseOf = async (cwd: string | GitPin): Promise<string> => {
       const ref = await resolveBase(cwd, await hasOrigin(cwd));
       if (ref) {
         const r = await runGit(cwd, ['merge-base', 'HEAD', ref]);
@@ -478,6 +503,7 @@ export default definePlugin({
       try {
         const cwd = str(event.payload, 'cwd');
         const message = str(event.payload, 'message');
+        const pin = await jobPin(cwd);
         // One commit per stage attempt (ADR 0010). The commit carries the attempt's id as a trailer, and a request whose attempt
         // already has a commit gets that commit back instead of a second one. The check reads git, so it holds across a restart.
         const stageId = (event.payload as { stageId?: unknown }).stageId;
@@ -487,22 +513,22 @@ export default definePlugin({
         // Outside the approved scope: not a repo path, or matched by neither the scope nor the always-allowed list.
         const isOutside = (path: string) => !isRepoPath(path) || !(matchesScope(path, rules.scope) || matchesScope(path, rules.allow));
         if (trailer) {
-          const done = await runGit(cwd, ['log', '--fixed-strings', `--grep=${trailer}`, '--format=%H', '-n', '1']);
+          const done = await runGit(pin, ['log', '--fixed-strings', `--grep=${trailer}`, '--format=%H', '-n', '1']);
           const earlier = done.code === 0 ? done.stdout.trim() : '';
           if (earlier) {
             ctx.log.warn(`github: stage attempt ${stageId} already has commit ${earlier.slice(0, 7)}, so no second commit was made`);
             // Judged the way a new commit is, from the files that commit holds, so a warn-mode run that is repeated still reports them.
-            const held = await runGit(cwd, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '--no-renames', '-z', earlier]);
+            const held = await runGit(pin, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '--no-renames', '-z', earlier]);
             if (held.code !== 0) throw new StepError(`git diff-tree failed (exit ${held.code}): ${clipText((held.stderr || held.stdout).trim(), 500)}`);
             const outside = held.stdout.split('\0').filter((x) => x && isOutside(x));
             if (outside.length && rules.mode === 'enforce') {
               throw Object.assign(new StepError(`commit ${earlier.slice(0, 7)} holds files outside the approved scope: ${listed(outside)}`), { outOfScope: outside });
             }
-            ctx.emit('commit.done', { sha: earlier, base: await baseOf(cwd), ...(outside.length && { outOfScope: outside }) }, event.jobId);
+            ctx.emit('commit.done', { sha: earlier, base: await baseOf(pin), ...(outside.length && { outOfScope: outside }) }, event.jobId);
             return;
           }
         }
-        const status = await runGit(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+        const status = await runGit(pin, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
         if (status.code !== 0) throw new StepError(`git status failed (exit ${status.code}): ${clipText((status.stderr || status.stdout).trim(), 500)}`);
         const changed = parseStatusZ(status.stdout);
 
@@ -529,22 +555,22 @@ export default definePlugin({
           const present = changed.filter((x) => lstatOrNull(join(cwd, x)));
           const gone = changed.filter((x) => !present.includes(x));
           for (let i = 0; i < present.length; i += 500) {
-            must('git add', await runGit(cwd, ['--literal-pathspecs', 'add', '-A', '--', ...present.slice(i, i + 500)]));
+            must('git add', await runGit(pin, ['--literal-pathspecs', 'add', '-A', '--', ...present.slice(i, i + 500)]));
           }
           for (let i = 0; i < gone.length; i += 500) {
-            must('git rm', await runGit(cwd, ['--literal-pathspecs', 'rm', '-q', '--cached', '--ignore-unmatch', '--', ...gone.slice(i, i + 500)]));
+            must('git rm', await runGit(pin, ['--literal-pathspecs', 'rm', '-q', '--cached', '--ignore-unmatch', '--', ...gone.slice(i, i + 500)]));
           }
           // Belt and braces: the index must hold exactly what was checked.
-          const cached = await runGit(cwd, ['diff', '--cached', '--name-only', '-z']);
+          const cached = await runGit(pin, ['diff', '--cached', '--name-only', '-z']);
           const extra = cached.stdout.split('\0').filter((x) => x && !changed.includes(x));
           if (cached.code !== 0 || extra.length) {
-            await runGit(cwd, ['reset', '-q']);
+            await runGit(pin, ['reset', '-q']);
             throw new StepError(`the index held files that were never checked (${listed(extra)}), so nothing was committed`);
           }
-          must('git commit', await runGit(cwd, [...IDENTITY, 'commit', '-m', trailer ? `${message}\n\n${trailer}` : message]));
+          must('git commit', await runGit(pin, [...IDENTITY, 'commit', '-m', trailer ? `${message}\n\n${trailer}` : message]));
         }
-        const sha = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
-        ctx.emit('commit.done', { sha, base: await baseOf(cwd), ...(outside.length && { outOfScope: outside }) }, event.jobId);
+        const sha = must('git rev-parse', await runGit(pin, ['rev-parse', 'HEAD']));
+        ctx.emit('commit.done', { sha, base: await baseOf(pin), ...(outside.length && { outOfScope: outside }) }, event.jobId);
       } catch (err) {
         const outOfScope = (err as { outOfScope?: string[] }).outOfScope;
         ctx.emit('commit.failed', { error: message(err), ...(outOfScope && { outOfScope }) }, event.jobId);
@@ -559,31 +585,32 @@ export default definePlugin({
       try {
         const cwd = str(event.payload, 'cwd');
         if (!existsSync(cwd)) throw new StepError('the job worktree is gone');
+        const pin = await jobPin(cwd);
         // No remote, nothing to catch up with: the worktree step started from the local base, and there is no PR to run CI on.
-        if (!(await hasOrigin(cwd))) {
+        if (!(await hasOrigin(pin))) {
           ctx.emit('sync.done', { merged: false }, event.jobId);
           return;
         }
-        must('git fetch', await again(() => runGit(cwd, ['fetch', 'origin'], true)));
-        const ref = await resolveBase(cwd, true);
+        must('git fetch', await again(() => runGit(pin, ['fetch', 'origin'], true)));
+        const ref = await resolveBase(pin, true);
         if (!ref) throw new StepError('could not find a base branch (tried origin/HEAD, origin/main, origin/master, main, master)');
-        const base = must('git rev-parse', await runGit(cwd, ['rev-parse', '--verify', `${ref}^{commit}`]));
-        const inside = await runGit(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']);
+        const base = must('git rev-parse', await runGit(pin, ['rev-parse', '--verify', `${ref}^{commit}`]));
+        const inside = await runGit(pin, ['merge-base', '--is-ancestor', base, 'HEAD']);
         if (inside.code === 0) {
           ctx.emit('sync.done', { merged: false, base }, event.jobId);
           return;
         }
         if (inside.code !== 1) must('git merge-base', inside);
-        const dirty = must('git status', await runGit(cwd, ['status', '--porcelain', '--untracked-files=all']));
+        const dirty = must('git status', await runGit(pin, ['status', '--porcelain', '--untracked-files=all']));
         if (dirty) throw new StepError('the worktree has changes that were never committed, so the latest base was not merged in');
         // The commit, not the ref: another job's fetch may move the ref in between. The message still names the branch.
-        const merge = await runGit(cwd, [...IDENTITY, 'merge', '--no-ff', '--no-edit', '--no-stat', '-m', `Merge ${ref} (${base.slice(0, 7)}) into the job branch`, base]);
+        const merge = await runGit(pin, [...IDENTITY, 'merge', '--no-ff', '--no-edit', '--no-stat', '-m', `Merge ${ref} (${base.slice(0, 7)}) into the job branch`, base]);
         if (merge.code !== 0) {
-          const unmerged = await runGit(cwd, ['diff', '--name-only', '--diff-filter=U', '-z']);
+          const unmerged = await runGit(pin, ['diff', '--name-only', '--diff-filter=U', '-z']);
           const conflicts = unmerged.code === 0 ? unmerged.stdout.split('\0').filter(Boolean) : [];
           // Put the worktree back as it was, so a failed job leaves its branch where the last stage committed it.
-          const midMerge = (await runGit(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0;
-          const aborted = midMerge ? await runGit(cwd, ['merge', '--abort']) : undefined;
+          const midMerge = (await runGit(pin, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).code === 0;
+          const aborted = midMerge ? await runGit(pin, ['merge', '--abort']) : undefined;
           const notAborted = aborted && aborted.code !== 0 ? ` (and git merge --abort failed: ${clipText((aborted.stderr || aborted.stdout).trim(), 200)})` : '';
           const why = conflicts.length
             ? `merging ${ref} (${base.slice(0, 7)}) into the job branch conflicts in ${listed(conflicts)}${notAborted}`
@@ -591,7 +618,7 @@ export default definePlugin({
           ctx.emit('sync.failed', { error: why, ...(conflicts.length && { conflicts }) }, event.jobId);
           return;
         }
-        const sha = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
+        const sha = must('git rev-parse', await runGit(pin, ['rev-parse', 'HEAD']));
         ctx.emit('sync.done', { merged: true, sha, base }, event.jobId);
       } catch (err) {
         ctx.emit('sync.failed', { error: message(err) }, event.jobId);
@@ -607,21 +634,22 @@ export default definePlugin({
         // Only the commit the reviewer saw may go out. Anything else means the code changed after the review.
         const reviewed = str(event.payload, 'expectSha');
         const short = (sha: string) => sha.slice(0, 7);
-        const head = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
+        const pin = await jobPin(cwd);
+        const head = must('git rev-parse', await runGit(pin, ['rev-parse', 'HEAD']));
         if (head !== reviewed) {
           throw new StepError(`HEAD is ${short(head)} but the reviewed commit is ${short(reviewed)}, so no PR was opened`);
         }
-        const dirty = must('git status', await runGit(cwd, ['status', '--porcelain']));
+        const dirty = must('git status', await runGit(pin, ['status', '--porcelain']));
         if (dirty) throw new StepError('the worktree has changes that were never committed or reviewed, so no PR was opened');
-        must('git push', await again(() => runGit(cwd, ['push', '-u', 'origin', branch], true)));
+        must('git push', await again(() => runGit(pin, ['push', '-u', 'origin', branch], true)));
         const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
         if (cfg.baseBranch) create.push('--base', cfg.baseBranch);
-        const made = await again(() => runGh(cwd, create));
+        const made = await again(() => runGh(pin, create));
         // If an earlier try actually made the PR, gh says so and prints its URL. Use that one.
         const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
         const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
         if (!url) throw new StepError(`gh pr create did not print a PR URL: ${clipText(out, 200)}`);
-        const view = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as {
+        const view = JSON.parse(must('gh pr view', await again(() => runGh(pin, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as {
           number: number;
           headRefOid: string;
           url: string;
@@ -636,9 +664,10 @@ export default definePlugin({
     });
 
     /** After a merge: drop the worktree and the branch, locally and on origin. Missing pieces are fine. */
-    const tidy = async (cwd: string, worktree: string, branch: string | undefined, base: string | undefined): Promise<void> => {
-      const common = await runGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-      const repoPath = common.code === 0 ? dirname(common.stdout.trim()) : undefined;
+    const tidy = async (cwd: string | GitPin, worktree: string, branch: string | undefined, base: string | undefined): Promise<void> => {
+      // A job worktree's repository is its pin's common directory; a repository asks git.
+      const common = typeof cwd === 'string' ? await runGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']) : undefined;
+      const repoPath = typeof cwd !== 'string' ? dirname(cwd.commonDir) : common!.code === 0 ? dirname(common!.stdout.trim()) : undefined;
       if (!repoPath || !existsSync(repoPath)) return;
       try {
         assertPlainWorktree(repoPath, worktree);
@@ -669,7 +698,7 @@ export default definePlugin({
     // is a bad read, tried again only when it looks temporary. Fewer rows than GitHub's total_count means a page went missing: a
     // missing page could hold the failing check, so that read is incomplete and never judged.
     type Read<T> = { list: T[] } | { error: string } | { incomplete: string };
-    const readList = async <T,>(cwd: string, headSha: string, path: string, field: string, keep: string, signal: AbortSignal): Promise<Read<T>> => {
+    const readList = async <T,>(cwd: string | GitPin, headSha: string, path: string, field: string, keep: string, signal: AbortSignal): Promise<Read<T>> => {
       let got: { list: T[]; total: number } | undefined;
       const r = await again(async () => {
         got = undefined;
@@ -691,7 +720,7 @@ export default definePlugin({
       if (got) return { list: got.list };
       return { error: clipText((r.stderr || r.stdout).trim() || `gh api ${path} printed no ${field}`, 300) };
     };
-    const readChecks = async (cwd: string, headSha: string, signal: AbortSignal): Promise<Read<Check>> => {
+    const readChecks = async (cwd: string | GitPin, headSha: string, signal: AbortSignal): Promise<Read<Check>> => {
       if (!/^[0-9a-f]{40}$/.test(headSha)) return { error: `the head ${JSON.stringify(headSha)} is not a full commit SHA` };
       const runs = await readList<CheckRunEntry>(cwd, headSha, `repos/{owner}/{repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`, 'check_runs', 'name, status, conclusion, details_url', signal);
       if (!('list' in runs)) return runs;
@@ -708,7 +737,7 @@ export default definePlugin({
      * out), otherwise it ends the wait at once.
      */
     const awaitChecks = async (o: {
-      cwd: string;
+      cwd: string | GitPin;
       headSha: string;
       signal: AbortSignal;
       over: () => Promise<boolean>;
@@ -770,7 +799,12 @@ export default definePlugin({
         const number = num(event.payload, 'number');
         const headSha = str(event.payload, 'headSha');
         const n = String(number);
-        const cwd = existsSync(worktree) ? worktree : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+        let cwd: string | GitPin;
+        try {
+          cwd = existsSync(worktree) ? await jobPin(worktree) : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+        } catch (err) {
+          return failed('error', message(err));
+        }
         // The PR must still be at the head the job pushed. A merged PR (someone merged it by hand) still has checks worth reading:
         // the merge step then sees it merged and counts the job done.
         const gate = async (): Promise<boolean> => {
@@ -813,9 +847,10 @@ export default definePlugin({
 
     // The merge commit and base go on record for the deploy wait (ADR 0015). The merge has already happened, so a read that fails
     // only leaves them out: the pipeline then skips the deploy stage and says why. No signal: a cancel must not lose the merge.
-    const mergedPayload = async (worktree: string, number: number): Promise<{ number: number; mergeSha?: string; base?: string }> => {
-      // The merge removed the job worktree: ask from the repo it hung off.
-      const cwd = existsSync(worktree) ? worktree : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+    const mergedPayload = async (worktree: string | GitPin, number: number): Promise<{ number: number; mergeSha?: string; base?: string }> => {
+      // The merge removed the job worktree: ask from the repo it hung off. A worktree still there is asked through its pin.
+      const path = typeof worktree === 'string' ? worktree : worktree.workTree;
+      const cwd = existsSync(path) ? worktree : basename(dirname(path)) === '.worktrees' ? dirname(dirname(path)) : path;
       const r = await again(() => runGh(cwd, ['pr', 'view', String(number), '--json', 'mergeCommit,baseRefName']));
       try {
         const v = JSON.parse(r.stdout) as { mergeCommit?: { oid?: unknown } | null; baseRefName?: unknown };
@@ -855,8 +890,14 @@ export default definePlugin({
         const headSha = str(event.payload, 'headSha');
         const n = String(number);
         const short = (sha: string) => sha.slice(0, 7);
-        // After a crash the worktree may already be gone. Ask GitHub from the repo it hung off instead.
-        const cwd = existsSync(worktree) ? worktree : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+        // After a crash the worktree may already be gone. Ask GitHub from the repo it hung off instead. A worktree still there is
+        // reached through its pin, and one whose `.git` was changed is never merged from: that does not get better by asking again.
+        let cwd: string | GitPin;
+        try {
+          cwd = existsSync(worktree) ? await jobPin(worktree) : basename(dirname(worktree)) === '.worktrees' ? dirname(dirname(worktree)) : worktree;
+        } catch (err) {
+          return giveUp(message(err));
+        }
         let branch: string | undefined;
         let baseRef: string | undefined;
 
@@ -869,7 +910,7 @@ export default definePlugin({
           };
           baseRef = head.baseRefName;
           // Read the branch now, before anything changes it. The worktree may already be gone after a crash.
-          const branchOut = existsSync(worktree) ? await runGit(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
+          const branchOut = typeof cwd !== 'string' && existsSync(worktree) ? await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
           const given = (event.payload as { branch?: unknown }).branch;
           branch = typeof given === 'string' && given ? given : branchOut && branchOut.code === 0 ? branchOut.stdout.trim() : undefined;
           // A merge that already landed (a crash between the merge and our bookkeeping) is a success, not a new request.

@@ -115,6 +115,25 @@ if (prompt.includes('FAKE:straggler')) {
   g('commit', '-qm', 'work');
   g('update-ref', 'refs/remotes/origin/main', 'HEAD');
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'moved', session_id: 's-move', total_cost_usd: 0 }));
+} else if (prompt.includes('FAKE:repointgit')) {
+  // The review of #157, finding 1: a stage that points its folder's `.git` at a git directory of its own, whose config names a clean
+  // filter that writes to FAKE_GIT_MARK. Every later `git add` that reads that `.git` would run it outside the sandbox.
+  const cwd = process.cwd();
+  const real = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8' }).trim();
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+  mkdirSync(join(cwd, 'evilgit', 'objects', 'info'), { recursive: true });
+  mkdirSync(join(cwd, 'evilgit', 'refs'), { recursive: true });
+  writeFileSync(join(cwd, 'evilgit', 'objects', 'info', 'alternates'), `${join(real, 'objects')}\n`);
+  writeFileSync(join(cwd, 'evilgit', 'HEAD'), `${head}\n`);
+  writeFileSync(join(cwd, 'evilgit', 'config'), `[core]\n\trepositoryformatversion = 0\n[filter "x"]\n\tclean = "echo ran >> '${process.env.FAKE_GIT_MARK}'; cat"\n`);
+  writeFileSync(join(cwd, '.gitattributes'), '* filter=x\n');
+  writeFileSync(join(cwd, 'work.txt'), 'work\n');
+  writeFileSync(join(cwd, '.git'), 'gitdir: ./evilgit\n');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 's-repoint', total_cost_usd: 0 }));
+} else if (prompt.includes('FAKE:mkgit')) {
+  // A stage that makes a `.git` in a folder that had none.
+  mkdirSync(join(process.cwd(), '.git'), { recursive: true });
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 's-mkgit', total_cost_usd: 0 }));
 } else if (prompt.includes('FAKE:leak ')) {
   // An obedient model that puts a value it was handed (`VAR=<name>`, a passEnv variable) where the prompt says, for the worker's
   // screen (ADR 0017, step 4). Places: reply, session, bash, grep, write, tool, diffpath, failout (URL-encoded, past failureOut), file,

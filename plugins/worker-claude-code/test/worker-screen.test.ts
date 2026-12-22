@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,5 +226,82 @@ describe('canaries, the marker, shapes and a screen that breaks', () => {
     const e = await h.once('plain prompt');
     expect(e.type).toBe('stage.failed');
     expect(e.payload).toEqual({ stage: 'build', error: refusalError(UNCHECKED_NOTE), screen: { ...UNCHECKED_NOTE } });
+  });
+});
+
+describe('a stage that changes its folder\'s .git (the review of #157, finding 1)', () => {
+  /** A job folder as the github plugin makes it: a linked worktree at `<repo>/.worktrees/<id>`. */
+  function jobWorktree(): { repo: string; wt: string } {
+    const r = repo();
+    const wt = join(r, '.worktrees', 'job-1');
+    git(r, 'worktree', 'add', '-q', wt, '-b', 'job-1');
+    return { repo: r, wt };
+  }
+
+  // The fake model is handed the marker's path like an operator's value, through passEnv.
+  const withMark = { passEnv: [VAR, SPACED_VAR, 'FAKE_GIT_MARK'] };
+
+  it.each(['edit', 'readonly'])('a %s stage is refused, only the refusal note leaves, and the planted filter never runs', async (mode) => {
+    const marker = join(tmp(), 'filter-ran');
+    process.env.FAKE_GIT_MARK = marker;
+    try {
+      const h = await setup(withMark);
+      const { wt } = jobWorktree();
+      const e = await h.once('FAKE:repointgit', { mode, cwd: wt });
+      // The stage did repoint it: the test is not passing on a stage that did nothing.
+      expect(readFileSync(join(wt, '.git'), 'utf8')).toBe('gitdir: ./evilgit\n');
+      expect(e.type).toBe('stage.failed');
+      expect(Object.keys(e.payload as object).sort()).toEqual(['error', 'screen', 'stage']);
+      expect((e.payload as { screen: unknown }).screen).toEqual(UNCHECKED_NOTE);
+      expect(existsSync(marker)).toBe(false);
+      expect(h.logs.some((l) => /refused stage build .*\.git was changed.*no git command was run in its folder/.test(l))).toBe(true);
+    } finally {
+      delete process.env.FAKE_GIT_MARK;
+    }
+  });
+
+  it('control: the same folder, read the naive way after the stage, does run the planted filter', async () => {
+    const marker = join(tmp(), 'filter-ran');
+    process.env.FAKE_GIT_MARK = marker;
+    try {
+      const h = await setup(withMark);
+      const { wt } = jobWorktree();
+      await h.once('FAKE:repointgit', { mode: 'edit', cwd: wt });
+      try {
+        execFileSync('git', ['add', '-A'], { cwd: wt, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
+      } catch {
+        // only the marker matters
+      }
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      delete process.env.FAKE_GIT_MARK;
+    }
+  });
+
+  it('a job folder whose .git already does not point into its repository is not run at all', async () => {
+    const h = await setup();
+    const { repo: r, wt } = jobWorktree();
+    const other = join(tmp(), 'elsewhere');
+    git(r, 'worktree', 'add', '-q', other, '-b', 'elsewhere');
+    writeFileSync(join(wt, '.git'), `gitdir: ${join(r, '.git', 'worktrees', 'elsewhere')}\n`);
+    const e = await h.once('FAKE:mkgit', { mode: 'edit', cwd: wt });
+    expect(e.type).toBe('stage.failed');
+    expect((e.payload as { error: string }).error).toMatch(/\.git cannot be trusted, so the stage did not start/);
+  });
+
+  it('a stage that makes a .git in a folder that had none is refused', async () => {
+    const h = await setup();
+    const e = await h.once('FAKE:mkgit', { mode: 'edit', cwd: tmp() });
+    expect(e.type).toBe('stage.failed');
+    expect((e.payload as { screen: unknown }).screen).toEqual(UNCHECKED_NOTE);
+  });
+
+  it('a stage that leaves .git alone in a job worktree completes, with its changed files listed through the pinned git directory', async () => {
+    const h = await setup();
+    const { wt } = jobWorktree();
+    writeFileSync(join(wt, 'new.txt'), 'new\n');
+    const e = await h.once('plain work', { mode: 'edit', cwd: wt });
+    expect(e.type).toBe('stage.completed');
+    expect((e.payload as { screen?: unknown }).screen).toBeUndefined();
   });
 });

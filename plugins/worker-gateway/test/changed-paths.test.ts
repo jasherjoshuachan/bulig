@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Job } from '@bulig/plugin-sdk';
+import { pinGitDir } from '@bulig/git';
 import { diffAgainst } from '../src/workspace.ts';
 import { ADAPTERS, addWorktree, bootGateway, git, makeDriver, makeWorld, post, TOKENS, type BootOptions } from './support.ts';
 
@@ -38,7 +39,7 @@ async function patchOf(clone: string, files: Record<string, string>): Promise<st
     mkdirSync(join(clone, path, '..'), { recursive: true });
     writeFileSync(join(clone, path), content);
   }
-  const patch = await diffAgainst(clone, 'HEAD', 1 << 20);
+  const patch = await diffAgainst(await pinGitDir(clone), 'HEAD', 1 << 20);
   git(clone, 'checkout', '-q', '--', '.');
   git(clone, 'clean', '-fdq');
   return patch.toString('base64');

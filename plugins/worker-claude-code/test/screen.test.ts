@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CANARY_MARKER, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, screen } from '@bulig/secret-scan';
-import { ChangesError, MAX_STAGE_COMMITS, heldSecrets, screenStage, stageChanges, stageStart, type StageChanges } from '../src/index.ts';
+import { ChangesError, MAX_STAGE_COMMITS, gitPinBeforeRun, heldSecrets, screenStage, stageChanges as changesOf, stageStart as startOf, type StageChanges } from '../src/index.ts';
+
+// Both read through the folder's GitPin, as the worker does. These tests pin the folder as it is when they look.
+const stageStart = async (dir: string) => startOf(await gitPinBeforeRun(dir));
+const stageChanges = async (dir: string, head: string | undefined) => changesOf((await gitPinBeforeRun(dir))!, head);
 
 /**
  * The worker's own screen (ADR 0017 point 5, order of work step 4): what it reads of a stage's changes, and how it judges a payload.

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -94,6 +94,24 @@ describe('the gateway carries the note on, cleaned', () => {
     await sleep(100);
     expect(existsSync(join(r.cwd, 'x.txt'))).toBe(false);
     expect(r.driver.events.some((e) => e.type === 'stage.failed' || e.type === 'stage.completed')).toBe(false);
+  });
+});
+
+describe('the kernel side of the gateway: a job folder whose .git was changed', () => {
+  it('is not packed for a remote worker, and no git command runs in it', async () => {
+    const world = makeWorld();
+    const store = await adapter.open();
+    const driver = makeDriver();
+    const boot = await bootGateway(store, { plugins: [driver.plugin] });
+    const job = await boot.k.jobs.create({ repo: world.repo, title: 'A job' });
+    const cwd = addWorktree(world.repo, job.id);
+    // An earlier stage pointed the job folder's .git at a directory of its own.
+    writeFileSync(join(cwd, '.git'), 'gitdir: ./evilgit\n');
+    await driver.ask(job, cwd, 'build', 'edit');
+    for (let i = 0; i < 6 && !driver.events.some((e) => e.type === 'stage.failed'); i++) await post(boot.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 1 });
+    await waitFor(() => driver.events.some((e) => e.type === 'stage.failed'));
+    const failed = driver.events.find((e) => e.type === 'stage.failed')!;
+    expect((failed.payload as { error: string }).error).toMatch(/could not pack the repository for a remote worker: refusing to run git in the job folder/);
   });
 });
 
@@ -210,6 +228,17 @@ describe('the remote client screens before it sends', () => {
       },
     });
     expectRefusal(body, [], [], { ...UNCHECKED_NOTE });
+  });
+
+  it.each(['edit', 'readonly'] as const)('a %s stage that repoints its folder\'s .git (the review of #157): only the refusal is sent, and the planted filter never runs', async (mode) => {
+    const marker = join(makeWorld().workdir, 'filter-ran');
+    const [body] = await runOne(`You are ${mode === 'edit' ? 'building' : 'planning'} FAKE:repointgit`, mode, {
+      passEnv: [VAR, 'FAKE_GIT_MARK'],
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, [VAR]: SECRET, FAKE_GIT_MARK: marker },
+    });
+    expectRefusal(body, [], [], { ...UNCHECKED_NOTE });
+    expect('patch' in body!).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('a kernel from before the note answers 400: the refusal goes once more as a bare error, still with no text', async () => {

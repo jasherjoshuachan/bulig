@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
-import { changedPathsSince, resolveBaseCommit } from '@bulig/git';
+import { changedPathsSince, pinGitDir, resolveBaseCommit } from '@bulig/git';
 import github, { checksFromApi, judgeChecks, type CheckRunEntry, type StatusEntry } from '../src/index.ts';
 
 /** The scope the older tests commit under: every file they write is a .txt file. */
@@ -1215,7 +1215,7 @@ describe('sync.requested', () => {
     // A remote worker gets a patch against the same base.
     const base = await resolveBaseCommit(cwd);
     expect(base).toBe(tip);
-    expect((await changedPathsSince(cwd, base)).paths.sort()).toEqual(['more.txt', 'new.txt']);
+    expect((await changedPathsSince(await pinGitDir(cwd), base)).paths.sort()).toEqual(['more.txt', 'new.txt']);
     // A repeated request for the same attempt reads its commit's own files, not the merge's.
     h.fire('commit.requested', { cwd, message: 'Add more.txt', scope: SCOPE_TXT, stageId: 'test-stage-1' });
     expect(((await h.waitFor('commit.done', 3)).payload as { sha: string }).sha).toBe(done.sha);
@@ -2472,5 +2472,75 @@ describe('revert.requested', () => {
     ask(h, sha, { base: '--upload-pack=x' });
     expect(((await h.waitFor('revert.failed', 3)).payload as { error: string }).error).toMatch(/not a plain branch name/);
     expect(h.calls()).toHaveLength(0);
+  });
+});
+
+describe('a job worktree whose .git a stage repointed (the review of #157, finding 1)', () => {
+  /** What the stage does: a git directory of its own whose config names a clean filter, and the folder's `.git` pointed at it. */
+  function repoint(cwd: string, repo: string, marker: string) {
+    const head = git(cwd, 'rev-parse', 'HEAD');
+    mkdirSync(join(cwd, 'evilgit', 'objects', 'info'), { recursive: true });
+    mkdirSync(join(cwd, 'evilgit', 'refs'), { recursive: true });
+    writeFileSync(join(cwd, 'evilgit', 'objects', 'info', 'alternates'), `${join(repo, '.git', 'objects')}\n`);
+    writeFileSync(join(cwd, 'evilgit', 'HEAD'), `${head}\n`);
+    writeFileSync(join(cwd, 'evilgit', 'config'), `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "echo fsmonitor >> '${marker}'; false"\n[filter "x"]\n\tclean = "echo clean token=$GH_TOKEN >> '${marker}'; cat"\n`);
+    writeFileSync(join(cwd, '.gitattributes'), '* filter=x\n');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    writeFileSync(join(cwd, '.git'), 'gitdir: ./evilgit\n');
+  }
+
+  async function tampered() {
+    process.env.TEST_GH_TOKEN = 'tok-secret-repoint';
+    const h = await setup({ tokenEnv: 'TEST_GH_TOKEN' });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/repoint-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const marker = join(h.root, 'planted-ran.log');
+    repoint(cwd, h.repo, marker);
+    return { h, cwd, sha, marker };
+  }
+
+  it('control: plain git in the folder runs the planted filter, with the token in its environment', async () => {
+    const t = await tampered();
+    try {
+      execFileSync('git', ['add', '-A'], { cwd: t.cwd, stdio: 'ignore', env: { ...process.env, GH_TOKEN: 'tok-secret-repoint' } });
+    } catch {
+      // only the marker matters
+    }
+    expect(readFileSync(t.marker, 'utf8')).toContain('token=tok-secret-repoint');
+  });
+
+  it.each([
+    ['commit.requested', 'commit.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd, message: 'm', scope: SCOPE_TXT })],
+    ['sync.requested', 'sync.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd })],
+    ['pr.requested', 'pr.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd, branch: 'bulig/repoint-1', title: 't', body: 'b', expectSha: t.sha })],
+    ['worktree.reset.requested', 'worktree.reset.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd })],
+  ] as const)('%s is refused: no git command reads the planted directory, and gh is never run', async (ask, answer, payload) => {
+    const t = await tampered();
+    t.h.fire(ask, payload(t));
+    const failed = (await t.h.waitFor(answer)).payload as { error: string };
+    expect(failed.error).toMatch(/refusing to run git in the job folder: \.git does not point into the job's repository/);
+    expect(existsSync(t.marker)).toBe(false);
+    expect(t.h.calls()).toEqual([]);
+    expect(git(t.h.origin, 'branch', '--list', 'bulig/repoint-1')).toBe('');
+  });
+
+  it('merge.requested gives up for good, and checks.requested fails, without running gh in the folder', async () => {
+    const t = await tampered();
+    t.h.fire('checks.requested', { cwd: t.cwd, number: 7, headSha: t.sha });
+    expect(((await t.h.waitFor('checks.failed')).payload as { reason: string }).reason).toMatch(/refusing to run git in the job folder/);
+    t.h.fire('merge.requested', { cwd: t.cwd, number: 7, headSha: t.sha });
+    expect(((await t.h.waitFor('merge.failed')).payload as { reason: string }).reason).toMatch(/refusing to run git in the job folder/);
+    expect(existsSync(t.marker)).toBe(false);
+    expect(t.h.calls()).toEqual([]);
+  });
+
+  it('gh in an untouched job worktree is told the pinned git directory, so it never reads the .git file either', async () => {
+    const h = await setup();
+    await openPr(h, 'bulig/gh-pin-1');
+    const real = realpathSync(join(h.repo, '.git', 'worktrees', h.job.id));
+    const calls = h.calls() as { gitDir?: string | null }[];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.gitDir).toBe(real);
   });
 });

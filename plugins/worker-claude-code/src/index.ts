@@ -1,14 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { constants as fsConstants, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
-import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
+import { MIN_SECRET_CHARS, UNCHECKED_NOTE, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
 import { readCredential } from '@bulig/credentials';
-import { changedPathsSince, git, NoOriginError, resolveBaseCommit } from '@bulig/git';
+import { changedPathsSince, checkGitPin, git, GitDirError, NoOriginError, pinGitDir, resolveBaseCommit, type GitPin } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
 export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, heldSecrets, screenStage, stageChanges, stageStart, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
@@ -571,9 +571,10 @@ const tell = (log: ChangedLog, err: unknown) => (err instanceof NoOriginError ? 
  * `origin/<base>` and so change what counts as "changed"; reading it first, as the gateway does at claim time, keeps the stage out of it.
  * An error is kept, not thrown: the stage runs either way, and the list is simply left out.
  */
-async function baseBeforeRun(cwd: string, baseBranch: string | undefined): Promise<{ base: string } | { error: unknown }> {
+async function baseBeforeRun(pin: GitPin | undefined, baseBranch: string | undefined): Promise<{ base: string } | { error: unknown }> {
+  if (!pin) return { error: new Error('the folder is not a git work folder') };
   try {
-    return { base: await resolveBaseCommit(cwd, baseBranch) };
+    return { base: await resolveBaseCommit(pin, baseBranch) };
   } catch (error) {
     return { error };
   }
@@ -583,13 +584,13 @@ async function baseBeforeRun(cwd: string, baseBranch: string | undefined): Promi
  * The paths the job folder has changed since `base` (read before the run), listed by the kernel's own git (ADR 0012). Undefined when
  * the list cannot be made, and the stage is not affected.
  */
-async function changedPathsOf(cwd: string, base: { base: string } | { error: unknown }, log: ChangedLog): Promise<{ paths: string[]; cut: boolean } | undefined> {
+async function changedPathsOf(pin: GitPin, base: { base: string } | { error: unknown }, log: ChangedLog): Promise<{ paths: string[]; cut: boolean } | undefined> {
   if ('error' in base) {
     tell(log, base.error);
     return undefined;
   }
   try {
-    return await changedPathsSince(cwd, base.base);
+    return await changedPathsSince(pin, base.base);
   } catch (err) {
     tell(log, err);
     return undefined;
@@ -1538,18 +1539,53 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 /**
  * The worker's screen on one finished run (ADR 0017 point 5), the same for the in-process worker and the remote client. `payload` is
  * what would be sent. `start` is given only when the stage's changes go out with it (a completed edit stage): then they are read and
- * screened too, and changes that cannot be read refuse.
+ * screened too, and changes that cannot be read refuse. `pin` is the folder's GitPin, made before the stage and checked after it
+ * (gitPinAfterRun); changes to read with no pin refuse too.
  */
-export async function screenRun(payload: Record<string, unknown>, cwd: string, start: StageStart | undefined, held: { known: readonly string[]; canaries: readonly string[] }, fn?: ScreenFn): Promise<ScreenVerdict> {
+export async function screenRun(payload: Record<string, unknown>, pin: GitPin | undefined, start: StageStart | undefined, held: { known: readonly string[]; canaries: readonly string[] }, fn?: ScreenFn): Promise<ScreenVerdict> {
   let changes: StageChanges | undefined;
   if (start?.git) {
+    if (!pin) return { action: 'refuse', note: { ...UNCHECKED_NOTE } };
     try {
-      changes = await stageChanges(cwd, start.head);
+      changes = await stageChanges(pin, start.head);
     } catch {
-      return { action: 'refuse', note: { refused: true, kinds: [], fields: [], unchecked: true } };
+      return { action: 'refuse', note: { ...UNCHECKED_NOTE } };
     }
   }
   return screenStage(payload, changes, held, fn);
+}
+
+/**
+ * THE FOLDER'S GIT DIRECTORY, PINNED AROUND A STAGE (the review of #157, finding 1). A stage can write to its folder, and a worktree's
+ * `.git` is a file there: pointed at a git directory of the stage's own, it would make every later git call (the changed-files list,
+ * the screen, the patch, the github plugin's commit) run that directory's filters or hooks outside the sandbox. So the git directory
+ * is read before the stage, every later call names it, and after the stage `.git` must be exactly what it was, or the stage is refused.
+ *
+ * Before the stage: the folder's GitPin, or undefined for a folder that is not a git work folder. Throws GitDirError when `.git` cannot
+ * be trusted even now (for a `<repo>/.worktrees/<id>` folder, one that does not point into its repository): the stage does not start.
+ */
+export async function gitPinBeforeRun(cwd: string, repo?: string): Promise<GitPin | undefined> {
+  try {
+    return await pinGitDir(cwd, repo === undefined ? {} : { repo });
+  } catch (err) {
+    if (err instanceof GitDirError && err.problem === 'absent') return undefined;
+    throw err;
+  }
+}
+
+/**
+ * After the stage: undefined when the folder's `.git` is what it was before (and no git repository was left on a submodule path), or
+ * the reason it is not. A folder that had no `.git` must still have none. Never throws: a check that cannot be made is a reason too.
+ * With a reason, the caller runs no git command in the folder and sends only a refusal.
+ */
+export async function gitPinAfterRun(pin: GitPin | undefined, cwd: string): Promise<string | undefined> {
+  if (!pin) return existsSync(join(cwd, '.git')) ? 'the stage made a .git in a folder that had none' : undefined;
+  try {
+    await checkGitPin(pin);
+    return undefined;
+  } catch (err) {
+    return err instanceof GitDirError ? err.message : "the folder's .git could not be checked";
+  }
 }
 
 /**
@@ -1645,9 +1681,17 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
         try {
           // The base for the changed-file list, fixed before Claude starts (#99), so nothing the stage runs can move it. Read inside the
           // starting window, before the checks below, so a cancel that comes in meanwhile is still seen by them.
-          const base = await baseBeforeRun(req.cwd, cfg.baseBranch);
+          // The folder's git directory, read before Claude starts (gitPinBeforeRun): every git call after the run goes through it.
+          let pin: GitPin | undefined;
+          try {
+            pin = await gitPinBeforeRun(req.cwd);
+          } catch (err) {
+            ctx.emit('stage.failed', { stage: req.stage, error: `the job folder's .git cannot be trusted, so the stage did not start: ${err instanceof Error ? err.message : String(err)}` }, jobId);
+            return;
+          }
+          const base = await baseBeforeRun(pin, cfg.baseBranch);
           // Where an edit stage starts, for the screen (ADR 0017): the commits it makes and what it changes are read against this.
-          const start = req.mode === 'edit' ? await stageStart(req.cwd) : undefined;
+          const start = req.mode === 'edit' ? await stageStart(pin) : undefined;
           let state: string | undefined;
           try {
             state = jobId ? (await ctx.jobs.get(jobId))?.status : undefined;
@@ -1729,11 +1773,13 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
               if (set.size === 0 && byJob.get(jobId) === set) byJob.delete(jobId);
             };
           }, (line) => ctx.log.warn(line));
+          // Before any git command in the folder: is `.git` still what it was? If not, none runs there, and only a refusal is sent.
+          const gitChanged = await gitPinAfterRun(pin, req.cwd);
           // Read after the run, so a package the stage installed counts, and before the checks below, so nothing waits between them and the emit.
           // Left out when it cannot be read: the evidence gate then works as it did without it.
           const repoFacts = out.ok ? await repoFactsOf(req.cwd) : undefined;
           // The kernel's own list of what the job changed (ADR 0012), made here in the job folder, never taken from the stage's output.
-          const changed = out.ok ? await changedPathsOf(req.cwd, base, { note: (m) => ctx.log.debug(`worker-claude-code: no changed files listed for stage ${req.stage}: ${m}`), warn: (m) => ctx.log.warn(`worker-claude-code: could not list the changed files of stage ${req.stage} (${req.stageId ?? 'no id'}), so stage.completed carries none: ${m}`) }) : undefined;
+          const changed = out.ok && pin && !gitChanged ? await changedPathsOf(pin, base, { note: (m) => ctx.log.debug(`worker-claude-code: no changed files listed for stage ${req.stage}: ${m}`), warn: (m) => ctx.log.warn(`worker-claude-code: could not list the changed files of stage ${req.stage} (${req.stageId ?? 'no id'}), so stage.completed carries none: ${m}`) }) : undefined;
           // A run that was ended by stop() says nothing. The stage stays running, and the next start marks it interrupted.
           if (stopping) return;
           if (spawned && ended.has(spawned)) {
@@ -1746,10 +1792,11 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
           const payload: Record<string, unknown> = out.ok
             ? { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) }
             : { stage: req.stage, error: out.error ?? 'unknown failure' };
-          const verdict = await screenRun(payload, req.cwd, out.ok ? start : undefined, held, deps.screen);
+          const verdict: ScreenVerdict = gitChanged ? { action: 'refuse', note: { ...UNCHECKED_NOTE } } : await screenRun(payload, pin, out.ok ? start : undefined, held, deps.screen);
           if (stopping) return;
           const sent = screenedPayload(out.ok ? 'stage.completed' : 'stage.failed', req.stage, payload, verdict);
-          if (verdict.action === 'refuse') ctx.log.warn(`worker-claude-code: the screen refused stage ${req.stage} (${req.stageId ?? 'no id'}): ${screenLine(verdict.note)}. Only the refusal note was sent.`);
+          if (gitChanged) ctx.log.warn(`worker-claude-code: refused stage ${req.stage} (${req.stageId ?? 'no id'}): ${gitChanged}, so no git command was run in its folder. Only the refusal note was sent.`);
+          else if (verdict.action === 'refuse') ctx.log.warn(`worker-claude-code: the screen refused stage ${req.stage} (${req.stageId ?? 'no id'}): ${screenLine(verdict.note)}. Only the refusal note was sent.`);
           else if (verdict.action === 'flag') ctx.log.warn(`worker-claude-code: the screen flagged credential-shaped text in stage ${req.stage} (${req.stageId ?? 'no id'}): ${screenLine(verdict.note)}`);
           ctx.emit(sent.type, sent.payload, event.jobId);
         } finally {

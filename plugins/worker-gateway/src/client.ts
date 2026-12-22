@@ -1,11 +1,14 @@
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
+import { blankTokens, refusalError, screenLine, UNCHECKED_NOTE } from '@bulig/secret-scan';
+import type { GitPin } from '@bulig/git';
 import {
   buildArgs,
   buildClaudeEnv,
   DEFAULT_TIMEOUT_MS,
+  gitPinAfterRun,
+  gitPinBeforeRun,
   heldSecrets,
   installPackages,
   repoFactsOf,
@@ -208,8 +211,16 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
     // in the result or the changes: only a refusal note is sent, with no text and no patch. A shape only: sent, with a flag.
     let held: { known: string[]; canaries: string[] } | undefined;
     const heldNow = () => (held ??= { known: heldSecrets(claudeEnv(), opts.env ?? process.env, [opts.token, opts.claudeToken]), canaries: opts.canaries ?? [] });
+    // The folder's git directory, pinned once the folder is made and before anything runs in it (the review of #157, finding 1).
+    let pin: GitPin | undefined;
+    /** Set when the stage changed the folder's `.git`: then no git command runs there, and only a refusal is sent. */
+    let gitChanged: string | undefined;
     const screened = async (body: ResultRequest, start: StageStart | undefined): Promise<ResultRequest> => {
-      const verdict = await screenRun(body.output as Record<string, unknown>, dir, start, heldNow(), opts.screen);
+      if (gitChanged) {
+        log(`stage ${a.request.stage} (${a.stageId}): refused, ${gitChanged}; no git command was run in its folder and only the refusal note is sent`);
+        return { ...ids, outcome: 'failed', output: { error: refusalError(UNCHECKED_NOTE), screen: { ...UNCHECKED_NOTE } } };
+      }
+      const verdict = await screenRun(body.output as Record<string, unknown>, pin, start, heldNow(), opts.screen);
       if (verdict.action === 'send') return body;
       if (verdict.action === 'refuse') {
         log(`stage ${a.request.stage} (${a.stageId}): the screen refused it (${screenLine(verdict.note)}); only the refusal note is sent`);
@@ -244,6 +255,9 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       try {
         prepared = true;
         await prepareWorkspace(clone, dir, a.workspace.base, a.workspace.patch ? Buffer.from(a.workspace.patch, 'base64') : undefined);
+        // A linked worktree of this machine's clone, whatever its `.git` will say after the stage.
+        pin = await gitPinBeforeRun(dir, clone);
+        if (!pin) throw new Error('the stage folder is not a git work folder');
       } catch (err) {
         await deliver(failed(`could not prepare the workspace on worker "${opts.workerId}": ${err instanceof Error ? err.message : String(err)}`));
         return;
@@ -269,7 +283,7 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       if (aborted) return;
       const stageReq: StageRequest = { ...req, prompt: withInstallNote(req.prompt, installed) };
       // Where an edit stage starts, read before it runs, so its commits and changes are screened against a commit it could not move.
-      const start = a.request.mode === 'edit' ? await stageStart(dir) : undefined;
+      const start = a.request.mode === 'edit' ? await stageStart(pin) : undefined;
       const out = await run(
         opts.claudeBin ?? 'claude',
         buildArgs(stageReq, opts.extraArgs, opts.allowDomains),
@@ -288,6 +302,12 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       );
       // A stage the kernel took back, or a worker being stopped, says nothing: the kernel has already moved on, or will.
       if (aborted) return;
+      // Before any git command in the folder: is `.git` still what it was? If not, `screened` sends only a refusal.
+      gitChanged = await gitPinAfterRun(pin, dir);
+      if (gitChanged) {
+        await deliver(failed('refused'));
+        return;
+      }
       if (!out.ok) {
         await deliver(failed(out.error ?? 'unknown failure'));
         return;
@@ -297,7 +317,7 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
       let patch: Buffer = Buffer.alloc(0);
       if (a.request.mode === 'edit') {
         try {
-          patch = await collectChanges(dir, Math.min(opts.maxPatchBytes ?? Infinity, a.maxPatchBytes ?? 8 * 1024 * 1024));
+          patch = await collectChanges(pin!, Math.min(opts.maxPatchBytes ?? Infinity, a.maxPatchBytes ?? 8 * 1024 * 1024));
         } catch (err) {
           await deliver(failed(`could not collect the changes: ${err instanceof Error ? err.message : String(err)}`));
           return;

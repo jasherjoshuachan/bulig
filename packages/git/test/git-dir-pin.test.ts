@@ -522,6 +522,19 @@ describe('hooks a config file names', () => {
     expect(t.marks()).toEqual([]);
   });
 
+  it('a hook with an empty name in trusted config, which cannot be switched off by name, refuses the pinned call', async () => {
+    const t = worktree();
+    writeFileSync(join(t.repo, '.git', 'config'), readFileSync(join(t.repo, '.git', 'config'), 'utf8') + hookConfig({}) + `[hook ""]\n\tevent = pre-commit\n\tcommand = ${tokenProg(t, 'empty')}\n`);
+    if (CONFIG_HOOKS) {
+      writeFileSync(join(t.wt, 'a.txt'), 'naive\n');
+      naive(t.wt, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qam', 'naive');
+      expect(t.marks()).toContain('empty:');
+      t.clear();
+    }
+    await expect(pinGitDir(t.wt)).rejects.toMatchObject({ problem: 'config' });
+    expect(t.marks()).toEqual([]);
+  });
+
   it('pre-push on a push that carries GH_TOKEN: a per-worktree hook refuses the push, a hook in the user\'s global config is switched off', async () => {
     const t = hooked();
     const bare = join(t.root, 'remote.git');
@@ -571,7 +584,7 @@ describe('every config key this git knows', () => {
     'core.quotePath', 'core.repositoryFormatVersion', 'core.safecrlf', 'core.sparseCheckout', 'core.sparseCheckoutCone', 'core.symlinks', 'core.trustctime',
     'diff.<driver>.binary', 'diff.<driver>.wordRegex', 'diff.<driver>.xfuncname', 'index.sparse', 'init.defaultBranch', 'merge.<driver>.name',
     'merge.<driver>.recursive', 'remote.<name>.fetch', 'remote.<name>.mirror', 'remote.<name>.prune', 'remote.<name>.push', 'remote.<name>.pushurl',
-    'remote.<name>.tagOpt', 'remote.<name>.url', 'user.email', 'user.name',
+    'remote.<name>.tagOpt', 'remote.<name>.url',
   ]);
 
   it('git lists its keys, hooks among them when it runs config hooks', () => {
@@ -596,6 +609,8 @@ describe('every config key this git knows', () => {
       'remote.x.proxy', 'http.proxy', 'url.x.insteadOf', 'url.x.pushInsteadOf', 'diff.external', 'diff.x.textconv', 'diff.x.command', 'include.path',
       'includeIf.gitdir:x.path', 'submodule.x.update', 'core.worktree', 'core.attributesFile', 'core.excludesFile', 'sendemail.toCmd',
       'difftool.x.cmd', 'mergetool.x.cmd', 'man.x.cmd', 'web.browser', 'filter.x.process', 'filter.x.required', 'lfs.customtransfer.x.path',
+      // Not a program, but who a kernel commit credits comes from the kernel, never from config a stage could write.
+      'user.name', 'user.email',
     ];
     for (const key of known) expect(['refuse', 'blank'], key).toContain(stageConfigUse(key));
     for (const key of ['core.hooksPath', 'core.fsmonitor', 'core.sshCommand', 'core.pager', 'core.editor', 'sequence.editor', 'gpg.program']) {

@@ -529,11 +529,12 @@ export default definePlugin({
       try {
         const cwd = str(event.payload, 'cwd');
         const message = str(event.payload, 'message');
-        const pin = await jobPin(cwd);
         // One commit per stage attempt (ADR 0010). The commit carries the attempt's id as a trailer, and a request whose attempt
         // already has a commit gets that commit back instead of a second one. The check reads git, so it holds across a restart.
+        // The id is checked before anything else, the folder included: a bad request is refused for what it is.
         const stageId = (event.payload as { stageId?: unknown }).stageId;
         if (stageId !== undefined && (typeof stageId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(stageId))) throw new StepError('commit.requested has a stageId that is not a plain id');
+        const pin = await jobPin(cwd);
         const trailer = stageId === undefined ? undefined : `${STAGE_TRAILER}: ${stageId}`;
         const rules = readScopeRules(event.payload, cwd);
         // Outside the approved scope: not a repo path, or matched by neither the scope nor the always-allowed list.

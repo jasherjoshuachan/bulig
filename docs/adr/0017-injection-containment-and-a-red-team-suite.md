@@ -232,7 +232,12 @@ to a remote keeps only basic environment variables, so no token reaches anything
 One gap is left on purpose: `pinnedConfig` lists the config in one git process and the call runs in a second one. A process a stage
 left running (started with `setsid`, so it outlives the stage) could change the config between the two. What closes it is the stage
 sandbox, which does not let a stage write the config files git reads (the common `config`, `config.worktree`, the folder's `.git`); if
-that ever changes, the list and the call must become one step. In the deployed layouts the git directory is outside the
+that ever changes, the list and the call must become one step.
+
+The worker gateway's kernel side (`jobFolderPin`) keeps no record of the git directory: the github plugin's record lives in that plugin's
+own state, which another plugin cannot read. It relies on the one-entry check and the allowlist instead. To fool it a stage would have to
+make the real entry stop naming the folder, which the sandbox does not let it write, and even then a git directory it made can carry no
+config that runs a program (the allowlist refuses it), only a HEAD and an index of its own, which run nothing. In the deployed layouts the git directory is outside the
 folder (`<repo>/.git/worktrees/<id>` on the kernel, `<clone>/.git/worktrees/<stage>` on a remote worker). The red-team fixture
 `repointed-git-dir` runs this attack on both stage paths.
 

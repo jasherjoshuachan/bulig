@@ -11,7 +11,8 @@ const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
-const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+// The identity comes from the environment: a folder's own config may not set user.* (it is config a stage could write).
+const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim();
 
 /** A repo with three tracked files and one commit; `base` is that commit. */
 function repo() {
@@ -19,8 +20,6 @@ function repo() {
   dirs.push(root);
   const dir = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
-  run(dir, 'config', 'user.email', 't@example.com');
-  run(dir, 'config', 'user.name', 'T');
   mkdirSync(join(dir, 'src'));
   writeFileSync(join(dir, 'src/a.ts'), 'export const a = 1;\n');
   writeFileSync(join(dir, 'src/b.ts'), 'export const b = 1;\n');

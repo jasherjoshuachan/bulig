@@ -22,7 +22,9 @@ export { GitDirError, isWithin, layoutRepo, readGitDir, type GitDirProblem, type
 /** `-c key=value` pairs put in front of every kernel git command. */
 export const HARDENING: readonly string[] = [
   // No hook in a hooks folder runs: a job folder is written by a Claude stage. Hooks a config file names (hook.<name>.command, git 2.54)
-  // ignore this setting: on a pinned call pinnedConfig refuses them from config a stage could write and switches the rest off by name.
+  // ignore this setting. On a pinned call pinnedConfig refuses them from config a stage could write, switches the rest off by name, and
+  // refuses a name it cannot switch off (an empty one, or one with `=`). A call on a folder no stage writes to (the repository itself)
+  // reads no config first, so hooks the operator put in that repository's own config or in the global config still run there.
   'core.hooksPath=/dev/null',
   'core.fsmonitor=false', // fsmonitor is a program git runs on status/add
   'core.sshCommand=ssh', // not a program named by a config file
@@ -169,8 +171,11 @@ const REMOTE_SETTINGS = /^(credential|url|http|remote)\.|^core\.gitproxy$/i;
 const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process|required)$/i;
 const MERGE_DRIVER_KEY = /^merge\.(.+)\.driver$/i;
 /** A hook a config file names (git 2.54 and later): `hook.<name>.command` runs on every event `hook.<name>.event` lists. */
-const HOOK_KEY = /^hook\.(.+)\.(command|event|enabled)$/i;
-/** A driver or hook name that fits in `-c filter.<name>.clean=`: git splits a `-c` at its first `=`, so a name with one cannot be overridden. */
+const HOOK_KEY = /^hook\.(.*)\.(command|event|enabled)$/i;
+/**
+ * A driver or hook name that fits in `-c filter.<name>.clean=`: git splits a `-c` at its first `=`, so a name with one cannot be
+ * overridden. An empty name is refused too (`[hook ""]` runs, and refusing it fails closed).
+ */
 const PLAIN_DRIVER = /^[^=\0\r\n]{1,200}$/;
 /** The keys HARDENING sets on the command line, where config files cannot undo them. */
 const OVERRIDDEN = new Set(HARDENING.map((kv) => kv.slice(0, kv.indexOf('=')).toLowerCase()));
@@ -185,7 +190,6 @@ const STAGE_DATA_KEYS: readonly RegExp[] = [
   /^index\.sparse$/,
   /^extensions\.(objectformat|compatobjectformat|refstorage|worktreeconfig)$/,
   /^init\.defaultbranch$/,
-  /^user\.(name|email)$/,
   /^branch\..+\.(remote|pushremote|merge|rebase)$/,
   // Where a remote is. A call that talks to a remote refuses these anyway (REMOTE_SETTINGS); ext:: URLs are off in HARDENING.
   /^remote\..+\.(url|pushurl|fetch|push|tagopt|mirror|prune)$/,
@@ -223,7 +227,8 @@ export function stageConfigUse(key: string): StageConfigUse {
  *
  * Hooks a config file names (`hook.<name>.command`, git 2.54) are not stopped by `core.hooksPath`. From a place a stage could write they
  * are refused like any other unknown key; from a trusted one (the user's global config on a remote call) they are switched off by name
- * with `hook.<name>.enabled=false`, so no hook of any kind runs on a pinned call.
+ * with `hook.<name>.enabled=false`, and a name that cannot be written that way (empty, or with `=`) refuses the call, so no hook of any
+ * kind runs on a pinned call.
  *
  * The list is read in one git process and the call runs in another. A process a stage left running could change the config in between;
  * the stage sandbox does not let a stage write the config files git reads here (ADR 0017), and that sandbox is what closes the gap.
@@ -244,7 +249,7 @@ export async function pinnedConfig(pin: GitPin, opts: Pick<KernelGitOptions, 'am
     return reals.get(abs)!;
   };
   const plainName = (name: string) => {
-    if (!PLAIN_DRIVER.test(name)) throw new GitDirError('config', "the folder's git config names a driver or hook git cannot override");
+    if (!PLAIN_DRIVER.test(name)) throw new GitDirError('config', "the folder's git config names a driver or hook (an empty name, or one with =) git cannot override, so no git command is run in it");
     return name;
   };
   for (let i = 0; i + 2 < parts.length; i += 3) {

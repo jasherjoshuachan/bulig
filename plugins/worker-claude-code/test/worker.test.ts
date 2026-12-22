@@ -807,13 +807,11 @@ describe('tool-use records', () => {
   /** A job folder on its own branch, with an origin, and one file the job changed on top of it. */
   const jobFolder = (origin: boolean) => {
     const root = tmp();
-    const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
+    const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' } });
     const bare = join(root, 'origin.git');
     const dir = join(root, 'repo');
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
     execFileSync('git', ['init', '-q', '-b', 'main', dir]);
-    sh(dir, 'config', 'user.email', 't@example.com');
-    sh(dir, 'config', 'user.name', 'T');
     writeFileSync(join(dir, 'a.txt'), 'one\n');
     sh(dir, 'add', '-A');
     sh(dir, 'commit', '-qm', 'init');

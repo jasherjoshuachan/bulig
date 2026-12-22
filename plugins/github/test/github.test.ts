@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { finishedLines } from './fixtures/log-lines.ts';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
@@ -104,7 +105,7 @@ async function setup(
     }
   };
   const calls = () =>
-    existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { args: string[]; token: string | null }) : [];
+    existsSync(log) ? finishedLines<{ args: string[]; token: string | null }>(readFileSync(log, 'utf8')) : [];
   return { k, job, repo, origin, root, seen, fire: (t: string, p: unknown) => fire(t, p, job.id), waitFor, setState, calls };
 }
 
@@ -2599,5 +2600,32 @@ describe('a job worktree whose config names a hook, or whose git directory a sta
     h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
     const failed = (await h.waitFor('commit.failed')).payload as { error: string };
     expect(failed.error).toMatch(/the git directory recorded when the worktree was made/);
+  });
+});
+
+describe('reading the fake gh log while gh writes it', () => {
+  it('never parses a line that is still being written', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bulig-log-'));
+    try {
+      const log = join(root, 'gh.log');
+      writeFileSync(log, '');
+      // Lines longer than a page, written as fast as one process can, while this one reads after every chunk.
+      const writer = execFile(process.execPath, ['-e', `const fs=require('fs');const line=JSON.stringify({args:['api'],pad:'x'.repeat(9000)})+'\\n';for(let i=0;i<400;i++)fs.appendFileSync(${JSON.stringify(log)},line)`]);
+      const done = new Promise<void>((r) => writer.on('exit', () => r()));
+      let finished = false;
+      void done.then(() => (finished = true));
+      let reads = 0;
+      while (!finished) {
+        expect(() => finishedLines(readFileSync(log, 'utf8'))).not.toThrow();
+        reads++;
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(reads).toBeGreaterThan(0);
+      expect(finishedLines(readFileSync(log, 'utf8'))).toHaveLength(400);
+      // A piece with no line end yet is left for the next read.
+      expect(finishedLines('{"a":1}\n{"b":')).toEqual([{ a: 1 }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { finishedLines } from '../../github/test/fixtures/log-lines.ts';
 import { createKernel, type Kernel } from '@bulig/core';
 import { createTelegramChannel } from '../../channel-telegram/src/index.ts';
 import { FakeTelegram, ME, until } from '../../channel-telegram/test/fake-telegram.ts';
@@ -51,7 +52,7 @@ async function rig(ghConfig: Record<string, unknown> = {}) {
   const setState = (s: Record<string, unknown>) => writeFileSync(statePath, JSON.stringify({ log, ...s }));
   setState({});
   process.env.FAKE_GH_STATE = statePath;
-  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { args: string[] }) : []);
+  const calls = () => (existsSync(log) ? finishedLines<{ args: string[] }>(readFileSync(log, 'utf8')) : []);
 
   const fake = await new FakeTelegram().start();
   fakes.push(fake);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_BODY_BYTES, probe, refuseUrl, screenDetail, type HttpCheck } from '../src/index.ts';
+import { MAX_BODY_BYTES, looksLikeOneTask, probe, refuseUrl, repoAlias, screenDetail, titleWords, type HttpCheck } from '../src/index.ts';
 import { streamOf } from './fake.ts';
 
 /**
@@ -7,7 +7,8 @@ import { streamOf } from './fake.ts';
  * took 242 s on 1 MB). Each shape below is repeated to 1 MB and served as a response body, in one piece and in 16 KB pieces, to
  * a check whose expected text is not there, so the whole capped body is decoded and searched. The needle is the worst case for
  * a naive search over a run of one letter. screenDetail is timed uncapped on 1 MB, though it only ever sees a short template,
- * and refuseUrl on a URL of each shape at its 2,000-character cap. Each step takes a few ms on a laptop; the budget is about ten
+ * and refuseUrl on a URL of each shape at its 2,000-character cap. The failure-loop detector reads task titles (person or model
+ * text) of 1 MB each, and a repo path at its cap. Each step takes a few ms on a laptop; the budget is about ten
  * times the slowest, best of three so a busy CI machine does not flake it, while a quadratic step (seconds at 100 KB) still fails.
  */
 const MB = 1_000_000;
@@ -54,6 +55,14 @@ describe(`hostile input: 1 MB of each shape finishes each step in under ${BUDGET
   it('screening a 1 MB detail, and a URL of each shape at the length cap', async () => {
     await under('screenDetail, uncapped', (t) => screenDetail(t));
     await under('refuseUrl, 2000 chars', (t) => refuseUrl(`https://example.com/${encodeURIComponent(t).slice(0, 1980)}`));
+  });
+
+  it('the failure-loop detector reading 1 MB task titles, and a repo path of each shape at the 4,096-character cap', async () => {
+    await under('titleWords, 1 MB title', (t) => titleWords(t));
+    // Three titles of 1 MB each: one as given, one with a word added at each end, one reversed, so they are not one string.
+    await under('looksLikeOneTask, three 1 MB titles', (t) => looksLikeOneTask([t, `fix ${t} footer`, [...t.slice(0, 4096)].reverse().join('') + t]));
+    await under('repoAlias, 4096 chars', (t) => repoAlias(`/srv/${t.slice(0, 4091)}`));
+    await under('repoAlias, 1 MB (refused by length)', (t) => repoAlias(t));
     console.info(`monitor timing, worst shape per step (ms): ${JSON.stringify(timings)}`);
   });
 });

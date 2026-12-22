@@ -217,6 +217,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/core
 
+  plugins/monitor:
+    dependencies:
+      '@bulig/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../../packages/secret-scan
+
   plugins/pipeline-dev:
     dependencies:
       '@bulig/plugin-sdk':

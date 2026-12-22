@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Tests for watchdog.sh (ADR 0016, point 9), with stand-ins for systemctl, psql and sleep, and an alert command that records what it got:
+#   - heartbeat fresh, stale, missing, handed back; the kernel's unit down; the database unreadable or peer only;
+#   - one alert per outage and one on recovery, across runs (the state file), and a failed alert is tried again on the next run;
+#   - a miss is looked at again after the grace before it counts; the alert command's output is never shown;
+#   - it only reads: a read-only session, no password on a command line, and no systemctl verb but is-active;
+#   - the unit, the timer and the example carry no host detail (the alert command lives only in host config).
+# shellcheck disable=SC1091,SC2030,SC2031,SC2154,SC2016,SC2013
+set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
+
+stubs="$work/stubs"
+log="$work/log"
+mkdir -p "$stubs" "$log"
+export STUB_LOG="$log"
+root="$work/host"
+export BULIG_DEPLOY_TEST_ROOT="$root"
+mkdir -p "$root/etc/bulig" "$root/run/state" "$root/run/rt"
+chmod 700 "$root/etc/bulig"
+printf 'postgres://bulig:s3cretpw@%%2Fvar%%2Frun%%2Fpostgresql:5436/bulig' >"$root/etc/bulig/pg-url"
+export STATE_DIRECTORY="$root/run/state" RUNTIME_DIRECTORY="$root/run/rt"
+unset CREDENTIALS_DIRECTORY
+
+cat >"$stubs/systemctl" <<'STUB'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$STUB_LOG/systemctl"
+if [ "$1" = "is-active" ]; then echo "${STUB_UNIT_STATE:-active}"; [ "${STUB_UNIT_STATE:-active}" = "active" ]; exit; fi
+exit 0
+STUB
+# psql: answers from STUB_LEASE, or from STUB_LEASE_SEQ (one answer per call, separated by ;) so a second look can differ from the first.
+cat >"$stubs/psql" <<'STUB'
+#!/usr/bin/env bash
+{ echo "args $*"; echo "PGOPTIONS=$PGOPTIONS"; echo "PGPASSFILE=$PGPASSFILE"; [ -r "$PGPASSFILE" ] && echo "passfile-readable"; } >>"$STUB_LOG/psql"
+n="$(cat "$STUB_LOG/psql-n" 2>/dev/null || echo 0)"
+echo $((n + 1)) >"$STUB_LOG/psql-n"
+if [ -n "${STUB_PSQL_ERR:-}" ]; then echo "$STUB_PSQL_ERR" >&2; exit 2; fi
+if [ -n "${STUB_LEASE_SEQ:-}" ]; then IFS=';' read -ra a <<<"$STUB_LEASE_SEQ"; v="${a[$n]:-${a[${#a[@]}-1]}}"; else v="${STUB_LEASE-kernel-1|7|t|-22}"; fi
+[ -n "$v" ] && echo "$v"
+exit 0
+STUB
+cat >"$stubs/sleep" <<'STUB'
+#!/usr/bin/env bash
+echo "sleep $*" >>"$STUB_LOG/sleep"
+STUB
+chmod +x "$stubs"/*
+export PATH="$stubs:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# The alert command (in host config): records its event, its $1 and its stdin, prints a marker that must never reach the watchdog's output,
+# and fails while $STUB_LOG/alert-fail exists.
+alert="$work/alert.sh"
+cat >"$alert" <<'STUB'
+#!/bin/sh
+printf '%s|%s|%s\n' "$BULIG_WATCHDOG_EVENT" "$1" "$(cat)" >>"$STUB_LOG/alerts"
+echo "ALERT-OUTPUT-MARKER token=abc123"
+echo "ALERT-STDERR-MARKER" >&2
+[ ! -e "$STUB_LOG/alert-fail" ]
+STUB
+chmod +x "$alert"
+setenv() { printf 'BULIG_WATCHDOG_ALERT=%s "$1"\n%s' "$alert" "${1:-}" >"$root/etc/bulig/watchdog.env"; chmod 600 "$root/etc/bulig/watchdog.env"; }
+setenv
+
+wd="$deploy/watchdog.sh"
+reset() { rm -f "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail"; }
+run() { env "$@" bash "$wd" check >"$work/out" 2>&1; echo $? >"$work/rc"; } # run [VAR=value...]
+rc() { cat "$work/rc"; }
+alerts() { if [ -f "$log/alerts" ]; then wc -l <"$log/alerts" | tr -d ' '; else echo 0; fi; }
+state() { cat "$STATE_DIRECTORY/state" 2>/dev/null || echo none; }
+has() { grep -qF -- "$1" "$work/out"; }
+
+echo "a healthy kernel"
+reset
+run
+if [ "$(rc)" = 0 ] && has "ok: bulig.service is active and the lease fresh (generation 7)" && [ "$(alerts)" = 0 ]; then ok "fresh heartbeat and an active unit: exit 0, says so, no alert"; else bad "healthy: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+if [ ! -s "$log/sleep" ]; then ok "and it does not wait"; else bad "it slept on a healthy run"; fi
+if [ "$(state)" = none ] || [ "$(state)" = up ]; then ok "and the state is not down"; else bad "state after healthy: $(state)"; fi
+
+echo "the heartbeat is stale"
+reset
+run STUB_LEASE='kernel-1|7|f|120'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q '^down|' "$log/alerts"; then ok "a stale lease: exit 1 and one down alert"; else bad "stale: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+if grep -qF "the executor lease is stale: it ran out 120 s ago (holder kernel-1, generation 7)" "$log/alerts"; then ok "the alert says how long ago it ran out, the holder and the generation"; else bad "stale message: $(cat "$log/alerts")"; fi
+if grep -q '^sleep 45$' "$log/sleep" && [ "$(cat "$log/psql-n")" = 2 ]; then ok "it looked again after the 45 s grace before it counted the miss"; else bad "grace: sleep '$(cat "$log/sleep" 2>&1)', reads $(cat "$log/psql-n")"; fi
+case "$(state)" in "down "[0-9]*) ok "the state is down, with when" ;; *) bad "state: $(state)" ;; esac
+if grep -q '^down|.*|.*DOWN since' "$log/alerts" && awk -F'|' '$1 == "down" && $2 != "" && $2 == $3' "$log/alerts" | grep -q .; then ok "the alert command got the message as \$1 and on stdin, with BULIG_WATCHDOG_EVENT=down"; else bad "alert args: $(cat "$log/alerts")"; fi
+if ! has "ALERT-OUTPUT-MARKER" && ! has "abc123" && ! has "ALERT-STDERR-MARKER"; then ok "the alert command's output is never shown"; else bad "the alert command's output leaked: $(cat "$work/out")"; fi
+
+echo "debounce across runs"
+run STUB_LEASE='kernel-1|7|f|420'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && has "still down since"; then ok "a second run in the same outage sends nothing, and says it is already reported"; else bad "debounce: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+run STUB_LEASE='kernel-1|7|f|720'
+if [ "$(alerts)" = 1 ]; then ok "nor does a third"; else bad "third run alerted: $(alerts)"; fi
+
+echo "recovery"
+run STUB_LEASE='kernel-2|8|t|-25'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -q '^recovered|.*RECOVERED after about [0-9]* min (down since 20[0-9-]*T[0-9:]*Z)\. bulig.service is active and the lease fresh (generation 8)'; then ok "the first healthy run after an outage sends one recovered alert, with how long and since when"; else bad "recovery: rc $(rc), alerts $(alerts): $(tail -n 1 "$log/alerts" 2>&1)"; fi
+if [ "$(state)" = up ]; then ok "and the state is up again"; else bad "state after recovery: $(state)"; fi
+run
+if [ "$(alerts)" = 2 ]; then ok "the next healthy run sends nothing"; else bad "an extra alert after recovery"; fi
+run STUB_LEASE='kernel-2|8|f|60'
+if [ "$(alerts)" = 3 ] && tail -n 1 "$log/alerts" | grep -q '^down|'; then ok "a new outage after recovery is a new down alert"; else bad "second outage: $(alerts)"; fi
+
+echo "other misses"
+reset
+run STUB_LEASE=''
+if [ "$(rc)" = 1 ] && grep -qF "no executor lease row" "$log/alerts"; then ok "no lease row at all is a miss, and the alert says so"; else bad "missing row: rc $(rc): $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_LEASE='kernel-1|7|f|1766400000'
+if grep -qF "the executor lease was handed back by a clean stop (holder kernel-1, generation 7)" "$log/alerts"; then ok "a lease handed back by a clean stop is a miss that says so"; else bad "handed back: $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_UNIT_STATE=inactive
+if [ "$(rc)" = 1 ] && grep -qF "DOWN since" "$log/alerts" && grep -qF "bulig.service is inactive" "$log/alerts"; then ok "the kernel's unit down is a miss even while the lease still looks fresh"; else bad "unit down: rc $(rc): $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_UNIT_STATE=failed STUB_LEASE='kernel-1|7|f|300'
+if grep -qF "bulig.service is failed; the executor lease is stale: it ran out 300 s ago" "$log/alerts"; then ok "the unit down and a stale lease are both in one alert"; else bad "both: $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_PSQL_ERR='psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5436" failed: No such file or directory'
+if [ "$(rc)" = 1 ] && grep -qF "cannot read the executor lease: psql: error: connection to server" "$log/alerts"; then ok "a database it cannot reach is a miss, with the first line of the error"; else bad "db down: rc $(rc): $(cat "$log/alerts" 2>&1)"; fi
+reset
+run STUB_PSQL_ERR='psql: error: FATAL:  Peer authentication failed for user "bulig"'
+if grep -qF "peer only" "$log/alerts" && grep -qF "RUNBOOK, The watchdog" "$log/alerts"; then ok "a peer-only socket is named, with where the fix is"; else bad "peer: $(cat "$log/alerts" 2>&1)"; fi
+reset
+printf 'mysql://x' >"$root/etc/bulig/pg-url.bad"
+cp "$root/etc/bulig/pg-url" "$work/pg-url.keep"; cp "$root/etc/bulig/pg-url.bad" "$root/etc/bulig/pg-url"
+run
+if [ "$(rc)" = 1 ] && grep -qF "cannot read the executor lease" "$log/alerts" && [ "$(alerts)" = 1 ]; then ok "a database URL it cannot use is a miss that is reported, not a crash"; else bad "bad url: rc $(rc): $(cat "$work/out")"; fi
+cp "$work/pg-url.keep" "$root/etc/bulig/pg-url"; rm -f "$root/etc/bulig/pg-url.bad"
+
+echo "the grace look"
+reset
+run STUB_LEASE_SEQ='kernel-1|7|f|31;kernel-2|8|t|-28'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && has "miss: the executor lease is stale" && has "ok: bulig.service is active"; then ok "a miss that clears on the second look (a restart) sends nothing and exits 0"; else bad "grace clear: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+reset
+setenv 'BULIG_WATCHDOG_GRACE_S=0'
+run STUB_LEASE='kernel-1|7|f|31'
+if [ "$(alerts)" = 1 ] && [ ! -s "$log/sleep" ] && [ "$(cat "$log/psql-n")" = 1 ]; then ok "BULIG_WATCHDOG_GRACE_S=0 counts the first miss, with no second look"; else bad "grace 0: alerts $(alerts), sleep '$(cat "$log/sleep" 2>&1)'"; fi
+reset
+setenv 'BULIG_WATCHDOG_GRACE_S=90'
+run STUB_LEASE='kernel-1|7|f|31'
+if grep -q '^sleep 90$' "$log/sleep"; then ok "the grace comes from the settings"; else bad "grace 90: $(cat "$log/sleep" 2>&1)"; fi
+reset
+setenv 'BULIG_WATCHDOG_GRACE_S=111'
+run STUB_LEASE='kernel-1|7|f|31'
+if [ "$(rc)" = 3 ] && has "from 0 to 110" && [ ! -s "$log/sleep" ]; then ok "a grace longer than the unit's 3 minutes allow is refused (exit 3), not slept through until systemd kills the run"; else bad "grace 111: rc $(rc): $(cat "$work/out")"; fi
+setenv
+
+echo "a failing alert command"
+reset
+: >"$log/alert-fail"
+run STUB_LEASE='kernel-1|7|f|120'
+if [ "$(rc)" = 3 ] && has "ALERT FAILED: the alert command exited 1" && has "not reported"; then ok "a failed alert: exit 3, and it says the alert was not sent"; else bad "alert fail: rc $(rc): $(cat "$work/out")"; fi
+if [ "$(state)" = none ]; then ok "the state does not move to down, so nobody is assumed told"; else bad "state after a failed alert: $(state)"; fi
+if ! has "ALERT-OUTPUT-MARKER" && ! has "abc123"; then ok "and the failed command's output is not shown either"; else bad "a failed alert's output leaked"; fi
+rm -f "$log/alert-fail"
+run STUB_LEASE='kernel-1|7|f|420'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && case "$(state)" in "down "*) true ;; *) false ;; esac; then ok "the next run tries the down alert again, and then counts the outage as reported"; else bad "retry: rc $(rc), alerts $(alerts), state $(state)"; fi
+: >"$log/alert-fail"
+run
+if [ "$(rc)" = 3 ] && case "$(state)" in "down "*) true ;; *) false ;; esac; then ok "a recovered alert that fails leaves the state down"; else bad "recovery fail: rc $(rc), state $(state)"; fi
+rm -f "$log/alert-fail"
+run
+if [ "$(rc)" = 0 ] && tail -n 1 "$log/alerts" | grep -q '^recovered|' && [ "$(state)" = up ]; then ok "so the next run sends the recovered alert"; else bad "recovery retry: rc $(rc), state $(state)"; fi
+reset
+printf 'BULIG_WATCHDOG_ALERT=sleep 0; exit 7\n' >"$root/etc/bulig/watchdog.env"
+run STUB_LEASE='kernel-1|7|f|120'
+if [ "$(rc)" = 3 ] && has "the alert command exited 7"; then ok "the alert command's exit status is reported"; else bad "exit 7: $(cat "$work/out")"; fi
+setenv
+
+echo "it only reads"
+reset
+run
+if grep -q '^PGOPTIONS=-c default_transaction_read_only=on' "$log/psql"; then ok "the lease is read in a read-only session (default_transaction_read_only=on)"; else bad "PGOPTIONS: $(grep PGOPTIONS "$log/psql")"; fi
+if grep -q '^args .* -U bulig -d bulig ' "$log/psql" && grep -q -- '-p 5436' "$log/psql" && grep -q -- "-h /var/run/postgresql" "$log/psql"; then ok "as the bulig role, over the socket, on the port in pg-url"; else bad "psql args: $(grep args "$log/psql")"; fi
+if ! grep -q 's3cretpw' <(grep '^args' "$log/psql") && grep -q '^passfile-readable' "$log/psql"; then ok "the password goes in through a PGPASSFILE, never on the command line"; else bad "password on the command line or no passfile"; fi
+if grep -q "^PGPASSFILE=$RUNTIME_DIRECTORY/" "$log/psql" && [ -z "$(ls -A "$RUNTIME_DIRECTORY")" ]; then ok "the passfile is in the unit's RuntimeDirectory and gone after the run"; else bad "passfile place or leftovers: $(grep PGPASSFILE "$log/psql"; ls -A "$RUNTIME_DIRECTORY")"; fi
+if grep -q "SELECT .* FROM executor_lease WHERE id" "$log/psql" && ! grep -qiE 'insert|update|delete|truncate|alter|drop|create' <(grep '^args' "$log/psql"); then ok "the query is one SELECT on executor_lease"; else bad "query: $(grep args "$log/psql")"; fi
+reset
+run STUB_UNIT_STATE=inactive STUB_LEASE='kernel-1|7|f|500'
+if ! grep -qv '^systemctl is-active bulig.service$' "$log/systemctl"; then ok "even with the kernel down, the only systemctl call is is-active (no start, stop, restart or kill)"; else bad "systemctl calls: $(cat "$log/systemctl")"; fi
+wd_code="$(grep -v '^[[:space:]]*#' "$wd")"
+if ! grep -qE '\b(systemctl|service) +(start|stop|restart|reload|kill|try-restart|reset-failed)\b|\bkill +-|\bpkill\b|\bkillall\b' <<<"$wd_code"; then ok "the script's code names no verb that could start, stop or signal anything"; else bad "the script can act on a process: $(grep -E 'systemctl +(start|stop|restart|kill)|kill +-|pkill|killall' <<<"$wd_code")"; fi
+reset
+setenv 'BULIG_WATCHDOG_UNIT=bulig-other.service'
+run
+if grep -q '^systemctl is-active bulig-other.service$' "$log/systemctl" && has "ok: bulig-other.service is active"; then ok "the unit to watch comes from the settings"; else bad "unit from settings: $(cat "$log/systemctl")"; fi
+setenv
+
+echo "the settings"
+reset
+setenv 'BULIG_WATCHDOG_LABEL=box-a'
+run STUB_LEASE='kernel-1|7|f|120'
+if grep -q '^down|box-a watchdog: DOWN since' "$log/alerts"; then ok "the label from the settings starts every message"; else bad "label: $(cat "$log/alerts" 2>&1)"; fi
+reset
+setenv 'PATH=/tmp/evil'
+run
+if [ "$(rc)" = 3 ] && has "unknown setting 'PATH'"; then ok "an unknown name in the settings is refused (exit 3)"; else bad "unknown key: rc $(rc): $(cat "$work/out")"; fi
+reset
+printf 'BULIG_WATCHDOG_ALERT=%s\nBULIG_WATCHDOG_LABEL=$(touch %s)\n' "$alert" "$work/pwned" >"$root/etc/bulig/watchdog.env"
+run
+if [ ! -e "$work/pwned" ] && [ "$(rc)" = 3 ] && has "BULIG_WATCHDOG_LABEL may hold"; then ok "a value is never run as shell (the file is read, not sourced), and a bad label is refused"; else bad "settings sourced or accepted: rc $(rc): $(cat "$work/out")"; fi
+reset
+printf 'BULIG_WATCHDOG_GRACE_S=10\n' >"$root/etc/bulig/watchdog.env"
+run
+if [ "$(rc)" = 3 ] && has "BULIG_WATCHDOG_ALERT is not set"; then ok "no alert command is refused, loudly (exit 3)"; else bad "no alert: rc $(rc): $(cat "$work/out")"; fi
+rm -f "$root/etc/bulig/watchdog.env"
+run
+if [ "$(rc)" = 3 ] && has "no settings at"; then ok "no settings file is refused (exit 3)"; else bad "no file: rc $(rc): $(cat "$work/out")"; fi
+setenv
+mkdir -p "$work/creds"
+printf 'BULIG_WATCHDOG_ALERT=%s "$1"\nBULIG_WATCHDOG_LABEL=from-cred\n' "$alert" >"$work/creds/watchdog-env"
+cp "$root/etc/bulig/pg-url" "$work/creds/pg-url"
+rm -f "$root/etc/bulig/watchdog.env"
+reset
+run CREDENTIALS_DIRECTORY="$work/creds" STUB_LEASE='kernel-1|7|f|120'
+if grep -q '^down|from-cred watchdog: DOWN' "$log/alerts"; then ok "in the unit, the settings come from the credential watchdog-env"; else bad "credential: $(cat "$work/out")"; fi
+setenv
+reset
+env -u STATE_DIRECTORY bash "$wd" check >"$work/out" 2>&1; r=$?
+if [ "$r" = 3 ] && has "no StateDirectory"; then ok "with no StateDirectory it refuses (it has nowhere to keep the debounce state)"; else bad "no state dir: $r $(cat "$work/out")"; fi
+expect_fail_msg "an unknown mode is refused" "usage: watchdog.sh check | test" bash "$wd" restart
+expect_fail_msg "no mode is refused" "usage: watchdog.sh check | test" bash "$wd"
+
+echo "the test mode"
+reset
+expect_ok "test sends one alert and exits 0" bash "$wd" test
+if [ "$(alerts)" = 1 ] && grep -q '^test|bulig watchdog: TEST' "$log/alerts" && [ ! -s "$log/psql" ] && [ "$(state)" = none ]; then ok "a TEST alert with BULIG_WATCHDOG_EVENT=test, no check and no state change"; else bad "test mode: $(cat "$log/alerts" 2>&1), state $(state)"; fi
+: >"$log/alert-fail"
+expect_fail_msg "test with a failing alert command fails, and says so" "ALERT FAILED" bash "$wd" test
+rm -f "$log/alert-fail"
+
+echo "no host detail in the kit's watchdog files"
+sd="$deploy/systemd"
+for f in "$sd/bulig-watchdog@.service" "$sd/bulig-watchdog.timer" "$deploy/watchdog.env.example" "$wd"; do
+  n="$(basename "$f")"
+  # (comments and the repository's own Documentation= line left out)
+  body="$(grep -v '^[[:space:]]*#' "$f" | grep -vx 'Documentation=https://github.com/jasherjoshuachan/bulig')"
+  if ! grep -qiE '(https?|ssh|tcp|udp)://' <<<"$body"; then ok "$n: no URL outside comments"; else bad "$n has a URL: $(grep -iE '(https?|ssh|tcp|udp)://' <<<"$body" | head -1)"; fi
+  if ! grep -qE '(^|[^0-9])-?[0-9]{7,}([^0-9]|$)' <<<"$body"; then ok "$n: no long number (a chat id or a token)"; else bad "$n has a long number"; fi
+  if ! grep -qE '[A-Za-z0-9_-]{32,}' <<<"$body"; then ok "$n: no token-shaped string"; else bad "$n has a token-shaped string"; fi
+done
+if ! grep -qE '^[[:space:]]*BULIG_WATCHDOG_ALERT=' "$deploy/watchdog.env.example"; then ok "the example sets no alert command (names only, in comments)"; else bad "the example sets BULIG_WATCHDOG_ALERT"; fi
+if grep -qE '^#   BULIG_WATCHDOG_ALERT=<' "$deploy/watchdog.env.example" && grep -qE '^#   BULIG_WATCHDOG_LABEL=<' "$deploy/watchdog.env.example"; then ok "the example's alert command and label are placeholders"; else bad "the example's values are not placeholders"; fi
+if ! grep -qE '^(Environment|EnvironmentFile|PassEnvironment|SetCredential|ExecStart)=.*(ALERT|curl|wget|https?:|@[0-9])' "$sd/bulig-watchdog@.service"; then ok "the unit carries no alert command, URL or address in a setting"; else bad "the unit bakes in an alert detail"; fi
+for k in $(sed -n 's/^BULIG_WATCHDOG_KEYS="\(.*\)"$/\1/p' "$deploy/lib/common.sh"); do
+  if grep -q "^#   $k=" "$deploy/watchdog.env.example"; then ok "the example names $k"; else bad "the example does not name $k"; fi
+done
+
+finish

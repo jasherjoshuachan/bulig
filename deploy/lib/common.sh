@@ -80,6 +80,8 @@ extra_allow() {
   printf '%s' "${out# }"
 }
 BULIG_BACKUP_ENV_FILE="$R/etc/bulig/backup.env"
+# The watchdog's settings (ADR 0016, point 9): root-only, 0600, written on the server, never in git. The alert command lives only here.
+BULIG_WATCHDOG_ENV_FILE="$R/etc/bulig/watchdog.env"
 # The machine-specific fence probes: root-owned, 0600, written on the server, never in git (RUNBOOK, "The extra probes").
 BULIG_FENCE_EXTRA="$R/etc/bulig/fence-extra-probes.txt"
 # The units whose run state postcheck.sh does not compare: root-owned, written on the server, never in git (RUNBOOK step 12). Missing: none.
@@ -103,6 +105,8 @@ BULIG_APPARMOR_LOADED="$R/sys/kernel/security/apparmor/profiles"
 
 # One secret per root-only file in /etc/bulig, loaded by systemd LoadCredential= into the units that need it. Each unit gets only its own.
 BULIG_CREDENTIALS="pg-url gh-token worker-tokens claude-token worker-token github-read-token drill-pw telegram-token"
+# The only names the watchdog's settings file may hold (deploy/watchdog.env.example says what each one is).
+BULIG_WATCHDOG_KEYS="BULIG_WATCHDOG_ALERT BULIG_WATCHDOG_UNIT BULIG_WATCHDOG_GRACE_S BULIG_WATCHDOG_LABEL"
 # R2 settings: the only names the backup file may hold.
 BULIG_BACKUP_KEYS="R2_ENDPOINT R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION AWS_REQUEST_CHECKSUM_CALCULATION AWS_RESPONSE_CHECKSUM_VALIDATION"
 
@@ -440,6 +444,31 @@ backup_key_write() {
   [ -n "$value" ] || die "nothing on stdin"
   case "$value" in *$'\n'*) die "the value has more than one line" ;; esac
   tmp="$(mktemp "$BULIG_CRED_DIR/.backup-env.XXXXXX")"
+  chmod 600 "$tmp"
+  if [ -f "$file" ]; then grep -v "^${name}=" "$file" >"$tmp" || true; fi
+  printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  if is_root; then chown -h root:root "$tmp"; fi
+  mv "$tmp" "$file"
+  echo "set $name in $file (${#value} characters)"
+}
+
+# watchdog_key_write <NAME>: set one watchdog setting in /etc/bulig/watchdog.env from stdin (root, 0600, atomic), keeping every other line.
+# Known names only, one line each. The alert command may hold a token, so it goes in on stdin like any secret; only its length is printed.
+watchdog_key_write() {
+  local name="$1" tmp value known=0 n file="$BULIG_WATCHDOG_ENV_FILE"
+  for n in $BULIG_WATCHDOG_KEYS; do [ "$n" = "$name" ] && known=1; done
+  [ "$known" -eq 1 ] || die "unknown watchdog setting '$name' (known: $BULIG_WATCHDOG_KEYS)"
+  need_dir "$BULIG_CRED_DIR"
+  value="$(cat)"
+  value="${value%$'\n'}"
+  [ -n "$value" ] || die "nothing on stdin"
+  case "$value" in *$'\n'*) die "the value has more than one line" ;; esac
+  case "$name" in
+    BULIG_WATCHDOG_UNIT) [[ "$value" =~ ^[A-Za-z0-9@._-]+\.service$ ]] || die "BULIG_WATCHDOG_UNIT is a service name, such as bulig.service" ;;
+    BULIG_WATCHDOG_GRACE_S) [[ "$value" =~ ^[0-9]{1,3}$ ]] && [ "$value" -le 110 ] || die "BULIG_WATCHDOG_GRACE_S is a number of seconds from 0 to 110 (the unit allows 3 minutes in all)" ;;
+    BULIG_WATCHDOG_LABEL) [[ "$value" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "BULIG_WATCHDOG_LABEL may hold letters, digits, dot, underscore and dash (1 to 32)" ;;
+  esac
+  tmp="$(mktemp "$BULIG_CRED_DIR/.watchdog-env.XXXXXX")"
   chmod 600 "$tmp"
   if [ -f "$file" ]; then grep -v "^${name}=" "$file" >"$tmp" || true; fi
   printf '%s=%s\n' "$name" "$value" >>"$tmp"

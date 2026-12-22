@@ -1,0 +1,70 @@
+[Unit]
+Description=Bulig watchdog (%i): is the kernel up and its executor lease fresh? Reports only.
+Documentation=https://github.com/jasherjoshuachan/bulig
+# ADR 0016, point 9. Two instances, one sandbox: bulig-watchdog@check.service is what bulig-watchdog.timer runs every 5 minutes;
+# bulig-watchdog@test.service sends one TEST alert through the configured command and changes nothing (RUNBOOK, The watchdog).
+# It never starts, stops, restarts or signals the kernel: no Restart=, no ExecStop=, and the script only asks systemctl is-active.
+After=network-online.target systemd-resolved.service postgresql@16-bulig.service
+Wants=network-online.target systemd-resolved.service
+# No settings or no database URL, no run, and a loud failure (Assert fails the unit; Condition would skip it silently, and a watchdog
+# that skips itself looks exactly like one that found nothing wrong).
+AssertPathExists=/etc/bulig/watchdog.env
+AssertPathExists=/etc/bulig/pg-url
+
+[Service]
+Type=oneshot
+# A throwaway user: not root, not bulig, not bulig-worker. It can read its two credentials and nothing else of Bulig's.
+DynamicUser=yes
+User=bulig-watchdog
+Group=bulig-watchdog
+# The debounce state (one line: up, or down and since when). systemd makes and owns it; nothing else writes it.
+StateDirectory=bulig-watchdog
+StateDirectoryMode=0700
+# The PGPASSFILE lives here for one run, and the folder is gone when the run ends. One per instance: systemd removes a RuntimeDirectory
+# when its unit stops, so a shared one would vanish under a check while a test run ends.
+RuntimeDirectory=bulig-watchdog-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+# The kernel's database URL (read in a read-only session, as the bulig role over the unix socket) and the settings file that holds the
+# alert command. The alert command lives only in that root-owned file on the host, never in this unit or the repository.
+LoadCredential=pg-url:/etc/bulig/pg-url
+LoadCredential=watchdog-env:/etc/bulig/watchdog.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Run from the root-owned tools folder, never from the Node release tree.
+ExecStart=/usr/local/lib/bulig/current/watchdog.sh %i
+# The grace look (45 s by default) plus the alert command (at most 60 s).
+TimeoutStartSec=3min
+Nice=5
+MemoryMax=256M
+TasksMax=64
+LimitCORE=0
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+# The whole filesystem is read-only apart from the StateDirectory and the RuntimeDirectory above.
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+# NETWORK. Postgres and systemd are reached over unix sockets. The alert command may need the public internet; nothing local or private is
+# allowed (other tenants' services listen there with no login of their own). An alert target on a private address needs a root-owned
+# drop-in on the host with IPAddressAllow=<that address>/32 (RUNBOOK, The watchdog). DNS comes from resolved's upstream list.
+IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 198.18.0.0/15
+BindReadOnlyPaths=/run/systemd/resolve/resolv.conf:/etc/resolv.conf
+InaccessiblePaths=-/run/tailscale -/run/snapd.socket -/run/docker.sock -/var/run/docker.sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# NOT set on purpose:
+#   MemoryDenyWriteExecute  the alert command is the host's choice and may be an interpreter with a JIT.

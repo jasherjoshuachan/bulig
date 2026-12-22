@@ -23,7 +23,7 @@ mkdir -m 0700 "$r/var/lib/bulig-checks"
 export BULIG_DEPLOY_TEST_ROOT="$r"
 export STUB_LOG="$work/log"
 mkdir -p "$STUB_LOG"
-UNITS="bulig-loopback.service bulig-netns.service bulig-pasta.service bulig.service bulig-worker.service bulig-backup.service bulig-backup.timer bulig-restore-drill.service bulig-restore-drill.timer"
+UNITS="bulig-loopback.service bulig-netns.service bulig-pasta.service bulig.service bulig-worker.service bulig-backup.service bulig-backup.timer bulig-restore-drill.service bulig-restore-drill.timer bulig-watchdog@.service bulig-watchdog.timer"
 
 # The two users' folders, as systemd leaves them. They are given an old date so any later touch shows up.
 mkdir -p "$r/var/lib/bulig/state" "$r/var/lib/bulig/repos/sandbox" "$r/var/lib/bulig-worker/work/sandbox" "$r/var/lib/bulig-worker/.claude"

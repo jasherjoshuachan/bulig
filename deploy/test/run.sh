@@ -3,7 +3,8 @@
 #   1. set-secret.sh, precheck.sh and postcheck.sh refuse anything but their fixed files, and never create or re-mode a folder.
 #   2. the snapshot ignores Bulig's own changes and catches changes to everything else it lists, end to end through precheck/postcheck.
 #   Then the other suites: drill.sh (backup and restore drill), release.sh (the server half of a release), setup.sh (the setup scripts and
-#   the root-folder guards) and invariant.sh (root never writes inside a Bulig user's folder).
+#   the root-folder guards), watchdog.sh (the watchdog's checks, alerts and debounce) and invariant.sh (root never writes inside a Bulig
+#   user's folder).
 # usage: bash deploy/test/run.sh        Exit 0 only if every check passes.
 # The scripts run against a throwaway folder (BULIG_DEPLOY_TEST_ROOT) and fake system tools; nothing real is touched.
 # shellcheck disable=SC1091,SC2030,SC2031,SC2154
@@ -39,6 +40,20 @@ expect_ok "setting a key again replaces it" bash -c "echo other | '$ss' --backup
 if [ "$(grep -c '^R2_BUCKET=' "$root/etc/bulig/backup.env")" = "1" ] && grep -qx 'R2_BUCKET=other' "$root/etc/bulig/backup.env"; then ok "one R2_BUCKET line, new value"; else bad "R2_BUCKET replace"; fi
 expect_fail_msg "an unknown backup key is refused" "unknown backup setting 'PATH'" bash -c "echo v | '$ss' --backup-key PATH"
 expect_fail_msg "a multi-line backup value is refused" "more than one line" bash -c "printf 'a\nb\n' | '$ss' --backup-key R2_BUCKET"
+# the watchdog's settings: the alert command goes in on stdin (it may hold a token) and only its length is printed
+alert_cmd='curl -fsS --data-urlencode text@- https://alerts.example.invalid/<token>'
+expect_ok "the watchdog's alert command is written" bash -c "printf '%s\n' '$alert_cmd' | '$ss' --watchdog-key BULIG_WATCHDOG_ALERT"
+if grep -qxF "BULIG_WATCHDOG_ALERT=$alert_cmd" "$root/etc/bulig/watchdog.env" && [ "$(mode "$root/etc/bulig/watchdog.env")" = "600" ]; then ok "watchdog.env holds the command as one line, mode 600"; else bad "watchdog.env: $(cat "$root/etc/bulig/watchdog.env")"; fi
+if ! grep -qF "alerts.example.invalid" "$work/out"; then ok "and set-secret printed its length, not the command"; else bad "set-secret printed the alert command"; fi
+expect_ok "a second watchdog setting keeps the first" bash -c "echo 90 | '$ss' --watchdog-key BULIG_WATCHDOG_GRACE_S"
+if grep -qxF "BULIG_WATCHDOG_ALERT=$alert_cmd" "$root/etc/bulig/watchdog.env" && grep -qx 'BULIG_WATCHDOG_GRACE_S=90' "$root/etc/bulig/watchdog.env"; then ok "both watchdog settings are in the file"; else bad "watchdog.env content: $(cat "$root/etc/bulig/watchdog.env")"; fi
+expect_fail_msg "an unknown watchdog setting is refused" "unknown watchdog setting 'PATH'" bash -c "echo v | '$ss' --watchdog-key PATH"
+expect_fail_msg "a grace that is not a number is refused" "number of seconds" bash -c "echo soon | '$ss' --watchdog-key BULIG_WATCHDOG_GRACE_S"
+expect_fail_msg "a grace longer than the unit's 3 minutes allow is refused" "from 0 to 110" bash -c "echo 120 | '$ss' --watchdog-key BULIG_WATCHDOG_GRACE_S"
+expect_fail_msg "a unit that is not a service name is refused" "a service name" bash -c "echo 'bulig.service; rm -rf /' | '$ss' --watchdog-key BULIG_WATCHDOG_UNIT"
+expect_fail_msg "a label with a space is refused" "BULIG_WATCHDOG_LABEL may hold" bash -c "echo 'my host' | '$ss' --watchdog-key BULIG_WATCHDOG_LABEL"
+expect_fail_msg "a multi-line alert command is refused" "more than one line" bash -c "printf 'a\nb\n' | '$ss' --watchdog-key BULIG_WATCHDOG_ALERT"
+expect_fail_msg "an empty alert command is refused" "nothing on stdin" bash -c "printf '' | '$ss' --watchdog-key BULIG_WATCHDOG_ALERT"
 if [ -z "$(ls -A "$root/tmp")" ]; then ok "nothing was written to the fake /tmp"; else bad "the fake /tmp has files: $(ls -A "$root/tmp")"; fi
 if [ "$(mode "$root/etc")" = "755" ] && [ "$(mode "$root/etc/bulig")" = "700" ]; then ok "folder modes are unchanged"; else bad "a folder mode changed"; fi
 if [ -z "$(find "$root/etc/bulig" -name '.*' -type f)" ]; then ok "no temp files left behind"; else bad "temp files left in $root/etc/bulig"; fi
@@ -259,6 +274,10 @@ echo 'LISTEN 0 128 100.64.0.9:7431 0.0.0.0:* users:(("node",pid=1300,fd=19))' >>
 echo '16 bulig 5436 online postgres /var/lib/postgresql/16/bulig /var/log/postgresql/postgresql-16-bulig.log' >>"$w/data/clusters.txt"
 printf 'bulig:x:998:998::/var/lib/bulig:/usr/sbin/nologin\nbulig-worker:x:997:997::/var/lib/bulig-worker:/usr/sbin/nologin\n' >>"$w/data/passwd.txt"
 printf 'bulig:x:998:\nbulig-worker:x:997:\n' >>"$w/data/group.txt"
+# the watchdog's DynamicUser, which nss-systemd lists only while a run is going
+printf 'bulig-watchdog:x:61184:61184:Dynamic User:/:/usr/sbin/nologin\n' >>"$w/data/passwd.txt"
+printf 'bulig-watchdog:x:61184:\n' >>"$w/data/group.txt"
+echo 'Tue 2026-10-20 03:15:00 UTC 3min left n/a n/a bulig-watchdog.timer bulig-watchdog@check.service' >>"$w/data/timers.txt"
 echo "x" >"$w/root/etc/systemd/system/bulig.service"
 echo "x" >"$w/root/etc/systemd/system/bulig-backup.timer"
 ln -s /etc/systemd/system/bulig.service "$w/root/etc/systemd/system/multi-user.target.wants/bulig.service"
@@ -521,7 +540,7 @@ suite_rc=$?
 # The other suites: the restore drill and backup (stubbed tools), and the server half of a release (stubbed systemd).
 # (BULIG_TEST_ONLY_THIS_FILE=1: mutations.py runs one suite at a time)
 if [ -n "${BULIG_TEST_ONLY_THIS_FILE:-}" ]; then exit "$suite_rc"; fi
-for suite in drill.sh release.sh setup.sh cluster.sh cli.sh gitcred.sh fence.sh health.sh scan.sh units.sh invariant.sh; do
+for suite in drill.sh release.sh setup.sh cluster.sh cli.sh gitcred.sh fence.sh health.sh watchdog.sh scan.sh units.sh invariant.sh; do
   echo
   echo "== $suite"
   bash "$here/$suite" || suite_rc=1

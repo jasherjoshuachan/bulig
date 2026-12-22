@@ -14,13 +14,15 @@
 #     ssh bulig-host '/usr/local/lib/bulig/current/set-secret.sh --fence-extra-probes' < filled-in-file
 #   one R2 setting in /etc/bulig/backup.env (used only by the backup units):
 #     set-secret.sh --backup-key <R2_ENDPOINT|R2_BUCKET|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|...> < value
+#   one watchdog setting in /etc/bulig/watchdog.env (used only by bulig-watchdog@.service; the alert command lives only there):
+#     set-secret.sh --watchdog-key <BULIG_WATCHDOG_ALERT|BULIG_WATCHDOG_UNIT|BULIG_WATCHDOG_GRACE_S|BULIG_WATCHDOG_LABEL> < value
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$here/lib/common.sh"
 need_root
 
-usage="usage: set-secret.sh --credential <name> | --worker-token <id> | --backup-key <NAME> | --worker-env | --fence-extra-probes, with the value on stdin. No other arguments."
+usage="usage: set-secret.sh --credential <name> | --worker-token <id> | --backup-key <NAME> | --watchdog-key <NAME> | --worker-env | --fence-extra-probes, with the value on stdin. No other arguments."
 if [ "$#" -eq 1 ] && [ "$1" = "--worker-env" ]; then
   worker_env_write
   exit 0
@@ -34,5 +36,6 @@ case "$1" in
   --credential) cred_write "$2" ;;
   --worker-token) worker_token_write "$2" ;;
   --backup-key) backup_key_write "$2" ;;
+  --watchdog-key) watchdog_key_write "$2" ;;
   *) die "$usage" ;;
 esac

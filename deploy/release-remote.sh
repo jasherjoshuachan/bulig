@@ -51,8 +51,8 @@ rel="$OPT/releases/$short"
 tk_rel="$TK/$short"
 cur="$OPT/current"
 tk_cur="$TK/current"
-units="bulig-loopback.service bulig-netns.service bulig-pasta.service bulig.service bulig-worker.service bulig-backup.service bulig-backup.timer bulig-restore-drill.service bulig-restore-drill.timer"
-# The units each release enables (the timers are enabled by hand, RUNBOOK step 10), in start order. bulig-netns and bulig-pasta are the
+units="bulig-loopback.service bulig-netns.service bulig-pasta.service bulig.service bulig-worker.service bulig-backup.service bulig-backup.timer bulig-restore-drill.service bulig-restore-drill.timer bulig-watchdog@.service bulig-watchdog.timer"
+# The units each release enables (the timers are enabled by hand: RUNBOOK step 10, and the watchdog timer in "The watchdog"), in start order. bulig-netns and bulig-pasta are the
 # worker's own network namespace and its way out (22 Oct 2026).
 enabled_units="bulig-loopback.service bulig-netns.service bulig-pasta.service bulig.service bulig-worker.service"
 # The build gets at most this many bytes of node_modules to hand back.

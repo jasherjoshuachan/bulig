@@ -79,9 +79,11 @@ snapshot() {
     find "$R/etc/postgresql" -type f -not -path "*/$BULIG_PG_VERSION/$BULIG_PG_CLUSTER/*" -print0 | sort -z | xargs -0 -r sha256sum
   fi
 
+  # (bulig-watchdog is left out too: the watchdog's DynamicUser, listed only while a run is going. The header keeps its old words so a
+  # snapshot from before the watchdog still compares line for line.)
   echo "## users and groups (bulig and bulig-worker left out)"
-  getent passwd | grep -Ev '^(bulig|bulig-worker):' | sort || true
-  getent group | grep -Ev '^(bulig|bulig-worker):' | sort || true
+  getent passwd | grep -Ev '^(bulig|bulig-worker|bulig-watchdog):' | sort || true
+  getent group | grep -Ev '^(bulig|bulig-worker|bulig-watchdog):' | sort || true
 
   echo "## cron: root's crontab and /etc/cron.d (names containing bulig left out)"
   { crontab -l 2>/dev/null || echo "(no crontab)"; } | sha256sum

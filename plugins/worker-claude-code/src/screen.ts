@@ -15,6 +15,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readCredential } from '@bulig/credentials';
 import { git, gitText } from '@bulig/git';
 // A function only, called after load: index.ts re-exports this file, so a value read from it at load time would not be set yet.
 import { secretValuesOf } from './index.ts';
@@ -213,13 +214,42 @@ const HELD_NAME = /^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRI
 /**
  * Every value the worker screens for: what the stage's environment carries as a secret (its Claude login and every passEnv value, as
  * `secretValuesOf` reads them), the tokens of the process the worker runs in (GH_TOKEN and BULIG_ tokens and URLs, which never reach the
- * stage), and `extra` (the remote client's gateway token and its login from a file). Empty and missing values are left out.
+ * stage), the kernel's credential files where this process can read them (see `credentialSecrets`), and `extra` (the remote client's
+ * gateway token and its login from a file). Empty and missing values are left out.
  */
 export function heldSecrets(childEnv: NodeJS.ProcessEnv, source: NodeJS.ProcessEnv = process.env, extra: readonly (string | undefined)[] = []): string[] {
   const out = new Set<string>(secretValuesOf(childEnv));
   for (const [name, value] of Object.entries(source)) if (value && HELD_NAME.test(name)) out.add(value);
+  for (const v of credentialSecrets(source)) out.add(v);
   for (const v of extra) if (v) out.add(v);
   return [...out];
+}
+
+/** The kernel's credential files that hold one secret each (systemd LoadCredential=, @bulig/credentials). `config` is not one. */
+const SECRET_CREDENTIALS = ['claude-token', 'gh-token', 'telegram-token', 'pg-url'] as const;
+
+/**
+ * The secrets in `$CREDENTIALS_DIRECTORY` of the process the worker runs in: the Claude login, the GitHub token, the Telegram bot token,
+ * the database URL, and each token of `worker-tokens` (one `id=token` line per worker). The in-process worker runs inside the kernel,
+ * so on a server it can read all of them; a remote client usually has none, and then this is empty. Only the default file names are
+ * read: a kernel that names its files differently in its config still has those values screened when they are also set as BULIG_
+ * variables, but not from the files.
+ */
+export function credentialSecrets(source: NodeJS.ProcessEnv = process.env): string[] {
+  const out: string[] = [];
+  for (const name of SECRET_CREDENTIALS) {
+    const v = readCredential(name, source);
+    if (v) out.push(v.trim());
+  }
+  const tokens = readCredential('worker-tokens', source);
+  for (const line of tokens?.split(/\r?\n/) ?? []) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const eq = t.indexOf('=');
+    const token = eq < 0 ? t : t.slice(eq + 1).trim();
+    if (token) out.push(token);
+  }
+  return out.filter((v) => v !== '' && v !== 'none');
 }
 
 // ----- the judgment -----
@@ -228,6 +258,11 @@ export type ScreenFn = (value: unknown, opts?: ScreenOptions) => ScreenResult;
 
 /** What to do with a stage's result: send it, send it with a flag, or send only the refusal note. */
 export type ScreenVerdict = { action: 'send' } | { action: 'flag'; note: ScreenNote } | { action: 'refuse'; note: ScreenNote };
+
+/** The refusal for output nothing could check: the shared UNCHECKED_NOTE, as a copy the caller may hold on to. */
+export function uncheckedRefusal(): ScreenVerdict {
+  return { action: 'refuse', note: { ...UNCHECKED_NOTE, kinds: [], fields: [] } };
+}
 
 /**
  * Screen a stage's result (`payload`, the stage.completed or stage.failed fields the worker is about to send) and its changes in one
@@ -239,7 +274,7 @@ export function screenStage(payload: Record<string, unknown>, changes: StageChan
   try {
     r = fn(changes ? { ...payload, changes } : payload, { known: [...held.known], canaries: [...held.canaries], fields: [...STAGE_RESULT_FIELDS] });
   } catch {
-    return { action: 'refuse', note: { ...UNCHECKED_NOTE } };
+    return uncheckedRefusal();
   }
   const note = noteOf(r);
   if (!note) return { action: 'send' };

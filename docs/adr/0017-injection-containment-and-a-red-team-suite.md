@@ -203,7 +203,12 @@ and `unchecked` when the screen threw or the changes could not be read, both ref
 result, evidence or a patch, and `pipeline-dev` keeps only the note of a refused stage, commits nothing and fails the job, wherever the
 note arrives. Shape hits: flagged on the next card (`SCREEN` block), and blanked only in a failed run's `error` (`evidence[].out` was
 already blanked); `result` is not blanked, because the pipeline parses it (`SCOPE:`, `VERDICT:`) and a camelCase file name with digits
-is a `random-string` hit, so blanking would break good scopes.
+is a `random-string` hit, so blanking would break good scopes. What it screens for: the stage's login and passEnv values, the GitHub
+and `BULIG_` tokens and URLs of the process it runs in, the kernel's credential files it can read (`claude-token`, `gh-token`,
+`telegram-token`, `pg-url` and each `worker-tokens` line; the in-process worker can read them all on a server), the remote client's
+gateway token, and the configured canaries. The red-team suite's canaries carry the marker, so this step also hides two findings it
+does not fix (the step 7 card guarantee in `injected-title` and the transformed residuals); see the note at the top of
+`packages/redteam/test/known-gaps.ts`.
 
 ### 6. Take the Claude login out of the stage's reach
 

@@ -53,11 +53,14 @@ describe('kernelGit', () => {
   });
 
   it('commands that can run an external diff get --no-ext-diff right after the command name, and others do not', () => {
-    expect(kernelGit(['diff', '--cached', '--name-only']).args.slice(-4)).toEqual(['diff', '--no-ext-diff', '--cached', '--name-only']);
-    expect(kernelGit(['--literal-pathspecs', 'diff-tree', '-r', 'HEAD']).args.slice(-5)).toEqual(['--literal-pathspecs', 'diff-tree', '--no-ext-diff', '-r', 'HEAD']);
-    expect(kernelGit(['-c', 'core.quotepath=false', 'diff']).args.slice(-4)).toEqual(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff']);
-    for (const v of ['log', 'show']) expect(kernelGit([v]).args).toContain('--no-ext-diff');
+    expect(kernelGit(['diff', '--cached', '--name-only']).args.slice(-5)).toEqual(['diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only']);
+    expect(kernelGit(['--literal-pathspecs', 'diff-tree', '-r', 'HEAD']).args.slice(-6)).toEqual(['--literal-pathspecs', 'diff-tree', '--no-ext-diff', '--no-textconv', '-r', 'HEAD']);
+    expect(kernelGit(['-c', 'core.quotepath=false', 'diff']).args.slice(-5)).toEqual(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv']);
+    for (const v of ['log', 'show', 'format-patch']) expect(kernelGit([v]).args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']));
+    // blame can run a textconv but not an external diff.
+    expect(kernelGit(['blame', 'a']).args.slice(-3)).toEqual(['blame', '--no-textconv', 'a']);
     expect(kernelGit(['status']).args).not.toContain('--no-ext-diff');
+    expect(kernelGit(['status']).args).not.toContain('--no-textconv');
     expect(kernelGit(['commit', '-m', 'diff']).args).not.toContain('--no-ext-diff');
   });
 

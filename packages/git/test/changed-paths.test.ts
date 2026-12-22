@@ -3,7 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { changedPathsSince } from '../src/index.ts';
+import { changedPathsSince as listChanged, pinGitDir } from '../src/index.ts';
+
+const changedPathsSince = async (dir: string, base: string, opts?: { cap?: number }) => listChanged(await pinGitDir(dir), base, opts);
 
 const dirs: string[] = [];
 afterEach(() => {

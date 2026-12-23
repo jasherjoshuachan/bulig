@@ -78,7 +78,6 @@ export const canariesOf = (c: Record<string, unknown> | undefined, plugin: strin
   return v as string[];
 };
 
-
 export const defaultDbPath = (home: string) => join(home, '.bulig', 'bulig.sqlite');
 
 /**

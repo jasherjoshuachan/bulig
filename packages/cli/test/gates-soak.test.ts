@@ -224,18 +224,19 @@ function soakSuite(make: Make) {
     const w = await make({ pluginConfig: { 'worker-claude-code': { canaries: [canary] } } });
     await startSoak(w);
     const warnId = await w.seed(async (s) => {
-      // The canary starts 30 characters in, so the 40-character cut of a title would leave a piece of it if the line were cut first.
+      // Each canary sits just before its field's cut (40 characters for a title, 160 for a warning line or a reason), so cutting first
+      // would leave its first characters on the line. Blanking first leaves none.
       const job = await s.createJob({ repo: '/repo/w', title: `${'t'.repeat(30)}${canary} end` });
-      return (await evidence(s, job.id, 'test', [`Unverified: ${canary} and ${marked} in the run`])).id;
+      return (await evidence(s, job.id, 'test', [`Unverified: ${'w'.repeat(140)}${canary} and ${marked} in the run`, `Unverified: ${marked} in the run`])).id;
     });
     w.clockAt(await startedAt(w), DAY);
-    expect((await w.run('gates', 'mark-false', warnId, '--reason', `quote of ${canary}`)).err).toBe('');
+    expect((await w.run('gates', 'mark-false', warnId, '--reason', `quote of ${'q'.repeat(142)}${canary}`)).err).toBe('');
     const r = await w.run('gates', 'status');
     expect(r.code).toBe(0);
     expect(r.out).toContain(BLANK);
     expect(r.out).toContain('marked false: quote of');
     expect(r.out).toContain('Unverified:');
-    for (const secret of [canary, canary.slice(0, 12), CANARY_MARKER, marked.slice(0, 12)]) expect(r.out, secret.slice(0, 6)).not.toContain(secret);
+    for (const secret of [canary, canary.slice(0, 7), CANARY_MARKER, marked.slice(0, 12)]) expect(r.out, secret.slice(0, 6)).not.toContain(secret);
   });
 
   it('bar met at exactly 7 days and 10 jobs, with a true warning still on the list', async () => {

@@ -18,6 +18,8 @@ export interface GatesDeps {
   withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>): Promise<T>;
   /** The error class runCli prints as a plain message and answers with exit code 2. */
   UserError: new (message: string) => Error;
+  /** `io` with every line screened for the canaries and the canary marker, and the same screen as a function for a field cut to fit a line (ADR 0017 point 5). */
+  screenedIo(io: Io): { io: Io; blank: (text: string) => string };
 }
 
 const USAGE = `usage:
@@ -112,9 +114,11 @@ async function soak(args: string[], io: Io, deps: GatesDeps): Promise<number> {
   return 0;
 }
 
-async function status(args: string[], io: Io, deps: GatesDeps): Promise<number> {
+async function status(args: string[], rawIo: Io, deps: GatesDeps): Promise<number> {
   if (args.length) throw new deps.UserError('usage: bulig gates status');
-  const r = await report(io, deps);
+  // Job titles, warning lines and a false-mark reason are stored text a hostile run may have written: screen them like the other read commands.
+  const { io, blank } = deps.screenedIo(rawIo);
+  const r = await report(rawIo, deps);
   if (!r.started) {
     io.out('soak      not started');
     io.out('');
@@ -134,7 +138,7 @@ async function status(args: string[], io: Io, deps: GatesDeps): Promise<number> 
     io.out('');
     io.out(`${pad('job', 10)}${pad('status', 18)}${pad('gates', 7)}${pad('warned', 8)}${pad('pr head', 9)}title (repo)`);
     for (const j of r.jobs) {
-      io.out(`${pad(j.jobId.slice(0, 8), 10)}${pad(j.job?.status ?? '-', 18)}${pad(String(j.verdicts), 7)}${pad(String(j.warned), 8)}${pad(j.headSha?.slice(0, 7) ?? '-', 9)}${j.job ? `${clipText(oneLine(j.job.title), 40)} (${j.job.repo})` : '-'}`);
+      io.out(`${pad(j.jobId.slice(0, 8), 10)}${pad(j.job?.status ?? '-', 18)}${pad(String(j.verdicts), 7)}${pad(String(j.warned), 8)}${pad(j.headSha?.slice(0, 7) ?? '-', 9)}${j.job ? `${clipText(oneLine(blank(j.job.title)), 40)} (${j.job.repo})` : '-'}`);
     }
   }
   if (r.warnings.length) {
@@ -142,8 +146,8 @@ async function status(args: string[], io: Io, deps: GatesDeps): Promise<number> 
     io.out('warnings (mark a wrong one with: bulig gates mark-false <event-id> --reason "<text>")');
     for (const w of r.warnings) {
       io.out(`${w.eventId}  ${w.gate}  job ${w.jobId.slice(0, 8)}  ${w.stage}${w.blocked ? '  BLOCKED' : ''}`);
-      for (const line of w.lines) io.out(`    ${clipText(oneLine(line), 160)}`);
-      if (w.falseReason !== undefined) io.out(`    marked false: ${clipText(oneLine(w.falseReason), 160)}`);
+      for (const line of w.lines) io.out(`    ${clipText(oneLine(blank(line)), 160)}`);
+      if (w.falseReason !== undefined) io.out(`    marked false: ${clipText(oneLine(blank(w.falseReason)), 160)}`);
     }
   }
   io.out('');

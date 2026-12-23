@@ -83,6 +83,23 @@ describe('bulig worker, arguments', () => {
     expect(w.err.join('\n')).toMatch(message);
   });
 
+  it.each([
+    ['a list that is not a list', 'not a list', /worker-claude-code: canaries must be a list of strings\./],
+    ['a list with a number in it', ['a-canary-value', 3], /worker-claude-code: canaries must be a list of strings\./],
+    ['an empty entry', ['a-canary-value', ''], /worker-claude-code: canaries entry 2 is empty or shorter than 8 characters/],
+    ['a short entry', ['tiny-1'], /worker-claude-code: canaries entry 1 is empty or shorter than 8 characters/],
+  ])('refuses to start on %s in the canaries, naming the place and never the value', async (_name, canaries, message) => {
+    const w = world({ pluginConfig: { 'worker-claude-code': { canaries } } });
+    w.io.env = { TOK: 'a-token-long-enough-0123' };
+    const code = await runCli(good, w.io);
+    expect(code).toBe(2);
+    expect(w.err.join('\n')).toMatch(message);
+    expect(w.err.join('\n')).not.toContain('tiny-1');
+    expect(w.err.join('\n')).not.toContain('a-canary-value');
+    expect(w.stops).toHaveLength(0);
+    expect(w.out.join('\n')).not.toContain('is asking');
+  });
+
   it('accepts a 0440 token file directly in the unit\'s credentials folder (systemd LoadCredential), and refuses it anywhere else', async () => {
     const w = world();
     const creds = join(w.root, 'creds');

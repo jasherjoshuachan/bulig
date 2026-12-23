@@ -14,8 +14,8 @@ import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
 import gateway from '@bulig/worker-gateway';
-import { ConfigError, defaultDbPath, loadConfig, type BuligConfig } from './config.ts';
-import { MIN_SCREEN_CHARS, blankOutput } from '@bulig/secret-scan';
+import { ConfigError, canariesOf, defaultDbPath, loadConfig, type BuligConfig } from './config.ts';
+import { blankOutput } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
@@ -89,7 +89,7 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
       case 'history':
         return await cmdHistory(rest, io);
       case 'gates':
-        return await cmdGates(rest, io, { readStore, withKernel, UserError });
+        return await cmdGates(rest, io, { readStore, withKernel, UserError, screenedIo });
       case 'worker':
         return await cmdWorker(rest, io);
       case undefined:
@@ -129,23 +129,6 @@ export const promiseInput = (enabled: readonly string[]) =>
 
 /** The plugins that hold the canaries (ADR 0017 point 5): the two channels and the github door. The gateway holds none (marker and shape rules only). */
 const CANARY_DOORS = ['channel-telegram', 'channel-cli', 'github'] as const;
-
-/**
- * The strings in a plugin config's `canaries`. A list that is not a list of strings, or holds a value too short for the screen to look
- * for (under MIN_SCREEN_CHARS), stops the start with a plain message: a bad list read as no canaries, or a canary every door skips,
- * would switch canary blanking off without a word. The message names the entry's place, never its value.
- */
-const canariesOf = (c: Record<string, unknown> | undefined, plugin: string): string[] => {
-  const v = c?.canaries;
-  if (v === undefined) return [];
-  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`${plugin}: canaries must be a list of strings.`);
-  // A value under the screen's floor is skipped by every door, so it would protect nothing and say nothing. Say it here, by place only.
-  const short = v.findIndex((x) => [...x].length < MIN_SCREEN_CHARS);
-  if (short !== -1) {
-    throw new Error(`${plugin}: canaries entry ${short + 1} is empty or shorter than ${MIN_SCREEN_CHARS} characters, which no screen looks for. Use a longer value.`);
-  }
-  return v as string[];
-};
 
 /**
  * The plugin config the kernel gets: the user's, with the gate wiring on top. The wiring is computed from `enabled`

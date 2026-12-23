@@ -27,9 +27,11 @@ export function screenResult(r: ResultRequest, fn: ScreenFn = defaultScreen): Sc
       notes.push(noteOf(fn({ changes: { added: addedLines(patch) } }, { fields })));
       notes.push(noteOf(refusalsOf(fn({ changes: { patch } }, { fields }))));
     }
-    return mergeNotes(notes);
+    const found = mergeNotes(notes);
+    // A refusal here is this door's, and the stored text says so (the worker's own refusals never carry this).
+    return found?.refused ? { ...found, by: 'gateway' } : found;
   } catch {
-    return { ...UNCHECKED_NOTE, kinds: [], fields: [] };
+    return { ...UNCHECKED_NOTE, kinds: [], fields: [], by: 'gateway' };
   }
 }
 

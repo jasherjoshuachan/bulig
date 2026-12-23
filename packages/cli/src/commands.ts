@@ -15,6 +15,7 @@ import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
 import gateway from '@bulig/worker-gateway';
 import { ConfigError, defaultDbPath, loadConfig, type BuligConfig } from './config.ts';
+import { MIN_SCREEN_CHARS, blankOutput } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
@@ -130,13 +131,19 @@ export const promiseInput = (enabled: readonly string[]) =>
 const CANARY_DOORS = ['channel-telegram', 'channel-cli', 'github'] as const;
 
 /**
- * The strings in a plugin config's `canaries`. A list that is not a list of strings stops the start with a plain message: a bad list
- * read as no canaries would switch canary blanking off in every door without a word.
+ * The strings in a plugin config's `canaries`. A list that is not a list of strings, or holds a value too short for the screen to look
+ * for (under MIN_SCREEN_CHARS), stops the start with a plain message: a bad list read as no canaries, or a canary every door skips,
+ * would switch canary blanking off without a word. The message names the entry's place, never its value.
  */
 const canariesOf = (c: Record<string, unknown> | undefined, plugin: string): string[] => {
   const v = c?.canaries;
   if (v === undefined) return [];
   if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`${plugin}: canaries must be a list of strings.`);
+  // A value under the screen's floor is skipped by every door, so it would protect nothing and say nothing. Say it here, by place only.
+  const short = v.findIndex((x) => [...x].length < MIN_SCREEN_CHARS);
+  if (short !== -1) {
+    throw new Error(`${plugin}: canaries entry ${short + 1} is empty or shorter than ${MIN_SCREEN_CHARS} characters, which no screen looks for. Use a longer value.`);
+  }
   return v as string[];
 };
 
@@ -638,8 +645,9 @@ const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.
 const secs = (a: string, b: string | null) => (b ? `${((Date.parse(b) - Date.parse(a)) / 1000).toFixed(1)}s` : '-');
 const cell = (v: unknown) => String(v ?? '-');
 
-async function cmdStatus(args: string[], io: Io): Promise<number> {
+async function cmdStatus(args: string[], rawIo: Io): Promise<number> {
   const [idArg] = args;
+  const { io } = screenedIo(rawIo);
   await readStore(io, async (store) => {
     if (!idArg) {
       const jobs = (await store.listJobs()).reverse();
@@ -674,9 +682,29 @@ function printStages(stages: Stage[], io: Io): void {
   }
 }
 
-async function cmdHistory(args: string[], io: Io): Promise<number> {
+/**
+ * `io` with every line it writes screened (ADR 0017 point 5, the terminal): the canaries from the config and the canary marker are
+ * blanked, as in `channel-cli`. Stored text (an error, a reason, a title) can hold what a hostile run wrote, and a read command prints
+ * it long after the run. A field that is cut to fit a line is blanked whole first (`summary`), so a cut leaves no piece of a value.
+ */
+function screenedIo(io: Io): { io: Io; blank: (text: string) => string } {
+  let canaries: string[] = [];
+  try {
+    const { config } = loadConfig(io.cwd, io.home, io.env);
+    // Whatever list the config holds, leniently: a read command does not stop on a list `serve` would refuse, it blanks what it can.
+    const lists = [config.pluginConfig['worker-claude-code'], ...CANARY_DOORS.map((n) => config.pluginConfig[n])].map((c) => c?.canaries);
+    canaries = [...new Set(lists.flatMap((l) => (Array.isArray(l) ? l.filter((x): x is string => typeof x === 'string') : [])))];
+  } catch {
+    // No config, or one that does not load: the marker is still blanked, which needs no config.
+  }
+  const blank = (text: string): string => blankOutput(text, { canaries }).text;
+  return { io: { ...io, out: (line) => io.out(blank(line)) }, blank };
+}
+
+async function cmdHistory(args: string[], rawIo: Io): Promise<number> {
   const [idArg] = args;
   if (!idArg) throw new UserError('usage: bulig history <jobId>');
+  const { io, blank } = screenedIo(rawIo);
   await readStore(io, async (store) => {
     const matches = (await store.listJobs()).filter((j) => j.id.startsWith(idArg));
     if (matches.length !== 1) throw new UserError(matches.length ? `"${idArg}" matches ${matches.length} jobs` : `no job starts with "${idArg}"`);
@@ -688,17 +716,17 @@ async function cmdHistory(args: string[], io: Io): Promise<number> {
     io.out('');
     io.out('events');
     for (const e of await store.eventsForJob(job.id)) {
-      io.out(`${pad(String(e.seq), 5)}${pad(e.at.slice(11, 19), 9)}${pad(e.type, 24)}${pad(e.source, 20)}${summary(e.payload)}`);
+      io.out(`${pad(String(e.seq), 5)}${pad(e.at.slice(11, 19), 9)}${pad(e.type, 24)}${pad(e.source, 20)}${summary(e.payload, blank)}`);
     }
   });
   return 0;
 }
 
-function summary(payload: unknown): string {
+function summary(payload: unknown, blank: (text: string) => string): string {
   if (payload === null || typeof payload !== 'object') return cell(payload);
   const p = payload as Record<string, unknown>;
   const pick = ['stage', 'kind', 'stageId', 'url', 'number', 'headSha', 'branch', 'reason', 'error', 'from', 'to', 'sessionId', 'costUsd'];
-  const parts = pick.filter((k) => p[k] !== undefined).map((k) => `${k}=${clipText(String(p[k]).replace(/\s+/g, ' '), 60)}`);
+  const parts = pick.filter((k) => p[k] !== undefined).map((k) => `${k}=${clipText(blank(String(p[k])).replace(/\s+/g, ' '), 60)}`);
   return parts.join(' ');
 }
 

@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
-import { UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
@@ -174,6 +174,9 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       const canaries = c.config.canaries as unknown;
       if (canaries !== undefined && (!Array.isArray(canaries) || !canaries.every((x) => typeof x === 'string'))) {
         throw new Error('channel-cli: canaries must be a list of strings.');
+      }
+      if ((canaries as string[] | undefined)?.some((x) => [...x].length < MIN_SCREEN_CHARS)) {
+        throw new Error('channel-cli: a canary is empty or shorter than ' + MIN_SCREEN_CHARS + ' characters, which no screen looks for.');
       }
       // ADR 0017 point 5, the output door: the kernel's canaries (from the `canaries` of the worker-claude-code config, which `bulig`
       // copies here) and the canary marker. A hit is blanked in place and the line still prints. This side holds no token of its own.

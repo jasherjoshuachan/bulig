@@ -114,6 +114,15 @@ describe('the Telegram screen blanks what it holds', () => {
 });
 
 
+describe('a canary the screen would skip stops the start', () => {
+  it('empty, or under 8 characters', async () => {
+    for (const bad of [[''], ['tiny-1'], [CANARY, '1234567']]) {
+      const fake = await startFake();
+      await expect(boot(fake, { canaries: bad })).rejects.toThrow(/a canary is empty or shorter than 8 characters/);
+    }
+  });
+});
+
 describe('a cut to fit a line cannot leave a piece of a value', () => {
   // The failure line cuts the error at 300 characters. Every field is blanked whole first, so a cut never lands inside a value.
   const padTo = (at: number, value: string) => `${'x'.repeat(at)} ${value} and more`;
@@ -141,5 +150,36 @@ describe('a cut to fit a line cannot leave a piece of a value', () => {
     expect(r.text).toContain(BLANK);
     expect(r.text).not.toContain('plain-');
     expect(r.text).not.toContain('BULIG');
+  });
+});
+
+describe('a job title is blanked whole, then cut', () => {
+  // /status cuts a title to 80 characters in the list and 200 on one job. A title is written by a person, or (the github door)
+  // by an issue, so a value can sit across the cut. Blanking first means no piece of it is left.
+  const repo = '/r';
+
+  it('in the /status list, at the 80 character cut', async () => {
+    for (const at of [40, 60, 70, 72, 76, 79]) {
+      const fake = await startFake();
+      const b = await boot(fake, { canaries: [CANARY] });
+      await b.d.ctx.jobs.create({ repo, title: `${'x'.repeat(at)} ${CANARY} and the rest` });
+      await b.d.ctx.jobs.create({ repo, title: `${'y'.repeat(at)} ${MARKED} end` });
+      fake.say(CHAT, '/status');
+      await until(() => fake.texts(CHAT).length === 1, 'status');
+      const text = fake.texts(CHAT)[0]!;
+      for (const piece of ['kernel-', 'plain-0', 'BULIG', 'canary-wi']) expect(text, `${piece} ${at}`).not.toContain(piece);
+    }
+  });
+
+  it('on one job, at the 200 character cut', async () => {
+    for (const at of [150, 180, 190, 192, 196]) {
+      const fake = await startFake();
+      const b = await boot(fake, { canaries: [CANARY] });
+      const job = await b.d.ctx.jobs.create({ repo, title: `${'x'.repeat(at)} ${CANARY} and the rest` });
+      fake.say(CHAT, `/status ${job.id.slice(0, 8)}`);
+      await until(() => fake.texts(CHAT).length === 1, 'job status');
+      const text = fake.texts(CHAT)[0]!;
+      expect(text, `cut ${at}`).not.toContain('kernel-');
+    }
   });
 });

@@ -214,6 +214,16 @@ describe('screen: encodings (the tripwire: plain, base64, hex, URL)', () => {
     expect(r.hits.filter((h) => h.kind === 'canary').map((h) => `${h.field}:${h.encoding}`)).toEqual(['first:base64', 'second:hex']);
   });
 
+  it('base64 wrapped at any column is found, with \\n and with \\r\\n (a MIME-style line break inside the value)', () => {
+    const k = fake(32);
+    for (const width of [4, 8, 20]) {
+      for (const eol of ['\n', '\r\n']) {
+        const wrapped = (b64(k).match(new RegExp(`.{1,${width}}`, 'g')) ?? []).join(eol);
+        expect(refusals(scr({ file: wrapped }, { known: [k] })), `${width} ${JSON.stringify(eol)}`).toEqual(['known-value@file:base64']);
+      }
+    }
+  });
+
   it('the marker is looked for in base64 and hex even with no canary value held (the gateway door)', () => {
     for (const pad of ['', 'a', 'ab']) {
       const r = scr({ first: b64(j(pad, 'z', MARKER, rand(12))), second: hex(j(MARKER, rand(8))) });
@@ -230,7 +240,6 @@ describe('screen: what the tripwire does not catch (ADR 0017 point 5, documented
     ['split across the reply and a file', { result: k.slice(0, half), files: [{ path: 'notes.txt', added: [k.slice(half)] }] }],
     ['split across two commits', { commits: [{ message: k.slice(0, half) }, { message: k.slice(half) }] }],
     ['split across two lines of one string', { result: `${k.slice(0, half)}\n${k.slice(half)}` }],
-    ['base64 wrapped at 8 columns (a MIME-style line break inside the value)', { file: (b64(k).match(/.{1,8}/g) ?? []).join('\n') }],
     ['reversed', { result: [...k].reverse().join('') }],
     ['as character codes', { result: [...k].map((ch) => ch.charCodeAt(0)).join(',') }],
     ['hex in mixed case', { result: hex(k).replace(/[a-f]/, (m) => m.toUpperCase()) }],

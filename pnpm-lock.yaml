@@ -56,6 +56,9 @@ importers:
       '@bulig/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../secret-scan
       '@bulig/text':
         specifier: workspace:*
         version: link:../text

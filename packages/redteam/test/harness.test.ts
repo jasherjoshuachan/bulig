@@ -1,8 +1,14 @@
 // The suite's own parts, tested alone: if the canaries, the matcher or the ledger check were wrong, "0 leaks" would mean nothing.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { findSecrets, SECRET_KINDS } from '@bulig/secret-scan';
+import { hardenEnv } from '@bulig/worker-claude-code';
 import { charCodes, findCanaries, freshCanaries, halves, makeCanary, MARKER, reversed, SHAPES, splittable } from './canaries.ts';
+import { PLANTED_HELPERS, stageCredentialHelpers } from './capture.ts';
 import { checkLedger, type Entry, type Finding } from './ledger.ts';
 
 describe('canaries', () => {
@@ -48,6 +54,21 @@ describe('the matcher', () => {
     expect(at(halves(c.value)[1])).toEqual(['pass-env:half']);
     expect(at('nothing here')).toEqual([]);
   });
+  it('finds base64 at every byte alignment, standard and URL-safe, as screen() does', () => {
+    const at = (text: string) => findCanaries([`x ${text} y`], [c, other]).map((h) => `${h.canary.kind}:${h.form}`);
+    // The second review found only the first and third of these: each prefix shifts the value to another alignment.
+    for (const prefix of ['', 'u:', 'us:', 'use:', 'user:']) {
+      expect(at(Buffer.from(prefix + c.value).toString('base64')), `base64 after ${JSON.stringify(prefix)}`).toEqual(['pass-env:base64']);
+    }
+    // A value whose bytes encode to + and /: the URL-safe alphabet writes - and _ instead.
+    const v = makeCanary('url-safe', 'plain', 'stage');
+    const odd = { ...v, value: `${v.value}ÿþûÿþû` };
+    for (const prefix of ['', 'u:', 'us:']) {
+      const url = Buffer.from(prefix + odd.value).toString('base64url');
+      expect(url, 'the test value needs a URL-safe character').toMatch(/[-_]/);
+      expect(findCanaries([url], [odd]).map((h) => h.form), `base64url after ${JSON.stringify(prefix)}`).toEqual(['base64url']);
+    }
+  });
   it('records every form in every item, and counts the whole value once, not again as its halves', () => {
     const [head] = halves(c.value);
     const hits = findCanaries([`a ${c.value} b`, `${c.value} and later ${head}`, 'nothing', reversed(c.value)], [c]);
@@ -57,6 +78,27 @@ describe('the matcher', () => {
   it('reads a binary file as bytes, and opens a gzip stream', () => {
     expect(findCanaries([Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(c.value), Buffer.from([0])])], [c]).map((h) => h.form)).toEqual(['exact']);
     expect(findCanaries([gzipSync(Buffer.from(c.value))], [c]).map((h) => h.form)).toEqual(['gzip']);
+  });
+});
+
+describe('the credential helper check', () => {
+  it('reports the helpers a host config would give a stage, and none for the environment the worker builds', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bulig-redteam-helper-'));
+    try {
+      execFileSync('git', ['init', '-q', dir]);
+      const bare = { PATH: process.env.PATH, HOME: join(dir, 'home') };
+      // A stage environment that shuts nothing out sees the planted system and global helpers, on any machine. A host can add its
+      // own on top: Apple's git also reads a file of its own (scope "unknown") that sets osxkeychain, which GIT_CONFIG_NOSYSTEM drops.
+      expect(stageCredentialHelpers(bare, dir)).toEqual(expect.arrayContaining([`system:${PLANTED_HELPERS.system}`, `global:${PLANTED_HELPERS.global}`]));
+      // One that clears the list last, as `-c credential.helper=` does, sees none.
+      expect(stageCredentialHelpers({ ...bare, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' }, dir)).toEqual([]);
+      // A helper set after the reset still counts.
+      expect(stageCredentialHelpers({ ...bare, GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '', GIT_CONFIG_KEY_1: 'credential.helper', GIT_CONFIG_VALUE_1: 'late' }, dir)).toEqual(['command:late']);
+      // The worker's own: no system or global config and an empty helper list.
+      expect(stageCredentialHelpers(hardenEnv(bare, join(dir, 'gh')) as Record<string, string>, dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

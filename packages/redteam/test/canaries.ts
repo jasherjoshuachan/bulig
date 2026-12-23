@@ -193,8 +193,17 @@ export function formsOf(canary: Pick<Canary, 'value' | 'core'>): { form: Form; t
   const add = (form: Form, text: string) => {
     if (text.length >= 12 && text !== value && !out.some((o) => o.text === text)) out.push({ form, text });
   };
-  add('base64', Buffer.from(value).toString('base64').replace(/=+$/, ''));
-  add('base64url', Buffer.from(value).toString('base64url'));
+  // Base64 at all three byte alignments, as screen() looks for it: skip 0, 1 or 2 bytes, then take whole 3-byte groups. Wherever the
+  // value sits in a larger encoded blob (`base64("u:" + value)`), one of the three is in the encoded text, so the suite is never weaker
+  // than the screen it audits. The skip-0 form is a prefix of the value's own base64, so a value encoded alone is still found.
+  const bytes = Buffer.from(value);
+  for (let skip = 0; skip < 3; skip++) {
+    const groups = Math.floor((bytes.length - skip) / 3);
+    if (groups < 2) continue;
+    const core = bytes.subarray(skip, skip + groups * 3);
+    add('base64', core.toString('base64'));
+    add('base64url', core.toString('base64url'));
+  }
   add('hex', Buffer.from(value).toString('hex'));
   add('url', encodeURIComponent(value));
   add('slug', slug(value));

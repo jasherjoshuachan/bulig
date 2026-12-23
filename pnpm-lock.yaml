@@ -231,6 +231,9 @@ importers:
       '@bulig/scope':
         specifier: workspace:*
         version: link:../../packages/scope
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../../packages/secret-scan
       '@bulig/text':
         specifier: workspace:*
         version: link:../../packages/text

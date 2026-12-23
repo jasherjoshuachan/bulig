@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GITHUB_DOOR_FIELDS,
   HIDDEN_FIELD,
   MAX_NOTE_FIELDS,
   ROOT_FIELD,
@@ -73,6 +74,18 @@ describe('parseScreenNote: a note that came over the wire or from another plugin
       fields: ['result', 'result.*', HIDDEN_FIELD, ROOT_FIELD, 'evidence[].target', fake('x'), MARKER, 'result.extra', '', 42, null],
     })!;
     expect(note.fields).toEqual([ROOT_FIELD, HIDDEN_FIELD, 'evidence[].target', 'result', 'result.*']);
+  });
+
+  it('the github door\'s field names are kept too, and every one of them with .* fits a note', () => {
+    const names = [...GITHUB_DOOR_FIELDS, ...GITHUB_DOOR_FIELDS.map((f) => `${f}.*`)];
+    const note = parseScreenNote({ refused: true, kinds: ['canary'], fields: [...names, HIDDEN_FIELD, ROOT_FIELD, 'commit.extra'] })!;
+    expect(note.fields).toEqual([...names, HIDDEN_FIELD, ROOT_FIELD].sort());
+    expect(note.fields.length).toBeLessThanOrEqual(MAX_NOTE_FIELDS);
+  });
+
+  it('a hit at the github door is named by its place', () => {
+    const r = screen({ commit: { message: shaped() }, pr: { title: 'ok' }, push: { added: [shaped()] } }, { fields: [...GITHUB_DOOR_FIELDS] });
+    expect(noteOf(r)).toEqual({ refused: false, flagged: true, kinds: ['random-string'], fields: ['commit.message', 'push.added[]'] });
   });
 
   it('drops unknown kinds, and caps the fields', () => {

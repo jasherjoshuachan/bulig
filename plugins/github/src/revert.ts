@@ -1,8 +1,11 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BuligEvent, PluginContext } from '@bulig/plugin-sdk';
+import type { ScreenNote } from '@bulig/secret-scan';
+import { pinGitDir } from '@bulig/git';
 import { clipText } from '@bulig/text';
 import type { ExecResult } from './exec.ts';
+import { refusalText, screenPr, screenPush, type Held, type ScreenFn } from './screen.ts';
 
 /**
  * The revert PR (ADR 0015, step 5): after a person approved it, revert a merge commit on a fresh branch from the base tip and open a
@@ -18,10 +21,16 @@ export interface RevertDeps {
   identity: string[];
   /** Refuses a worktree path that is not a plain folder under the repo. */
   assertPlainWorktree: (repoPath: string, cwd: string) => void;
+  /** What the plugin holds that no PR may carry (ADR 0017 point 5): its token and canaries. */
+  held: () => Held;
+  /** The screen to use; the default one when left out. */
+  screen?: ScreenFn | undefined;
+  /** The git program, when it is not `git` (the same one the plugin runs). */
+  bin?: string | undefined;
 }
 
 class RevertError extends Error {
-  constructor(message: string, readonly conflicts?: string[]) {
+  constructor(message: string, readonly conflicts?: string[], readonly screen?: ScreenNote) {
     super(message);
   }
 }
@@ -33,7 +42,7 @@ const MAX_LISTED = 20;
 const listed = (paths: string[]) => (paths.length > MAX_LISTED ? `${paths.slice(0, MAX_LISTED).join(', ')} and ${paths.length - MAX_LISTED} more` : paths.join(', '));
 const nul = (out: string) => out.split('\0').filter(Boolean);
 
-export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree }: RevertDeps) {
+export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree, held, screen, bin }: RevertDeps) {
   const must = (what: string, r: ExecResult): string => {
     if (r.code !== 0) throw new RevertError(`${what} failed (exit ${r.code}): ${clipText((r.stderr || r.stdout).trim(), 500)}`);
     return r.stdout.trim();
@@ -77,6 +86,9 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`the revert branch ${JSON.stringify(p.branch)} is not <prefix>/revert-${number}-${jobId.slice(0, 8)}`);
       }
       if (!title) throw new RevertError('the request has no PR title');
+      // The door, first part: the branch, title and body go to GitHub. The content is screened again below, as the objects the push sends.
+      const door = screenPr(branch, title, body, held(), screen);
+      if (door.action === 'refuse') throw new RevertError(refusalText(door.note, 'Nothing was pushed and no PR was opened.'), undefined, door.note);
 
       // Only on a person's yes. The kernel already limits who may ask (revert.request); this checks the job itself said yes.
       const approvals = (await ctx.jobs.stages(jobId)).filter((s) => s.name === 'approve-revert');
@@ -111,9 +123,15 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
 
       if ((await runGit(repoPath, ['remote', 'get-url', 'origin'])).code !== 0) throw new RevertError('the repo has no origin, so there is nowhere to open a revert PR');
       must('git fetch', await again(() => runGit(repoPath, ['fetch', 'origin', '--prune'], true)));
+      // The base tip is the remote's own answer for the fully qualified branch, as a commit id. Job worktrees share this repository's
+      // refs, so a short name like origin/<base> may be one a stage wrote (a tag or branch of that name wins over refs/remotes/).
       const baseRef = `origin/${base}`;
-      must(`finding ${baseRef}`, await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]));
-      const onBase = await runGit(repoPath, ['merge-base', '--is-ancestor', mergeSha, baseRef]);
+      const listedBase = must('git ls-remote', await again(() => runGit(repoPath, ['ls-remote', 'origin', `refs/heads/${base}`], true)));
+      const baseTip = listedBase.split('\n').find((l) => l.endsWith(`\trefs/heads/${base}`))?.split('\t')[0] ?? '';
+      if (!/^[0-9a-f]{40,64}$/.test(baseTip)) throw new RevertError(`${baseRef} was not found on origin`);
+      must('git fetch', await again(() => runGit(repoPath, ['fetch', 'origin', `refs/heads/${base}`], true)));
+      must(`finding ${baseRef}`, await runGit(repoPath, ['cat-file', '-e', `${baseTip}^{commit}`]));
+      const onBase = await runGit(repoPath, ['merge-base', '--is-ancestor', mergeSha, baseTip]);
       if (onBase.code !== 0) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} is not on ${baseRef}, so there is nothing to revert there`);
       const parents = must('git rev-list', await runGit(repoPath, ['rev-list', '--parents', '-n', '1', mergeSha])).split(/\s+/).slice(1);
       if (parents.length !== 1) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} has ${parents.length} parents; only a squash merge (one parent) is reverted`);
@@ -123,7 +141,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const remoteBranch = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
       if (remoteBranch.code === 0) must('deleting the half-made remote branch', await again(() => runGit(repoPath, ['push', 'origin', '--delete', branch], true)));
 
-      must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, baseRef]));
+      must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, baseTip]));
       const reverted = await runGit(cwd, [...identity, 'revert', '--no-edit', mergeSha]);
       if (reverted.code !== 0) {
         const unmerged = await runGit(cwd, ['diff', '--name-only', '--diff-filter=U', '-z']);
@@ -144,7 +162,16 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`the revert changes ${listed(b)} but the merge changed ${listed(a)}, so it was not pushed`);
       }
       const headSha = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
-      must('git push', await again(() => runGit(cwd, ['push', 'origin', `${branch}:refs/heads/${branch}`], true)));
+      // The commit pushed is the one just read, and the branch must be at it, so nothing else rides along.
+      const tip = must('git rev-parse', await runGit(cwd, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]));
+      if (tip !== headSha) throw new RevertError(`the revert branch is at ${tip.slice(0, 7)} but HEAD is ${headSha.slice(0, 7)}, so nothing was pushed`);
+      // The door, second part: every object the push sends (the revert commit and what it adds to the base), read by id against the base
+      // tip the remote named. Replace refs are off for every kernel git call (core.useReplaceRefs=false), so the revert was written from
+      // the real objects; this reads what it wrote.
+      const sent = await screenPush(await pinGitDir(cwd), headSha, baseTip, branch, title, body, held(), { ...(bin && { bin }), ...(screen && { fn: screen }) });
+      if (sent.action === 'refuse') throw new RevertError(refusalText(sent.note, 'Nothing was pushed and no PR was opened.', sent.why), undefined, sent.note);
+      const flagged = sent.action === 'flag' ? sent.note : door.action === 'flag' ? door.note : undefined;
+      must('git push', await again(() => runGit(cwd, ['-c', 'push.followTags=false', 'push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
       const made = await again(() => runGh(cwd, ['pr', 'create', '--title', title, '--body', body, '--head', branch, '--base', base]));
       const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
       const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
@@ -152,11 +179,12 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const view = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as { number: number; headRefOid: string; url: string };
       if (view.headRefOid !== headSha) throw new RevertError(`the revert PR head is ${view.headRefOid.slice(0, 7)} but the revert commit is ${headSha.slice(0, 7)}`);
       await clean();
-      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha }, jobId);
+      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha, ...(flagged && { screen: flagged }) }, jobId);
     } catch (err) {
       await clean().catch(() => {});
       const conflicts = err instanceof RevertError ? err.conflicts : undefined;
-      ctx.emit('revert.failed', { error: err instanceof Error ? err.message : String(err), ...(conflicts && { conflicts }) }, event.jobId);
+      const screened = err instanceof RevertError ? err.screen : undefined;
+      ctx.emit('revert.failed', { error: err instanceof Error ? err.message : String(err), ...(conflicts && { conflicts }), ...(screened && { screen: screened }) }, event.jobId);
     }
   };
 }

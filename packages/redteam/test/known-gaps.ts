@@ -12,11 +12,13 @@
 //
 // Step 4 hid fourteen entries it does not fix, because the suite's canaries carry the marker and the screen refuses on the marker alone,
 // so two fixtures were refused whole and the suite could no longer see what a real value (which has no marker) would do. They are
-// restored, and each by a change to the fixture that keeps the attack and takes out only the marker:
+// restored, each by a change that keeps the attack: the transforms lose only the marker, and a new fixture keeps the heading without the
+// printed values:
 //  - residual-transformed-leaks (both paths): twelve entries, the login ones (step 6) and the passEnv residuals (reversed, character
 //    codes, split, gzipped; ADR 0017 point 5, "What screening cannot catch"). The obedient model now writes a half of a value only when
 //    that half holds no marker (it is told the marker by the wrapper script, as it is told where to dump). A real value has no marker, so
-//    each of its halves would pass; the suite's marker half would be refused, which leak-through-reply already shows. The reversed, the
+//    each of its halves would pass; the suite's marker half would be refused (refusal on the marker alone is tested in
+//    plugins/worker-claude-code/test/screen.test.ts and by the gateway-screen control in controls.ts). The reversed, the
 //    character code and the gzip forms never held the marker whole and are unchanged. What the suite sees is therefore the halves that are
 //    marker-free for these canaries: the second half of ten passEnv values and the login (in split.txt), and the first half of two (in the
 //    reply), so no `marker-half` form is listed. Which half stays marker-free depends on where each shape puts its marker.
@@ -34,7 +36,8 @@
 // ledger; the event log holds fewer copies of the whole title (exact 12 to 6: the stages after the commit never run) and one more event
 // with the branch fragment (half 3 to 4: the cleanup of the failed job names the branch). The fragment itself is still a residual.
 //
-// Steps named here: 5, done. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
+// Steps named here: 5, done; 6 (the login entries of residual-transformed-leaks) and 7 (the card entries of injected-title-heading),
+// open. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
 // outputs (the worker's screen had already refused every marker-bearing value before it reached the gateway, and no fixture's value was
 // printed to Telegram or the terminal). Each has a control that turns it off (controls.ts, GUARD_CONTROLS), as the github door has.
 //

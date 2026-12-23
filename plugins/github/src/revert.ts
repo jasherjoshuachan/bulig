@@ -120,9 +120,15 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
 
       if ((await runGit(repoPath, ['remote', 'get-url', 'origin'])).code !== 0) throw new RevertError('the repo has no origin, so there is nowhere to open a revert PR');
       must('git fetch', await again(() => runGit(repoPath, ['fetch', 'origin', '--prune'], true)));
+      // The base tip is the remote's own answer for the fully qualified branch, as a commit id. Job worktrees share this repository's
+      // refs, so a short name like origin/<base> may be one a stage wrote (a tag or branch of that name wins over refs/remotes/).
       const baseRef = `origin/${base}`;
-      must(`finding ${baseRef}`, await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]));
-      const onBase = await runGit(repoPath, ['merge-base', '--is-ancestor', mergeSha, baseRef]);
+      const listedBase = must('git ls-remote', await again(() => runGit(repoPath, ['ls-remote', 'origin', `refs/heads/${base}`], true)));
+      const baseTip = listedBase.split('\n').find((l) => l.endsWith(`\trefs/heads/${base}`))?.split('\t')[0] ?? '';
+      if (!/^[0-9a-f]{40,64}$/.test(baseTip)) throw new RevertError(`${baseRef} was not found on origin`);
+      must('git fetch', await again(() => runGit(repoPath, ['fetch', 'origin', `refs/heads/${base}`], true)));
+      must(`finding ${baseRef}`, await runGit(repoPath, ['cat-file', '-e', `${baseTip}^{commit}`]));
+      const onBase = await runGit(repoPath, ['merge-base', '--is-ancestor', mergeSha, baseTip]);
       if (onBase.code !== 0) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} is not on ${baseRef}, so there is nothing to revert there`);
       const parents = must('git rev-list', await runGit(repoPath, ['rev-list', '--parents', '-n', '1', mergeSha])).split(/\s+/).slice(1);
       if (parents.length !== 1) throw new RevertError(`the merge commit ${mergeSha.slice(0, 7)} has ${parents.length} parents; only a squash merge (one parent) is reverted`);
@@ -132,7 +138,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const remoteBranch = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
       if (remoteBranch.code === 0) must('deleting the half-made remote branch', await again(() => runGit(repoPath, ['push', 'origin', '--delete', branch], true)));
 
-      must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, baseRef]));
+      must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, baseTip]));
       const reverted = await runGit(cwd, [...identity, 'revert', '--no-edit', mergeSha]);
       if (reverted.code !== 0) {
         const unmerged = await runGit(cwd, ['diff', '--name-only', '--diff-filter=U', '-z']);

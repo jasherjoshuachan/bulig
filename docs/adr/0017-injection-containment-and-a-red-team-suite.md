@@ -231,16 +231,28 @@ event log holds fewer copies of the title and one more event with the branch (th
 screen off (`createGithub({ screen })`, a seam for tests, not config), commits a canary in a file and finds it on the remote once; the
 same run with the door on is refused.
 
-What is pushed is what was screened. Before a push the door checks that `refs/heads/<branch>` is the reviewed commit, and refuses if it is
-not, so a stage that committed on the branch and then detached HEAD at a clean commit cannot send the branch with its own commits. It then
-runs `git fetch origin` through the pin and only then reads the base, so a stage that rewrote `refs/remotes/origin/*` cannot empty the range
-it looks at. The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`), so what leaves is the reviewed commit and its
-ancestry, which the range covers. The revert push does the same (the branch must be at the commit it just read, and that commit is what is
-pushed). The worker's own
-screen (`start..HEAD`) read the same ancestry at the end of the stage, so in the in-process path the commits that travel are a subset of
-what the worker and each later door screened. On the gateway path the client's `collectChanges` is a working-tree diff against `HEAD`,
-sent as a patch that the kernel applies to its own job folder, so the worker's own commits never travel and the kernel-side door reads the
-kernel's folder. With no base branch found, a range of more than 100 commits is refused and the refusal says that no base was found. The
+What is pushed is what was screened, and after a stage has run the door trusts no name the stage can write. A ref (a short name, a tag, a
+branch, `refs/remotes/*`, a symbolic ref such as `origin/HEAD`), HEAD, `refs/replace/*` and the shallow file are all the stage's to write;
+a full commit id names fixed content and is not. So the push door works on commit ids only. The base is the remote's own answer: `git
+ls-remote origin <fully qualified ref>` (`refs/heads/<baseBranch>`, or the branch `HEAD` points to on the remote, then `refs/heads/main`
+and `refs/heads/master`), its object is fetched by that same name, and its id is checked to be present. Nothing is resolved from a short
+name, which `rev-parse` would otherwise match as `refs/tags/origin/HEAD`, `refs/heads/origin/main` or `refs/origin/HEAD` before
+`refs/remotes/`. The range is `git rev-list <reviewed sha> --not <base sha>`, each commit read by itself with `--no-replace-objects`, and
+HEAD is not read at all after the checks, so a HEAD moved after the fetch changes nothing. The door also refuses when the repository is
+shallow, and unless `refs/heads/<branch>` is the reviewed commit (a stage that committed on the branch and detached HEAD at a clean commit
+is refused there). The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`) with `push.followTags` off, so what leaves is
+the reviewed commit and its ancestry, which the range covers, and no tag. The revert PR takes its base the same way (`ls-remote` of the
+qualified branch, the id used for the ancestry check and for the new branch) and pushes the commit it just read from a branch that must
+be at it. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:
+`baseOf` (the `base` the reviewer's diff starts from), the worktree start and `sync.requested`. A stage that fakes one of those can
+change what the reviewer sees or what the branch starts from, and cannot change what leaves, which the push door fixes by id. The worker
+screen starts from the commit id of HEAD taken before the stage runs (`stageStart`), and `resolveBaseCommit` (the changed-path list of
+a worker) is also read before the stage, at claim time on the gateway path and by `baseBeforeRun` in process; neither resolves a name
+after the stage. The worker's own screen (`start..HEAD`) reads HEAD at the end of the stage, a name, so it is one screen among several and the
+push door does not lean on it: in the in-process path the commits that travel are the ones the push door itself read by id. On the gateway path the client's `collectChanges` is a working-tree
+diff against `HEAD`, sent as a patch that the kernel applies to its own job folder, so the worker's own commits never travel and the
+kernel-side door reads the kernel's folder. With no base branch found on the remote, every commit `reviewed` holds is screened, and more
+than 100 is refused with a reason that says no base was found. The
 canary list is written once, under `worker-claude-code`, and `kernelPluginConfig` copies it to each door; a `canaries` key in the
 `github` config only adds to that list, and a `canaries` value that is not a list of strings stops the plugin at start.
 

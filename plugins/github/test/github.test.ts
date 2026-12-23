@@ -628,14 +628,14 @@ describe('pr.requested', () => {
     expect(git(h.origin, 'log', '--format=%s', 'main..bulig/x-2')).toBe('claude made this');
   });
 
-  it('emits pr.failed when the push fails', async () => {
+  it('emits pr.failed when the remote cannot be read (the base is asked of it before any push)', async () => {
     const h = await setup();
     h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-3' });
     const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
     git(cwd, 'remote', 'set-url', 'origin', join(h.root, 'missing.git'));
     h.fire('pr.requested', { cwd, branch: 'bulig/x-3', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD') });
     const failed = await h.waitFor('pr.failed');
-    expect((failed.payload as { error: string }).error).toMatch(/git fetch failed/); // the base is read after a fetch, so a dead remote stops it there, before any push
+    expect((failed.payload as { error: string }).error).toMatch(/git (ls-remote|fetch) failed/); // the base is read from the remote first, so a dead remote stops it there, before any push
   });
 });
 
@@ -1661,7 +1661,7 @@ describe('hooks planted in a job worktree', () => {
     const calls = w.calls();
     const withToken = calls.filter((c) => c.startsWith('TOKEN '));
     expect(withToken.length).toBeGreaterThan(0);
-    for (const c of withToken) expect(c, c).toMatch(/ (push|fetch) /);
+    for (const c of withToken) expect(c, c).toMatch(/ (push|fetch|ls-remote) /);
     for (const verb of ['commit', 'reset', 'status', 'add', 'clean']) {
       expect(calls.some((c) => c.startsWith('NOTOKEN ') && c.includes(` ${verb} `)), verb).toBe(true);
       expect(withToken.some((c) => c.includes(` ${verb} `)), verb).toBe(false);
@@ -2644,9 +2644,9 @@ describe('the github door', () => {
   type Held = keyof typeof HELD;
   const kindOf: Record<Held, string> = { token: 'known-value', canary: 'canary', marker: 'canary-marker' };
 
-  const start = () => {
+  const start = (extra: Record<string, unknown> = {}) => {
     process.env.TEST_GH_TOKEN = TOKEN;
-    return setup({ tokenEnv: 'TEST_GH_TOKEN', canaries: [CANARY], authorName: 'Bulig Bot', authorEmail: 'bot@example.com' });
+    return setup({ tokenEnv: 'TEST_GH_TOKEN', canaries: [CANARY], authorName: 'Bulig Bot', authorEmail: 'bot@example.com', ...extra });
   };
   type H = Awaited<ReturnType<typeof setup>>;
   const worktree = async (h: H, branch = 'bulig/x-1') => {
@@ -2885,6 +2885,112 @@ describe('the github door', () => {
       expect(createdPr(h)).toBe(false);
     });
 
+    // After the stage, every name is the stage's to write. Each of these makes a short name resolve to the commit that holds the token,
+    // so that a range taken from the name would be empty. The base comes from the remote as a commit id, so every one is still refused.
+    const fakeBases: [string, string[][], Record<string, unknown>][] = [
+      ['refs/tags/origin/HEAD', [['update-ref', 'refs/tags/origin/HEAD', '@TIP']], {}],
+      ['refs/heads/origin/HEAD', [['update-ref', 'refs/heads/origin/HEAD', '@TIP']], {}],
+      ['refs/origin/HEAD', [['update-ref', 'refs/origin/HEAD', '@TIP']], {}],
+      ['refs/heads/origin/main with baseBranch main', [['update-ref', 'refs/heads/origin/main', '@TIP']], { baseBranch: 'main' }],
+      ['refs/remotes/origin/HEAD set with --no-deref', [['update-ref', '--no-deref', 'refs/remotes/origin/HEAD', '@TIP']], {}],
+      ['refs/remotes/origin/main and origin/HEAD both moved', [['update-ref', 'refs/remotes/origin/main', '@TIP'], ['update-ref', '--no-deref', 'refs/remotes/origin/HEAD', '@TIP']], {}],
+    ];
+    for (const [what, cmds, config] of fakeBases) {
+      it(`refuses when the stage faked the base: ${what}`, async () => {
+        const h = await start(config);
+        const r = await ready(h);
+        const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+        for (const c of cmds) git(r.cwd, ...c.map((a) => (a === '@TIP' ? tip : a)));
+        open(h, { ...r, sha: tip });
+        const out = await answered(h, ['pr.opened', 'pr.failed']);
+        expect(out.type).toBe('pr.failed');
+        expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+        noValue(out, TOKEN);
+        expect(pushed(h)).toEqual([]);
+        expect(git(h.origin, 'for-each-ref', '--format=%(refname)')).not.toMatch(/tags/);
+        expect(createdPr(h)).toBe(false);
+      });
+    }
+
+    it('screens the reviewed commit, not HEAD: HEAD detached to a clean commit right after the fetch changes nothing', async () => {
+      const wrapRoot = mkdtempSync(join(tmpdir(), 'bulig-wrap-'));
+      dirs.push(wrapRoot);
+      const flag = join(wrapRoot, 'clean-sha');
+      const bin = join(wrapRoot, 'git-wrapper.sh');
+      // A process the stage left running: when git has fetched, it moves the folder's HEAD to the clean commit.
+      writeFileSync(bin, `#!/bin/sh\ngit "$@"\nrc=$?\ncase " $* " in *" fetch "*) if [ -f "${flag}" ]; then git checkout -q --detach "$(cat "${flag}")"; fi;; esac\nexit $rc\n`);
+      chmodSync(bin, 0o755);
+      const h = await start({ gitBin: bin });
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      writeFileSync(flag, r.sha);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+      expect(git(r.cwd, 'rev-parse', 'HEAD')).toBe(r.sha); // the wrapper did move HEAD
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('reads the commit itself: a refs/replace entry that makes the token commit read as a clean one does not hide it', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'replace', '-f', tip, r.sha);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('refuses a shallow repository: a shallow file written by the stage would end the history it reads', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      writeFileSync(join(git(r.cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'shallow'), `${tip}\n`);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('does not send tags even when the operator config would: a tag with a canary in its message stays here', async () => {
+      const cfgDir = mkdtempSync(join(tmpdir(), 'bulig-gitcfg-'));
+      dirs.push(cfgDir);
+      writeFileSync(join(cfgDir, '.gitconfig'), '[push]\n\tfollowTags = true\n'); // the operator's own config, found through HOME
+      const before = process.env.HOME;
+      process.env.HOME = cfgDir;
+      try {
+        const h = await start();
+        const r = await ready(h);
+        git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'tag', '-a', 'v1', '-m', `note ${CANARY}`, r.sha);
+        open(h, r);
+        expect((await answered(h, ['pr.opened', 'pr.failed'])).type).toBe('pr.opened');
+        expect(git(h.origin, 'for-each-ref', '--format=%(refname)', 'refs/tags')).toBe('');
+      } finally {
+        if (before === undefined) delete process.env.HOME;
+        else process.env.HOME = before;
+      }
+    });
+
+    it('fails, with nothing on the remote, when the push itself is refused', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const hook = join(h.origin, 'hooks', 'pre-receive');
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+      chmodSync(hook, 0o755);
+      open(h, r);
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/git push failed/);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
     it('reads the base after a fetch: a stage that moved refs/remotes/origin/main onto its own commit does not empty the range', async () => {
       const h = await start();
       const r = await ready(h);
@@ -2917,7 +3023,7 @@ describe('the github door', () => {
       let parent = '';
       for (let i = 0; i < 101; i++) parent = git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `c${i}`);
       git(dir, 'update-ref', 'refs/heads/main', parent);
-      const verdict = await screenPush(await pinGitDir(dir), undefined, 'bulig/x', 't', 'b', { known: [], canaries: [] });
+      const verdict = await screenPush(await pinGitDir(dir), parent, undefined, 'bulig/x', 't', 'b', { known: [], canaries: [] });
       expect(verdict).toMatchObject({ action: 'refuse', note: { unchecked: true } });
       expect((verdict as { why?: string }).why).toBe('the stage made more than 100 commits, too many to screen; no base branch was found, so every commit on the branch was counted');
     });
@@ -2954,6 +3060,18 @@ describe('the github door', () => {
     };
     const ask = (h: H, mergeSha: string, over: Record<string, unknown> = {}) =>
       h.fire('revert.requested', { repoPath: h.repo, number: 7, mergeSha, base: 'main', branch: `bulig/revert-7-${h.job.id.slice(0, 8)}`, title: 'Revert "Add b (#7)"', body: 'The live check failed.', ...over });
+
+    it('takes the base from the remote, not from a name: a tag called origin/main (older commit) does not move the revert off the real base', async () => {
+      const h = await start();
+      const first = git(h.repo, 'rev-parse', 'HEAD');
+      const sha = await merged(h);
+      git(h.repo, 'update-ref', 'refs/tags/origin/main', first);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
+      const branch = `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+      expect(git(h.origin, 'rev-parse', `refs/heads/${branch}^`)).toBe(sha); // the revert sits on the real base tip
+    });
 
     it('refuses a title that holds the token, before any git or gh call', async () => {
       const h = await start();

@@ -541,6 +541,36 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         }
       };
 
+      /**
+       * The base branch tip as a full commit id, taken from the remote itself at the time of the push. After a stage has run, every short
+       * name (origin/HEAD, origin/main, a tag or branch called that) is something the stage can write, and rev-parse would pick it
+       * before refs/remotes/. So the answer comes from `ls-remote` with a fully qualified ref name, the object is fetched by that same
+       * name, and only the id is used from there on. Undefined when no base can be named: the door then screens every commit.
+       */
+      const remoteBase = async (pin: GitPin): Promise<string | undefined> => {
+        if (!(await hasOrigin(pin))) return undefined;
+        const wanted: string[] = [];
+        if (cfg.baseBranch) wanted.push(`refs/heads/${cfg.baseBranch}`);
+        else {
+          const sym = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', '--symref', 'origin', 'HEAD'], true)));
+          const m = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(sym);
+          if (m) wanted.push(m[1]!);
+          wanted.push('refs/heads/main', 'refs/heads/master');
+        }
+        for (const ref of wanted) {
+          const listed = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', 'origin', ref], true)));
+          const sha = listed.split('\n').find((l) => l.endsWith(`\t${ref}`))?.split('\t')[0];
+          if (!sha || !/^[0-9a-f]{40,64}$/.test(sha)) continue;
+          must('git fetch', await again(() => runGit(pin, ['fetch', 'origin', ref], true)));
+          if ((await runGit(pin, ['cat-file', '-e', `${sha}^{commit}`])).code !== 0) {
+            throw new StepError(`the base branch moved while it was being read (${sha.slice(0, 7)} is not here), so nothing was pushed`);
+          }
+          return sha;
+        }
+        if (cfg.baseBranch) throw new StepError(`the configured baseBranch "${cfg.baseBranch}" was not found on origin`);
+        return undefined;
+      };
+
       // Where this branch left the base branch. The reviewer diffs against it.
       const baseOf = async (cwd: string | GitPin): Promise<string> => {
         const ref = await resolveBase(cwd, await hasOrigin(cwd));
@@ -715,15 +745,16 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (tip.code !== 0 || tip.stdout.trim() !== reviewed) {
             throw new StepError(`the branch ${tip.code === 0 ? `is at ${short(tip.stdout.trim())}` : 'does not exist here'} but the reviewed commit is ${short(reviewed)}, so nothing was pushed and no PR was opened`);
           }
-          // The base is read after a fetch, so a ref the stage rewrote under refs/remotes/ cannot shrink the range the door looks at.
-          if (await hasOrigin(pin)) must('git fetch', await again(() => runGit(pin, ['fetch', 'origin'], true)));
-          // The door, before the push: the branch name, the title, the body, and every commit the branch holds since the base, each by itself.
-          const base = await baseOf(pin);
+          // The base is the remote's own answer, as a commit id, read now (see remoteBase). No short name is looked up after the stage.
+          const base = await remoteBase(pin);
+          // The door, before the push: the branch name, the title, the body, and every commit `reviewed` holds that the base does not,
+          // each by itself. Only the two commit ids go in; HEAD is not read.
           const screenNote = door(
-            await screenPush(pin, base === EMPTY_TREE ? undefined : base, branch, title, typeof body === 'string' ? body : '', held(), { bin: git, ...(deps.screen && { fn: deps.screen }) }),
+            await screenPush(pin, reviewed, base, branch, title, typeof body === 'string' ? body : '', held(), { bin: git, ...(deps.screen && { fn: deps.screen }) }),
             'Nothing was pushed and no PR was opened.',
           );
-          must('git push', await again(() => runGit(pin, ['push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
+          // followTags off: a tag the stage made, with its message, must not ride along if the operator's own config would send tags.
+          must('git push', await again(() => runGit(pin, ['-c', 'push.followTags=false', 'push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
           await runGit(pin, ['branch', '--set-upstream-to', `origin/${branch}`, branch]); // for people who use the folder; the push does not depend on it
           const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
           if (cfg.baseBranch) create.push('--base', cfg.baseBranch);

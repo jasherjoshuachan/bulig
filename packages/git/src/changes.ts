@@ -108,7 +108,8 @@ interface Budget {
 }
 
 async function read(dir: GitPin, args: string[], budget: Budget, env?: NodeJS.ProcessEnv): Promise<Buffer> {
-  const r = await git(dir, args, { maxOut: Math.max(0, budget.left), ...(env && { env }), ...(budget.bin && { bin: budget.bin }) });
+  // refs/replace/ is a name the stage can write, and with it a commit reads as another one. What is screened is the object itself.
+  const r = await git(dir, ['--no-replace-objects', ...args], { maxOut: Math.max(0, budget.left), ...(env && { env }), ...(budget.bin && { bin: budget.bin }) });
   if (r.truncated) throw new ChangesError(`the changes are larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MiB, too large to screen`);
   if (r.code !== 0) throw new ChangesError(`git ${args[0]} failed: ${gitText(r)}`);
   budget.left -= r.stdout.length;
@@ -153,14 +154,24 @@ async function diffInto(dir: GitPin, cmd: string[], into: StageChanges, budget: 
  * be read (too many commits, too many bytes, a git error): the caller then refuses. `dir` is the folder's GitPin, made before the stage
  * and checked after it (checkGitPin), so a `.git` the stage rewrote is never read.
  */
-export async function stageChanges(dir: GitPin, start: string | undefined, opts: { bin?: string } = {}): Promise<StageChanges> {
+export async function stageChanges(dir: GitPin, start: string | undefined, opts: { bin?: string; head?: string; commitsOnly?: boolean } = {}): Promise<StageChanges> {
   const out: StageChanges = { files: [], added: [], binary: [], commits: [] };
   const budget: Budget = { left: MAX_CHANGE_BYTES, ...(opts.bin && { bin: opts.bin }) };
   if (start !== undefined && !SHA.test(start)) throw new ChangesError('no commit to start from');
-  const head = await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], opts.bin ? { bin: opts.bin } : {});
+  // `opts.head` is a full commit id the caller already holds (the reviewed commit): then no name, HEAD included, is read at all.
+  if (opts.head !== undefined && !SHA.test(opts.head)) throw new ChangesError('no commit to read');
+  const tip = opts.head ?? 'HEAD';
+  if (opts.commitsOnly && opts.head === undefined) throw new ChangesError('a commits-only read needs the commit');
+  const head = await git(dir, ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', `${tip}^{commit}`], opts.bin ? { bin: opts.bin } : {});
   const hasHead = head.code === 0;
+  if (opts.commitsOnly) {
+    // A shallow file is one more thing a stage can write: it ends the history where it says, and so hides what is before it.
+    const shallow = await read(dir, ['rev-parse', '--is-shallow-repository'], budget);
+    if (shallow.toString('utf8').trim() !== 'false') throw new ChangesError('the repository is shallow, so its history cannot be read in full');
+    if (!hasHead) throw new ChangesError('the commit is not in the repository');
+  }
   const ids = hasHead
-    ? (await read(dir, ['rev-list', '--reverse', `--max-count=${MAX_STAGE_COMMITS + 1}`, start ? `${start}..HEAD` : 'HEAD'], budget))
+    ? (await read(dir, ['rev-list', '--reverse', `--max-count=${MAX_STAGE_COMMITS + 1}`, start ? `${start}..${tip}` : tip], budget))
         .toString('utf8')
         .split('\n')
         .filter(Boolean)
@@ -171,13 +182,14 @@ export async function stageChanges(dir: GitPin, start: string | undefined, opts:
     out.commits.push(await read(dir, ['cat-file', 'commit', id], budget));
     await diffInto(dir, ['diff-tree', id], out, budget);
   }
+  if (opts.commitsOnly) return out;
   const scratch = await mkdtemp(join(tmpdir(), 'bulig-screen-'));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, 'index') };
     // With no commit at all the scratch index starts empty, and `diff --cached` with no commit compares against nothing.
-    if (hasHead) await read(dir, ['read-tree', 'HEAD'], budget, env);
+    if (hasHead) await read(dir, ['read-tree', tip], budget, env);
     await read(dir, ['add', '-A'], budget, env);
-    await diffInto(dir, hasHead ? ['diff', '--cached', 'HEAD'] : ['diff', '--cached'], out, budget, env);
+    await diffInto(dir, hasHead ? ['diff', '--cached', tip] : ['diff', '--cached'], out, budget, env);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

@@ -46,9 +46,9 @@ export function screenDoor(value: Record<string, unknown>, held: Held, fn: Scree
  * What git read from a folder, or why it could not. Too large and too many commits are fixed texts that name no path; any other git
  * failure is not repeated (its message can hold a file name), and is only a refusal.
  */
-async function readChanges(dir: GitPin, start: string | undefined, bin: string | undefined): Promise<{ changes: StageChanges } | { why: string | undefined }> {
+async function readChanges(dir: GitPin, start: string | undefined, bin: string | undefined, tip?: { head: string; commitsOnly?: boolean }): Promise<{ changes: StageChanges } | { why: string | undefined }> {
   try {
-    return { changes: await stageChanges(dir, start, bin ? { bin } : {}) };
+    return { changes: await stageChanges(dir, start, { ...(bin && { bin }), ...tip }) };
   } catch (err) {
     const size = err instanceof ChangesError && /too many to screen|too large to screen/.test(err.message) ? err.message : undefined;
     const hint = size && start === undefined ? `${size}; no base branch was found, so every commit on the branch was counted` : size;
@@ -65,18 +65,19 @@ const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, 
  * files left out), read through a scratch index so the folder's own index is untouched.
  */
 export async function screenCommit(pin: GitPin, head: string | undefined, message: string, branch: string | undefined, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
-  const read = await readChanges(pin, head, opts.bin);
+  const read = await readChanges(pin, head, opts.bin, head === undefined ? undefined : { head });
   if (!('changes' in read)) return cannotLook(read.why);
   const changes = read.changes;
   return screenDoor({ commit: { message, ...named('commit', changes) }, ...(branch !== undefined && { branch }) }, held, opts.fn);
 }
 
 /**
- * Before a push and the PR: the branch name, the title, the body, and every commit the branch holds since `base` (undefined when the
- * base is not a commit: every commit is then the job's), each by itself.
+ * Before a push and the PR: the branch name, the title, the body, and every commit `reviewed` holds that `base` does not (`base`
+ * undefined: every commit, all of them the job's), each by itself. Both are full commit ids; no name is read, HEAD included, so
+ * nothing the stage can write decides what is screened.
  */
-export async function screenPush(pin: GitPin, base: string | undefined, branch: string, title: string, body: string, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
-  const read = await readChanges(pin, base, opts.bin);
+export async function screenPush(pin: GitPin, reviewed: string, base: string | undefined, branch: string, title: string, body: string, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
+  const read = await readChanges(pin, base, opts.bin, { head: reviewed, commitsOnly: true });
   if (!('changes' in read)) return cannotLook(read.why);
   const changes = read.changes;
   return screenDoor({ branch, pr: { title, body }, push: named('push', changes) }, held, opts.fn);

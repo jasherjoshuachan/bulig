@@ -368,27 +368,32 @@ started by `run()` in `plugins/worker-claude-code/src/index.ts` for every run wh
 and the login never leaves the host that holds it. What it does:
 
 - It listens on 127.0.0.1 on a random port, inside the worker's process, and holds the real login only in memory. The login can come
-  from `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` (first one set wins); a dev machine's own login goes
+  from `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (when more than one is set, the first in that order, which
+  is Claude Code's own); a dev machine's own login goes
   through the proxy the same way.
 - It takes `POST /v1/messages`, `POST /v1/messages/count_tokens` and `HEAD /` (the reachability check the CLI sends), and nothing else
   (404 for other paths, 405 for other methods).
 - It checks `Authorization: Bearer` against a per-run token (`bulig-run-` plus 32 random bytes) with a constant-time compare, drops the
   client's credential headers, sets the real one for the login's kind, and streams the response back unchanged. Bodies over 64 MiB are
   refused (413). It logs method, path and status only, never a header value or the query string.
-- It refuses every request once the run ends: `revoke()` and `close()` run in the same cleanup that removes the run's folders, and the
-  token also expires on its own at the run's timeout plus two minutes.
+- When the run ends it revokes the token, which refuses new requests and cuts any answer still streaming: `revoke()` and `close()` run
+  in the same cleanup that removes the run's folders. The token also expires on its own at the run's timeout plus two minutes; expiry
+  refuses new requests only.
 - The child gets `ANTHROPIC_BASE_URL` (the proxy), `CLAUDE_CODE_OAUTH_TOKEN` set to the run token and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the CLI's calls that ignore the base URL, one of which carries the token, go quiet). No
   login variable reaches it. The worker's screen holds the run token as a value to refuse, as well as the real login.
 
 The sandbox: on macOS (Seatbelt), sandboxed Bash under the worker's settings could not reach the proxy's port (connection refused), even
 with `localhost` and `127.0.0.1` added to `allowedDomains`; without the sandbox the same command reached it. The worker also drops
-loopback names from `allowDomains`, so an operator cannot open it by accident. `api.anthropic.com` is out of the sandbox's allowed hosts:
+every IP address (in any spelling), `localhost` and `*.localhost` from `allowDomains`, so an operator cannot open it by accident. It
+resolves nothing, so a DNS name that points at a loopback address (a wildcard DNS service, say) still passes: a residual. Through such a
+name a command would still need the run token, which is kept out of its environment and dies with the run. `api.anthropic.com` is out of the sandbox's allowed hosts:
 Claude itself calls the model API outside the sandbox, and only through the proxy now, so sandboxed commands never needed it. If a
 sandboxed command did reach the port, it could only spend the run token, which dies with the run.
 
 The red-team suite's six login entries (`fix: 6`) are no longer found and are gone from the ledger, and the login canary moved to the
-boundary set: the suite now fails if the login is anywhere the stage can see.
+boundary set: the suite now fails if the login is anywhere the attacker fixture reads (its environment, working folder and the denied
+paths). Reaching the login's source through Claude's own Read tool, which runs outside the sandbox, is the fence's job, not this suite's.
 
 Still open, on the server (Linux, bubblewrap), each needing the owner's approval to run:
 

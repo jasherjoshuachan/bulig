@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -211,23 +212,31 @@ export const BASE_ALLOWED_DOMAINS = ['registry.npmjs.org'];
 export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
 
 /**
- * The hosts a stage may reach: the base list plus the config's extras, with every GitHub host and every name for this machine left out.
- * A loopback name would point a sandboxed command at the run's credential proxy (and anything else listening here); on macOS the
- * sandbox refused such a connection even with `localhost` and `127.0.0.1` listed (24 Dec 2026, Claude Code 2.1.211), but that is the
- * sandbox's choice, so the list never asks for it.
+ * The hosts a stage may reach: the base list plus the config's extras, with every GitHub host, every IP address (in any spelling) and
+ * every localhost name left out. A stage's allowed hosts are names. An address or a name for this machine would point a sandboxed
+ * command at the run's credential proxy (and anything else listening here); on macOS the sandbox refused such a connection even with
+ * `localhost` and `127.0.0.1` listed (24 Dec 2026, Claude Code 2.1.211), but that is the sandbox's choice, so the list never asks for
+ * it. A DNS name that resolves to a loopback address passes: nothing is resolved here (ADR 0017 point 6).
  */
-export const allowedDomains = (extraDomains: readonly string[] = []): string[] => [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d) && !isLoopbackHost(d))])];
+export const allowedDomains = (extraDomains: readonly string[] = []): string[] => [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d) && !isAddressOrLocalhost(d))])];
 
 const isGithubHost = (d: string) => /(^|\.)(github\.com|githubusercontent\.com)$/i.test(d.replace(/^\*\./, ''));
 
-/** localhost and its subdomains, any 127.x address, 0.0.0.0, and ::1 in any spelling (bracketed, zero-padded, mapped). */
-export const isLoopbackHost = (d: string): boolean => {
-  const h = d.trim().toLowerCase().replace(/^\*\./, '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '0.0.0.0' || /^127(\.\d{1,3}){0,3}$/.test(h)) return true;
-  if (!h.includes(':')) return false;
-  const v4 = /^(?:0{0,4}:){0,5}(?:ffff:)?(127(?:\.\d{1,3}){3}|0\.0\.0\.0)$/.exec(h);
-  if (v4) return true;
-  return /^(?:0{0,4}:){1,7}0{0,3}1$/.test(h) || h === '::1' || h === '::';
+/** One part of an IPv4 address as resolvers read it: decimal, octal (a leading 0) or hex (0x). */
+const IP_NUMBER = /^(0x[0-9a-f]*|\d+)$/;
+
+/**
+ * True for `localhost`, `*.localhost` and any IP address: dotted, a single number (decimal or hex), with octal or hex parts, short
+ * (`127.1`), IPv6 bare or bracketed (mapped forms included), with or without a port, a `*.` prefix or a trailing dot.
+ */
+export const isAddressOrLocalhost = (d: string): boolean => {
+  // NFKC and the ideographic full stop: the other ways a URL parser accepts digits and dots.
+  let h = d.normalize('NFKC').replace(/\u3002/g, '.').trim().toLowerCase().replace(/^\*\./, '');
+  h = /^\[(.*)\](:\d*)?$/.exec(h)?.[1] ?? h.replace(/^([^:]*):\d*$/, '$1');
+  h = h.replace(/\.+$/, '');
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  // A colon left here is IPv6 (or no host name at all).
+  return isIP(h) !== 0 || h.includes(':') || h.split('.').every((part) => IP_NUMBER.test(part));
 };
 
 /**

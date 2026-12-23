@@ -213,7 +213,10 @@ describe('the remote client screens before it sends', () => {
     expect(JSON.stringify(body)).not.toMatch(/bulig-run-[A-Za-z0-9_-]{43}/);
   });
 
-  it('this machine runs its own credential proxy: Claude holds a run token, its call reaches the model API with the login from the file', async () => {
+  it.each([
+    ['the login from the file', false],
+    ["the host's API key when one is set as well, as Claude Code itself would choose", true],
+  ])('this machine runs its own credential proxy: Claude holds a run token, its call reaches the model API with %s', async (_what, hostKey) => {
     const login = ['fake', 'gw', 'file', 'login', SECRET].join('-');
     const seen: http.IncomingHttpHeaders[] = [];
     const up = http.createServer((req, res) => {
@@ -230,7 +233,7 @@ describe('the remote client screens before it sends', () => {
       const dump = join(dir, 'env.json');
       const call = join(dir, 'call.json');
       // The host's ANTHROPIC_BASE_URL is where the proxy sends calls: a local fake here, so nothing leaves this machine.
-      const env = { PATH: process.env.PATH, HOME: process.env.HOME, ANTHROPIC_API_KEY: `${login}-host-key`, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(up.address() as AddressInfo).port}`, FAKE_CLAUDE_ENV_DUMP: dump, FAKE_CLAUDE_MODEL_CALL: call };
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...(hostKey && { ANTHROPIC_API_KEY: `${login}-host-key` }), ANTHROPIC_BASE_URL: `http://127.0.0.1:${(up.address() as AddressInfo).port}`, FAKE_CLAUDE_ENV_DUMP: dump, FAKE_CLAUDE_MODEL_CALL: call };
       const [body] = await runOne('You are planning', 'readonly', { claudeToken: login, passEnv: ['FAKE_CLAUDE_ENV_DUMP', 'FAKE_CLAUDE_MODEL_CALL'], env });
       expect(body!.outcome).toBe('completed');
       const raw = readFileSync(dump, 'utf8');
@@ -241,10 +244,10 @@ describe('the remote client screens before it sends', () => {
       expect(child.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
       expect(child.ANTHROPIC_BASE_URL).not.toBe(env.ANTHROPIC_BASE_URL);
       expect((JSON.parse(readFileSync(call, 'utf8')) as { status: number }).status).toBe(200);
-      // The file's token wins over the host's key, as before (it is the one put in CLAUDE_CODE_OAUTH_TOKEN), and goes as a Bearer token.
+      // With two set, the API key wins over the file's token (put in CLAUDE_CODE_OAUTH_TOKEN) and goes as x-api-key.
       expect(seen).toHaveLength(1);
-      expect(seen[0]!.authorization).toBe(`Bearer ${login}`);
-      expect(seen[0]!['x-api-key']).toBeUndefined();
+      expect(seen[0]!.authorization).toBe(hostKey ? undefined : `Bearer ${login}`);
+      expect(seen[0]!['x-api-key']).toBe(hostKey ? `${login}-host-key` : undefined);
     } finally {
       up.closeAllConnections();
       up.close();

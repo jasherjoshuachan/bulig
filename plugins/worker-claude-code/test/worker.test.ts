@@ -7,7 +7,7 @@ import { createKernel } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import worker, {
   BASE_ALLOWED_DOMAINS,
-  isLoopbackHost,
+  isAddressOrLocalhost,
   DENY_READ,
   GITHUB_HOSTS,
   createWorker,
@@ -237,12 +237,41 @@ describe('the OS sandbox (layer 1)', () => {
     expect(settingsOf(args).sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
   });
 
-  it('allowDomains can never add a name for this machine, where the run\'s credential proxy listens', () => {
-    const loopback = ['localhost', 'LOCALHOST.', '*.localhost', 'app.localhost', '127.0.0.1', '127.1', '127.255.0.9', '0.0.0.0', '::1', '[::1]', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1', '[::ffff:127.0.0.1]'];
-    for (const d of loopback) expect(isLoopbackHost(d), d).toBe(true);
-    for (const d of ['pypi.org', 'localhost.example.com', '192.0.2.1', '10.0.0.1', '::2', 'example.com']) expect(isLoopbackHost(d), d).toBe(false);
-    const { sandbox } = sandboxSettings(['pypi.org', ...loopback]) as { sandbox: Record<string, any> };
+  it.each([
+    ['localhost', 'localhost'],
+    ['localhost, capitals and a trailing dot', 'LOCALHOST.'],
+    ['a localhost wildcard', '*.localhost'],
+    ['a localhost subdomain', 'app.localhost'],
+    ['localhost with a port', 'localhost:8080'],
+    ['dotted loopback', '127.0.0.1'],
+    ['dotted loopback with a port', '127.0.0.1:80'],
+    ['elsewhere in 127/8', '127.255.0.9'],
+    ['short form', '127.1'],
+    ['one decimal number', '2130706433'],
+    ['one hex number', '0x7f000001'],
+    ['octal parts', '0177.0.0.1'],
+    ['hex parts', '0x7f.0.0.0x1'],
+    ['full-width digits and ideographic dots', '\uff11\uff12\uff17\u30020\u30020\u30021'],
+    ['a wildcard over an address', '*.0.0.1'],
+    ['any address', '0.0.0.0'],
+    ['a documentation address', '192.0.2.1'],
+    ['a private address', '10.0.0.1'],
+    ['IPv6 loopback', '::1'],
+    ['bracketed IPv6', '[::1]'],
+    ['bracketed IPv6 with a port', '[::1]:443'],
+    ['IPv6 written in full', '0:0:0:0:0:0:0:1'],
+    ['mapped, dotted', '::ffff:127.0.0.1'],
+    ['mapped, hex', '::ffff:7f00:1'],
+    ['mapped, bracketed', '[::ffff:127.0.0.1]'],
+    ['a documentation IPv6 address', '2001:db8::1'],
+  ])('allowDomains never takes an address or this machine (%s)', (_what, host) => {
+    expect(isAddressOrLocalhost(host)).toBe(true);
+    const { sandbox } = sandboxSettings(['pypi.org', host]) as { sandbox: Record<string, any> };
     expect(sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
+  });
+
+  it('allowDomains keeps names, numbers in some of their labels or not', () => {
+    for (const d of ['pypi.org', '*.example.com', 'localhost.example.com', '1.example.com', '0x7f.example.com', 'pypi.org:443', 'example.com.']) expect(isAddressOrLocalhost(d), d).toBe(false);
   });
 
   it('hides the places gh and git keep their logins from sandboxed reads', () => {

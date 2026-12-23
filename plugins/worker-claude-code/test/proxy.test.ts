@@ -135,6 +135,50 @@ describe('the per-run credential proxy', () => {
     await expect(send(proxy.url, { headers: bearer(token), body: '{}' })).rejects.toThrow(/ECONNREFUSED/);
   });
 
+  /** An upstream that starts an event stream and never ends it; `cut` resolves when the proxy drops its side. */
+  async function endlessUpstream() {
+    let dropped!: () => void;
+    const cut = new Promise<void>((r) => (dropped = r));
+    const up = await fakeUpstream((_req, res) => {
+      res.on('close', () => dropped());
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('event: message_start\ndata: {}\n\n');
+    });
+    return { ...up, cut };
+  }
+
+  /** A request held open on its stream: resolves once the first event has arrived. */
+  function openStream(url: string, token: string) {
+    return new Promise<{ req: http.ClientRequest; ended: Promise<{ complete: boolean }> }>((resolve, reject) => {
+      const req = http.request(new URL('/v1/messages', url), { method: 'POST', headers: bearer(token) }, (res) => {
+        const ended = new Promise<{ complete: boolean }>((done) => res.on('close', () => done({ complete: res.complete })));
+        res.on('error', () => {});
+        res.once('data', () => resolve({ req, ended }));
+      });
+      req.on('error', reject);
+      req.end('{}');
+    });
+  }
+
+  it('revoke cuts an answer that is still streaming, on both sides', async () => {
+    const up = await endlessUpstream();
+    const { proxy, token } = await proxyFor(up.url);
+    const { ended } = await openStream(proxy.url, token);
+    proxy.revoke();
+    await up.cut;
+    expect(await ended).toEqual({ complete: false });
+  });
+
+  it('closes the upstream request when the client goes away', async () => {
+    const up = await endlessUpstream();
+    const { proxy, token } = await proxyFor(up.url);
+    const { req } = await openStream(proxy.url, token);
+    req.destroy();
+    await up.cut;
+    // Only that request: the token still works.
+    expect((await send(proxy.url, { method: 'HEAD', path: '/' })).status).toBe(200);
+  });
+
   it('refuses the token after its expiry even if nobody revoked it', async () => {
     const up = await fakeUpstream();
     let t = 1_000_000;
@@ -287,10 +331,10 @@ describe('the run token and the child environment', () => {
     expect(newRunToken()).not.toBe(a);
   });
 
-  it('finds the login in the environment, OAuth token first, and ignores empty values', () => {
-    expect(loginOf({ CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a' })).toEqual({ kind: 'oauth', value: 'o' });
-    expect(loginOf({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a' })).toEqual({ kind: 'auth-token', value: 'a' });
-    expect(loginOf({ ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: '' })).toEqual({ kind: 'api-key', value: 'k' });
+  it('picks the login Claude Code would: auth token, then API key, then OAuth token, ignoring empty values', () => {
+    expect(loginOf({ CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a' })).toEqual({ kind: 'auth-token', value: 'a' });
+    expect(loginOf({ CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_API_KEY: 'k' })).toEqual({ kind: 'api-key', value: 'k' });
+    expect(loginOf({ CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' })).toEqual({ kind: 'oauth', value: 'o' });
     expect(loginOf({ PATH: '/bin' })).toBeUndefined();
   });
 

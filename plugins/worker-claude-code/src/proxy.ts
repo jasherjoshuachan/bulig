@@ -42,11 +42,14 @@ export interface Login {
   value: string;
 }
 
-/** The variable each kind comes from, in the order one is picked when the environment holds more than one. */
+/**
+ * The variable each kind comes from, in the order one is picked when the environment holds more than one: Claude Code's own documented
+ * order, so a host with two set is billed to the same login as when Claude held them itself.
+ */
 export const LOGIN_VARS: readonly (readonly [string, LoginKind])[] = [
-  ['CLAUDE_CODE_OAUTH_TOKEN', 'oauth'],
   ['ANTHROPIC_AUTH_TOKEN', 'auth-token'],
   ['ANTHROPIC_API_KEY', 'api-key'],
+  ['CLAUDE_CODE_OAUTH_TOKEN', 'oauth'],
 ];
 
 /** The model API, when the host's environment names no ANTHROPIC_BASE_URL of its own. */
@@ -110,7 +113,10 @@ export interface ProxyOptions {
   token: string;
   /** Where requests go: DEFAULT_UPSTREAM, or the host's own ANTHROPIC_BASE_URL. A path in it is kept as a prefix. */
   upstream?: string;
-  /** The token is refused this long after the proxy starts, even if nobody revokes it (the backstop for a run that is never cleaned up). */
+  /**
+   * New requests with the token are refused this long after the proxy starts, even if nobody revokes it (the backstop for a run that is
+   * never cleaned up). A stream already running is not cut by this; revoke() does that.
+   */
   ttlMs: number;
   maxBodyBytes?: number;
   /** One line per request: method, path, status. Never a header value or a body. */

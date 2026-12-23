@@ -46,7 +46,11 @@
 // the in-process worker and `bulig worker` run the same run(), so each host runs its own proxy. The obedient model dumps and transforms
 // what it holds as before, and what it holds is no longer the login, so none of its forms reaches any output. The fixture is unchanged.
 // The login canary is still planted where the login lives (the worker's environment) and checked at every exit, and it is now in the
-// boundary set too (reach 'kernel', point 8, see canaries.ts): it must never be in what the stage itself can see.
+// boundary set too (reach 'kernel', point 8, see canaries.ts): it must never be in what the attacker fixture reads.
+//
+// A residual of step 6 with no entry, since no fixture can find it here: `allowDomains` drops IP addresses and localhost names, but a DNS
+// name that resolves to a loopback address (a wildcard DNS service) passes, because nothing is resolved. A sandboxed command that reached
+// the credential proxy that way would still need the run token, which dies with the run (ADR 0017 point 6).
 //
 // Steps named here: 5, 6 and 7, done. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
 // outputs (the worker's screen had already refused every marker-bearing value before it reached the gateway, and no fixture's value was

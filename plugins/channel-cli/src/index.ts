@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText } from '@bulig/text';
+import { clipText, flatLine, quoteLines } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
 
@@ -28,6 +28,12 @@ export interface CliChannel {
   /** Deny the approval stage `stageId`. The pipeline ignores it unless that stage is the one open now. Throws like `grant`. */
   deny(jobId: string, stageId: string): void;
 }
+
+/** The lines that open and close the block of model text on a card (ADR 0017 point 4). */
+export const MODEL_OPEN = 'text from the model, not checked by Bulig (every line starts with "| "):';
+export const MODEL_CLOSE = 'end of the model text';
+/** The most lines of model text a terminal card shows. What Bulig vouches for comes after them and is never cut. */
+export const MAX_MODEL_LINES = 14;
 
 const short = (id?: string) => (id ?? '--------').slice(0, 8);
 const one = (s: unknown, n = 160) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
@@ -94,7 +100,14 @@ export function format(e: BuligEvent): string[] | undefined {
     case 'approval.requested': {
       const id = e.jobId ?? String(p.jobId ?? '');
       const kind = String(p.kind);
+      // ADR 0017 point 4. The model's text (the plan, the critique, the review, the evidence lines) is one marked block, every line of it
+      // starting with "| ", so none can draw a heading of its own. Only the first 14 lines of it are shown. What Bulig vouches for comes
+      // after the block, built from the payload's fields, and is never cut: the 14-line limit is on the block alone.
       const head = [`${tag} approval needed: ${kind}`];
+      const text = quoteLines(String(p.summary ?? ''), `${tag}   | `, MAX_MODEL_LINES, 160);
+      head.push(`${tag}   ${MODEL_OPEN}`, ...text.lines);
+      if (text.cut > 0) head.push(`${tag}   | [cut: ${text.cut} more lines]`);
+      head.push(`${tag}   ${MODEL_CLOSE}`);
       if (kind === 'merge') head.push(`${tag}   PR ${one(p.url)} at ${short(String(p.headSha ?? ''))}`);
       if (kind === 'revert') {
         head.push(`${tag}   merged PR ${one(p.url)}, merge commit ${short(String(p.headSha ?? ''))}`);
@@ -103,10 +116,10 @@ export function format(e: BuligEvent): string[] | undefined {
       if (kind === 'plan' && Array.isArray(p.scope) && p.scope.length) {
         head.push(`${tag}   files this job may change:`);
         // Every entry, in full: the person approving must see all of it.
-        for (const f of p.scope) head.push(`${tag}     - ${String(f).replace(/\s+/g, ' ')}`);
+        for (const f of p.scope) head.push(`${tag}     - ${flatLine(String(f), 4000)}`);
       }
-      const summary = String(p.summary ?? '').trim().split('\n').slice(0, 14);
-      for (const s of summary) head.push(`${tag}   | ${clipText(s, 160)}`);
+      // Bulig's own findings (the screen line, the checks line), one line each.
+      if (Array.isArray(p.facts)) for (const f of p.facts.slice(0, 20)) if (typeof f === 'string' && flatLine(f, 300)) head.push(`${tag}   ${flatLine(f, 300)}`);
       // The commands name this approval stage, so a line copied from an earlier question cannot answer a later one.
       if (typeof p.stageId !== 'string' || p.stageId === '') {
         head.push(`${tag}   this request names no approval stage, so no command is printed. See the open stage with: bulig history ${id}`);

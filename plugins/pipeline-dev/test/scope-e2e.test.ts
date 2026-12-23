@@ -201,8 +201,8 @@ describe('the base moves while the job runs', () => {
     expect(git(r.repo, 'rev-parse', 'origin/main')).toBe(docs.base);
     expect(git(r.repo, 'diff', '--name-only', docs.base, docs.sha).split('\n')).toEqual(['README.md']);
     // The card says the checks passed.
-    const card = r.human.requests.find((e) => (e.payload as { kind: string }).kind === 'merge')!.payload as { summary: string };
-    expect(card.summary).toContain('Checks: 1 passed.');
+    const card = r.human.requests.find((e) => (e.payload as { kind: string }).kind === 'merge')!.payload as { facts: string[] };
+    expect(card.facts).toContain('Checks: 1 passed.');
   });
 });
 

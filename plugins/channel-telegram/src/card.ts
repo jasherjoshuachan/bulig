@@ -1,0 +1,109 @@
+/**
+ * The approval card as text (ADR 0017 point 4). The card is an attack surface, because the tap is the guard: a plan that could print its
+ * own "Files this job may change" list above the real one would be approved on the strength of a list nobody checked.
+ *
+ * So the card has two kinds of text, kept apart:
+ *  - the model's text (the plan, the critique, the review, the evidence lines), inside one marked block. Every line of it starts with
+ *    "| " after it is cleaned, so none can start a line of its own, draw a heading, or forge the end of the block (the end line is the one
+ *    line that does not start with "| ", and no line of the model's text can lack the prefix);
+ *  - the parts Bulig vouches for (the PR, the scope list, the screen line, the checks line), built from the payload's structured fields
+ *    and placed after the block, where no model text can come after them or push them out: the block is cut to fit, they are not.
+ */
+import { clipText, flatLine, quoteLines } from '@bulig/text';
+
+export const MODEL_OPEN = 'Text written by the model. Bulig has not checked it. Every line of it starts with "| ":';
+export const MODEL_CLOSE = 'End of the model text.';
+export const VOUCHED_HEAD = "Bulig's own facts for this approval, built from the job record (they are not part of the text above):";
+
+/** Split text into pieces of at most `max` characters, breaking between lines (and inside a line only if one line is longer than `max`). */
+export const chunkLines = (lines: string[], max: number): string[] => {
+  const out: string[] = [];
+  let cur = '';
+  for (const raw of lines) {
+    let rest = raw;
+    do {
+      // Cut with clipText so a piece never ends in half an emoji. If the limit is smaller than one emoji, take the emoji whole.
+      const line = clipText(rest, max) || rest.slice(0, 2);
+      rest = rest.slice(line.length);
+      if (cur && cur.length + 1 + line.length > max) {
+        out.push(cur);
+        cur = '';
+      }
+      cur = cur ? `${cur}\n${line}` : line;
+    } while (rest);
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+
+export interface CardInput {
+  /** The job id, first 8 characters. */
+  jobShort: string;
+  kind: string;
+  /** The model's text. Untrusted. */
+  summary: unknown;
+  /** The approved-scope list of a plan card: Bulig's field, shown in full. */
+  scope?: unknown;
+  /** Bulig's own lines (the screen line, the checks line). Each is cleaned to one line. */
+  facts?: unknown;
+  url?: unknown;
+  headSha?: unknown;
+}
+
+const MAX_FACTS = 20;
+/** The most model lines read for one card. The text is cut to the room it has anyway. */
+const MAX_MODEL_CHARS = 40_000;
+
+/** The lines Bulig vouches for, in order: what the card is about, the scope list, then Bulig's own findings. Empty when there are none. */
+export function vouchedLines(c: CardInput): string[] {
+  const out: string[] = [];
+  const url = typeof c.url === 'string' ? flatLine(c.url, 200) : '';
+  const sha = typeof c.headSha === 'string' && c.headSha ? flatLine(c.headSha, 40).slice(0, 7) : '';
+  if (c.kind === 'merge' && url) out.push(`PR ${url}`);
+  if (c.kind === 'revert') {
+    if (url) out.push(`Merged PR ${url}${sha ? ` (merge commit ${sha})` : ''}`);
+    out.push('Approve opens a revert PR. It does not merge it: you merge it on GitHub once its checks pass. Deny keeps the change.');
+  }
+  // The approver sees every entry of the scope, in full, before the buttons.
+  const scope = c.kind === 'plan' && Array.isArray(c.scope) ? c.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${flatLine(x, 2000)}`) : [];
+  if (scope.length) out.push('Files this job may change:', ...scope);
+  if (Array.isArray(c.facts)) for (const f of c.facts.slice(0, MAX_FACTS)) if (typeof f === 'string' && flatLine(f, 300)) out.push(flatLine(f, 300));
+  return out;
+}
+
+/** The marked block of model text, cut to fit `budget` characters. The cut says how many lines it left out. */
+export function modelBlock(summary: unknown, budget: number): string {
+  const q = quoteLines(clipText(typeof summary === 'string' ? summary : '', MAX_MODEL_CHARS), '| ', Number.MAX_SAFE_INTEGER, 1000);
+  const lines = q.lines.length ? q.lines : ['| (no text)'];
+  const out: string[] = [MODEL_OPEN];
+  let used = MODEL_OPEN.length + MODEL_CLOSE.length + 2;
+  let i = 0;
+  for (; i < lines.length; i++) {
+    // 40 characters kept back for the "cut" line.
+    if (used + lines[i]!.length + 1 > budget - 40) break;
+    out.push(lines[i]!);
+    used += lines[i]!.length + 1;
+  }
+  if (i < lines.length) out.push(`| [cut: ${lines.length - i} more lines]`);
+  out.push(MODEL_CLOSE);
+  return out.join('\n');
+}
+
+/** Characters kept back from a message for what the last screen can add (a blanked value is marked, not removed). */
+const SLACK = 200;
+
+/**
+ * The card as one or more messages. One when the vouched parts leave room for the model text; otherwise the model block goes first,
+ * alone, and the vouched parts follow in as many messages as they need. The buttons belong under the LAST message, so a person
+ * can never tap on a card whose vouched parts were not sent: the caller withholds them if any earlier piece fails.
+ */
+export function buildCard(c: CardInput, maxText: number): string[] {
+  const header = `[${c.jobShort}] approval needed: ${c.kind}`;
+  const vouched = vouchedLines(c);
+  const tailLines = vouched.length ? [VOUCHED_HEAD, ...vouched] : [];
+  const tail = tailLines.join('\n');
+  const room = maxText - SLACK - header.length - tail.length - 4;
+  if (room >= 500) return [`${header}\n\n${modelBlock(c.summary, room)}${tail ? `\n\n${tail}` : ''}`];
+  const first = `${header}\n\n${modelBlock(c.summary, maxText - SLACK - header.length - 2)}`;
+  return [first, ...chunkLines(tailLines, maxText - SLACK)];
+}

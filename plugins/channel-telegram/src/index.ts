@@ -6,6 +6,9 @@ import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContex
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
+import { buildCard, chunkLines } from './card.ts';
+
+export { chunkLines };
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
 import { MONITOR_EVENT, MONITOR_PLUGIN, monitorLine } from './monitor.ts';
@@ -190,26 +193,6 @@ const bullets = (list: unknown, max: number): string[] => {
   const lines = items.slice(0, max).map((x) => `- ${x}`);
   if (items.length > max) lines.push(`... and ${items.length - max} more`);
   return lines;
-};
-/** Split text into pieces of at most `max` characters, breaking between lines (and inside a line only if one line is longer than `max`). */
-export const chunkLines = (lines: string[], max: number): string[] => {
-  const out: string[] = [];
-  let cur = '';
-  for (const raw of lines) {
-    let rest = raw;
-    do {
-      // Cut with clipText so a piece never ends in half an emoji. If the limit is smaller than one emoji, take the emoji whole.
-      const line = clipText(rest, max) || rest.slice(0, 2);
-      rest = rest.slice(line.length);
-      if (cur && cur.length + 1 + line.length > max) {
-        out.push(cur);
-        cur = '';
-      }
-      cur = cur ? `${cur}\n${line}` : line;
-    } while (rest);
-  }
-  if (cur) out.push(cur);
-  return out;
 };
 const clip = (s: string) => (s.length > MAX_TEXT ? `${clipText(s, MAX_TEXT - 20)}\n[cut]` : s);
 const usd = (n: unknown) => (typeof n === 'number' ? ` ($${n.toFixed(2)})` : '');
@@ -644,12 +627,6 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const p = blankAll(raw);
         const kind = String(p.kind);
         const stageId = String(p.stageId);
-        const head = [`[${short(jobId)}] approval needed: ${kind}`];
-        if (kind === 'merge' && p.url) head.push(`PR ${one(p.url)}`);
-        if (kind === 'revert') {
-          if (p.url) head.push(`Merged PR ${one(p.url)}${typeof p.headSha === 'string' && p.headSha ? ` (merge commit ${p.headSha.slice(0, 7)})` : ''}`);
-          head.push('Approve opens a revert PR. It does not merge it: you merge it on GitHub once its checks pass. Deny keeps the change.');
-        }
         const buttons = {
           reply_markup: {
             inline_keyboard: [
@@ -660,40 +637,26 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             ],
           },
         };
-        const summary = String(p.summary ?? '').trim();
-        // The approver sees every entry of the scope, in full, before the buttons. It goes above the plan text.
-        const scope = kind === 'plan' && Array.isArray(p.scope) ? p.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${x.replace(/\s+/g, ' ')}`) : [];
-        if (scope.length) head.push('', 'Files this job may change:', ...scope);
-        const text = `${head.join('\n')}\n\n${summary}`;
+        // Model text goes in one marked block; what Bulig vouches for (the PR, the scope list, the screen and checks lines) is built from
+        // the payload's fields and goes after it (ADR 0017 point 4). See card.ts.
+        const pieces = buildCard({ jobShort: short(jobId), kind, summary: p.summary, scope: p.scope, facts: p.facts, url: p.url, headSha: p.headSha }, MAX_TEXT);
+        const label = (piece: string, i: number) => (pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece);
         let all = true;
         for (const chat_id of await targets(jobId)) {
-          if (text.length <= MAX_TEXT) {
-            try {
-              await api.call('sendMessage', { chat_id, text: shown(text), ...buttons });
-            } catch (err) {
-              all = false;
-              ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
-            }
-            continue;
-          }
-          // Too long for one message: send the header and the whole scope first, in order, then the plan with the buttons.
-          // If any piece of the scope fails to send, the buttons are withheld in that chat: a job must not be approvable
-          // when the approver could not see what it may change.
-          const pieces = chunkLines(head, MAX_TEXT - 20);
+          // Every piece but the last goes without buttons. If one fails to send, the buttons are withheld in that chat: a job must not be
+          // approvable when the approver could not see what it may change.
           try {
-            for (const [i, piece] of pieces.entries()) {
-              await api.call('sendMessage', { chat_id, text: shown(pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece) });
-            }
+            for (const [i, piece] of pieces.slice(0, -1).entries()) await api.call('sendMessage', { chat_id, text: shown(label(piece, i)) });
           } catch (err) {
             all = false;
-            ctx.log.warn(`channel-telegram: scope list did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
+            ctx.log.warn(`channel-telegram: part of the approval card did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
             await api
-              .call('sendMessage', { chat_id, text: shown(`[${short(jobId)}] approval needed: ${kind}, but the list of files could not be sent, so there are no buttons yet. It will be sent again.`) })
+              .call('sendMessage', { chat_id, text: shown(`[${short(jobId)}] approval needed: ${kind}, but part of the card could not be sent, so there are no buttons yet. It will be sent again.`) })
               .catch(() => undefined);
             continue;
           }
           try {
-            await api.call('sendMessage', { chat_id, text: shown(`[${short(jobId)}] approval needed: ${kind} (plan text, after the list above)\n\n${summary}`), ...buttons });
+            await api.call('sendMessage', { chat_id, text: shown(label(pieces[pieces.length - 1]!, pieces.length - 1)), ...buttons });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);

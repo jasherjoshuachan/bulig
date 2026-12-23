@@ -94,7 +94,7 @@ describe('a refused stage is a failed attempt that keeps only the note', () => {
 describe('a flagged stage goes on, and its note is on the next card', () => {
   const flag = (fields: string[]) => ({ refused: false, flagged: true, kinds: ['random-string'], fields });
 
-  it('the plan card shows the flag of the plan and the critique, kinds and places only, ahead of the model\'s text', async () => {
+  it('the plan card shows the flag of the plan and the critique, kinds and places only, in the facts and not in the model\'s text', async () => {
     const r = rig({
       plan: (stage) => ({ type: 'stage.completed', payload: { stage, ok: true, result: `A plan\n\n${SCOPE_BLOCK}`, screen: flag(['result', 'made-up']) } }),
       critique: (stage) => ({ type: 'stage.completed', payload: { stage, ok: true, result: 'Fine.', screen: flag(['evidence[].target']) } }),
@@ -102,11 +102,13 @@ describe('a flagged stage goes on, and its note is on the next card', () => {
     await r.k.start();
     const job = await r.k.jobs.create({ repo: '/repo', title: 'Do a thing', body: 'details' });
     await settle(r.k);
-    const summary = String((r.human.requests.at(-1)!.payload as { summary: string }).summary);
-    expect(summary.startsWith('SCREEN')).toBe(true);
-    expect(summary).toContain('plan: random-string in result');
-    expect(summary).toContain('critique: random-string in evidence[].target');
-    expect(summary).not.toContain('made-up');
+    const card = r.human.requests.at(-1)!.payload as { summary: string; facts: string[] };
+    // The flag is Bulig's own line, built from the stored note: it is in `facts`, and the model's `summary` carries none of it.
+    expect(card.facts[0]).toMatch(/^SCREEN /);
+    expect(card.facts).toContain('plan: random-string in result');
+    expect(card.facts).toContain('critique: random-string in evidence[].target');
+    expect(card.facts.join('\n')).not.toContain('made-up');
+    expect(card.summary).not.toContain('SCREEN');
     expect(await outputOf(r.k, job.id, 'plan')).toMatchObject({ screen: flag(['result']) });
   });
 
@@ -115,15 +117,15 @@ describe('a flagged stage goes on, and its note is on the next card', () => {
     await r.k.start();
     const job = await r.k.jobs.create({ repo: '/repo', title: 'Do a thing', body: 'details' });
     await settle(r.k);
-    const plan = String((r.human.requests.at(-1)!.payload as { summary: string }).summary);
-    expect(plan).not.toContain('SCREEN');
+    const plan = r.human.requests.at(-1)!.payload as { facts: string[] };
+    expect(plan.facts).toEqual([]);
     r.human.grant(job.id, 'plan');
     await settle(r.k);
     // The flag does not stop the commit: shape hits are warnings.
     expect(r.github.map((g) => g.type)).toContain('commit.requested');
-    const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string };
+    const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string; facts: string[] };
     expect(merge.kind).toBe('merge');
-    expect(merge.summary).toContain('build: random-string in changes.added[]');
+    expect(merge.facts).toContain('build: random-string in changes.added[]');
   });
 });
 
@@ -140,13 +142,15 @@ describe('the github door\'s note (ADR 0017 point 5, order of work step 5)', () 
     await settle(r.k);
     r.human.grant(job.id, 'plan');
     await settle(r.k);
-    const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string };
+    const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string; facts: string[] };
     expect(merge.kind).toBe('merge');
-    expect(merge.summary.startsWith('SCREEN')).toBe(true);
-    expect(merge.summary).toContain('build: aws-access-key-id, random-string in changes.added[], commit.message');
-    expect(merge.summary).toContain('test: aws-access-key-id in commit.message');
-    expect(merge.summary).toContain('pr: jwt in pr.title');
-    expect(merge.summary).not.toContain('not-a-field');
+    const facts = merge.facts.join('\n');
+    expect(merge.facts.some((f) => f.startsWith('SCREEN'))).toBe(true);
+    expect(facts).toContain('build: aws-access-key-id, random-string in changes.added[], commit.message');
+    expect(facts).toContain('test: aws-access-key-id in commit.message');
+    expect(facts).toContain('pr: jwt in pr.title');
+    expect(facts).not.toContain('not-a-field');
+    expect(merge.summary).not.toContain('SCREEN');
     expect(await outputOf(r.k, job.id, 'pr')).toMatchObject({ screen: door(['jwt'], ['pr.title']) });
   });
 
@@ -157,7 +161,8 @@ describe('the github door\'s note (ADR 0017 point 5, order of work step 5)', () 
     await settle(r.k);
     r.human.grant(job.id, 'plan');
     await settle(r.k);
-    const merge = r.human.requests.at(-1)!.payload as { summary: string };
+    const merge = r.human.requests.at(-1)!.payload as { summary: string; facts: string[] };
+    expect(merge.facts.join('\n')).not.toContain('SCREEN');
     expect(merge.summary).not.toContain('SCREEN');
     expect(await outputOf(r.k, job.id, 'pr')).not.toHaveProperty('screen');
   });

@@ -335,7 +335,7 @@ describe('loops and failures', () => {
     r.human.grant(job.id, 'merge');
     await settle(r.k);
     expect((await r.k.jobs.get(job.id))!.status).toBe('awaiting_approval');
-    expect(String((r.human.requests.at(-1)!.payload as { summary: string }).summary)).toMatch(/refused/);
+    expect((r.human.requests.at(-1)!.payload as { facts: string[] }).facts.join('\n')).toMatch(/refused/);
     r.human.grant(job.id, 'merge');
     await settle(r.k);
     expect((await r.k.jobs.get(job.id))!.status).toBe('done');
@@ -1367,7 +1367,7 @@ describe('sync with the base and the PR checks', () => {
     const merge = r.human.requests.filter((e) => (e.payload as { kind: string }).kind === 'merge');
     expect(merge).toHaveLength(1);
     expect(merge[0]!.payload).toMatchObject({ headSha: 'abc1234-2' });
-    expect((merge[0]!.payload as { summary: string }).summary).toContain('Checks: 1 passed.');
+    expect((merge[0]!.payload as { facts: string[] }).facts).toContain('Checks: 1 passed.');
     r.human.grant(job.id, 'merge');
     await settle(r.k);
     expect(r.github.at(-1)).toMatchObject({ type: 'merge.requested', payload: { headSha: 'abc1234-2' } });

@@ -1,5 +1,7 @@
 You are building a change in this repository. Work only inside the current directory.
 
+{{dataRule}}
+
 Task: {{title}}
 
 Details:

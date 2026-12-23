@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BLANK, CANARY_MARKER, UNCHECKED_TEXT } from '@bulig/secret-scan';
 import { until } from './fake-telegram.ts';
 import { boot, CHAT, startFake } from './harness.ts';
+import { MODEL_CLOSE, MODEL_OPEN, VOUCHED_HEAD } from '../src/card.ts';
 
 /**
  * The Telegram screen (ADR 0017 point 5, order of work step 5): every outgoing message is screened for the bot token, the kernel's
@@ -59,7 +60,22 @@ describe('the Telegram screen blanks what it holds', () => {
     await until(() => fake.of('sendMessage').some((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`)), 'the card');
     const card = fake.of('sendMessage').find((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`))!;
     const text = String(card.params.text);
-    expect(text).toBe([`[${w.id.slice(0, 8)}] approval needed: plan`, '', 'Files this job may change:', '- src/a.ts', `- docs/${BLANK}.md`, '', `PLAN\nUse key ${BLANK} for the test\nDo the thing`].join('\n'));
+    expect(text).toBe(
+      [
+        `[${w.id.slice(0, 8)}] approval needed: plan`,
+        '',
+        MODEL_OPEN,
+        '| PLAN',
+        `| Use key ${BLANK} for the test`,
+        '| Do the thing',
+        MODEL_CLOSE,
+        '',
+        VOUCHED_HEAD,
+        'Files this job may change:',
+        '- src/a.ts',
+        `- docs/${BLANK}.md`,
+      ].join('\n'),
+    );
     expect(JSON.stringify(card.params.reply_markup)).toContain(`ap:${w.id}:plan:`);
   });
 
@@ -171,8 +187,10 @@ describe('a job title is blanked whole, then cut', () => {
     }
   });
 
-  it('on one job, at the 200 character cut', async () => {
-    for (const at of [150, 180, 190, 192, 196]) {
+  it('on one job, a value inside the 200 characters the kernel keeps is blanked whole', async () => {
+    // The kernel cuts a title to 200 characters when the job is made (ADR 0017 point 3), so the channel's own 200 cut no longer lands
+    // anywhere. A value that sits wholly inside the kept 200 characters is still blanked whole.
+    for (const at of [100, 150, 160, 164]) {
       const fake = await startFake();
       const b = await boot(fake, { canaries: [CANARY] });
       const job = await b.d.ctx.jobs.create({ repo, title: `${'x'.repeat(at)} ${CANARY} and the rest` });

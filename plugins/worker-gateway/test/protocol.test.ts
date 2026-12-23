@@ -2,6 +2,7 @@ import { writeFileSync, existsSync, readFileSync, mkdirSync, symlinkSync } from 
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Job } from '@bulig/plugin-sdk';
+import { pinGitDir } from '@bulig/git';
 import { diffAgainst } from '../src/workspace.ts';
 import { ADAPTERS, addWorktree, bootGateway, git, makeDriver, makeWorld, post, sleep, TOKENS, waitFor, type BootOptions } from './support.ts';
 
@@ -17,7 +18,7 @@ async function patchOf(clone: string, files: Record<string, string>): Promise<st
     mkdirSync(join(clone, path, '..'), { recursive: true });
     writeFileSync(join(clone, path), content);
   }
-  const patch = await diffAgainst(clone, 'HEAD', 1 << 20);
+  const patch = await diffAgainst(await pinGitDir(clone), 'HEAD', 1 << 20);
   git(clone, 'checkout', '-q', '--', '.');
   git(clone, 'clean', '-fdq');
   return b64(patch);
@@ -195,7 +196,7 @@ for (const adapter of ADAPTERS) {
       let patch: string;
       if (expected) {
         plant(r.world.clone);
-        patch = b64(await diffAgainst(r.world.clone, 'HEAD', 1 << 20));
+        patch = b64(await diffAgainst(await pinGitDir(r.world.clone), 'HEAD', 1 << 20));
         git(r.world.clone, 'clean', '-fdq');
       } else {
         // A patch that names .git/hooks/pre-commit, written by hand: git itself refuses it, and so does the kernel before git.

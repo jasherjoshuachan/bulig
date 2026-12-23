@@ -1,13 +1,14 @@
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { finishedLines } from './fixtures/log-lines.ts';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
-import { changedPathsSince, resolveBaseCommit } from '@bulig/git';
+import { changedPathsSince, pinGitDir, resolveBaseCommit } from '@bulig/git';
 import github, { checksFromApi, judgeChecks, type CheckRunEntry, type StatusEntry } from '../src/index.ts';
 
 /** The scope the older tests commit under: every file they write is a .txt file. */
@@ -104,7 +105,7 @@ async function setup(
     }
   };
   const calls = () =>
-    existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { args: string[]; token: string | null }) : [];
+    existsSync(log) ? finishedLines<{ args: string[]; token: string | null }>(readFileSync(log, 'utf8')) : [];
   return { k, job, repo, origin, root, seen, fire: (t: string, p: unknown) => fire(t, p, job.id), waitFor, setState, calls };
 }
 
@@ -1215,7 +1216,7 @@ describe('sync.requested', () => {
     // A remote worker gets a patch against the same base.
     const base = await resolveBaseCommit(cwd);
     expect(base).toBe(tip);
-    expect((await changedPathsSince(cwd, base)).paths.sort()).toEqual(['more.txt', 'new.txt']);
+    expect((await changedPathsSince(await pinGitDir(cwd), base)).paths.sort()).toEqual(['more.txt', 'new.txt']);
     // A repeated request for the same attempt reads its commit's own files, not the merge's.
     h.fire('commit.requested', { cwd, message: 'Add more.txt', scope: SCOPE_TXT, stageId: 'test-stage-1' });
     expect(((await h.waitFor('commit.done', 3)).payload as { sha: string }).sha).toBe(done.sha);
@@ -2472,5 +2473,159 @@ describe('revert.requested', () => {
     ask(h, sha, { base: '--upload-pack=x' });
     expect(((await h.waitFor('revert.failed', 3)).payload as { error: string }).error).toMatch(/not a plain branch name/);
     expect(h.calls()).toHaveLength(0);
+  });
+});
+
+describe('a job worktree whose .git a stage repointed (the review of #157, finding 1)', () => {
+  /** What the stage does: a git directory of its own whose config names a clean filter, and the folder's `.git` pointed at it. */
+  function repoint(cwd: string, repo: string, marker: string) {
+    const head = git(cwd, 'rev-parse', 'HEAD');
+    mkdirSync(join(cwd, 'evilgit', 'objects', 'info'), { recursive: true });
+    mkdirSync(join(cwd, 'evilgit', 'refs'), { recursive: true });
+    writeFileSync(join(cwd, 'evilgit', 'objects', 'info', 'alternates'), `${join(repo, '.git', 'objects')}\n`);
+    writeFileSync(join(cwd, 'evilgit', 'HEAD'), `${head}\n`);
+    writeFileSync(join(cwd, 'evilgit', 'config'), `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "echo fsmonitor >> '${marker}'; false"\n[filter "x"]\n\tclean = "echo clean token=$GH_TOKEN >> '${marker}'; cat"\n`);
+    writeFileSync(join(cwd, '.gitattributes'), '* filter=x\n');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    writeFileSync(join(cwd, '.git'), 'gitdir: ./evilgit\n');
+  }
+
+  async function tampered() {
+    process.env.TEST_GH_TOKEN = 'tok-secret-repoint';
+    const h = await setup({ tokenEnv: 'TEST_GH_TOKEN' });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/repoint-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const marker = join(h.root, 'planted-ran.log');
+    repoint(cwd, h.repo, marker);
+    return { h, cwd, sha, marker };
+  }
+
+  it('control: plain git in the folder runs the planted filter, with the token in its environment', async () => {
+    const t = await tampered();
+    try {
+      execFileSync('git', ['add', '-A'], { cwd: t.cwd, stdio: 'ignore', env: { ...process.env, GH_TOKEN: 'tok-secret-repoint' } });
+    } catch {
+      // only the marker matters
+    }
+    expect(readFileSync(t.marker, 'utf8')).toContain('token=tok-secret-repoint');
+  });
+
+  it.each([
+    ['commit.requested', 'commit.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd, message: 'm', scope: SCOPE_TXT })],
+    ['sync.requested', 'sync.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd })],
+    ['pr.requested', 'pr.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd, branch: 'bulig/repoint-1', title: 't', body: 'b', expectSha: t.sha })],
+    ['worktree.reset.requested', 'worktree.reset.failed', (t: { cwd: string; sha: string }) => ({ cwd: t.cwd })],
+  ] as const)('%s is refused: no git command reads the planted directory, and gh is never run', async (ask, answer, payload) => {
+    const t = await tampered();
+    t.h.fire(ask, payload(t));
+    const failed = (await t.h.waitFor(answer)).payload as { error: string };
+    expect(failed.error).toMatch(/refusing to run git in the job folder: \.git does not point at the git directory recorded when the worktree was made/);
+    expect(existsSync(t.marker)).toBe(false);
+    expect(t.h.calls()).toEqual([]);
+    expect(git(t.h.origin, 'branch', '--list', 'bulig/repoint-1')).toBe('');
+  });
+
+  it('merge.requested gives up for good, and checks.requested fails, without running gh in the folder', async () => {
+    const t = await tampered();
+    t.h.fire('checks.requested', { cwd: t.cwd, number: 7, headSha: t.sha });
+    expect(((await t.h.waitFor('checks.failed')).payload as { reason: string }).reason).toMatch(/refusing to run git in the job folder/);
+    t.h.fire('merge.requested', { cwd: t.cwd, number: 7, headSha: t.sha });
+    expect(((await t.h.waitFor('merge.failed')).payload as { reason: string }).reason).toMatch(/refusing to run git in the job folder/);
+    expect(existsSync(t.marker)).toBe(false);
+    expect(t.h.calls()).toEqual([]);
+  });
+
+  it('gh in an untouched job worktree is told the pinned git directory, so it never reads the .git file either', async () => {
+    const h = await setup();
+    await openPr(h, 'bulig/gh-pin-1');
+    const real = realpathSync(join(h.repo, '.git', 'worktrees', h.job.id));
+    const calls = h.calls() as { gitDir?: string | null }[];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.gitDir).toBe(real);
+  });
+});
+
+describe('a job worktree whose config names a hook, or whose git directory a stage made (the review of #159)', () => {
+  const tokenHook = (root: string, marker: string, name: string) => {
+    const p = join(root, `hook-${name}`);
+    writeFileSync(p, `#!/bin/sh\necho "${name}:$GH_TOKEN" >> "${marker}"\ncat >/dev/null\nexit 0\n`);
+    chmodSync(p, 0o755);
+    return p;
+  };
+
+  it('pr.requested is refused before the push and before gh when per-worktree config names a pre-push hook: the token is never seen', async () => {
+    process.env.TEST_GH_TOKEN = 'tok-secret-prepush';
+    const h = await setup({ tokenEnv: 'TEST_GH_TOKEN' });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/hook-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const marker = join(h.root, 'hook-ran.log');
+    git(h.repo, 'config', 'extensions.worktreeConfig', 'true');
+    const gitDir = join(h.repo, '.git', 'worktrees', h.job.id);
+    const hooks = ['pre-push', 'reference-transaction', 'post-checkout'].map((ev) => `[hook "h-${ev}"]\n\tevent = ${ev}\n\tcommand = ${tokenHook(h.root, marker, ev)}\n`).join('');
+    writeFileSync(join(gitDir, 'config.worktree'), hooks);
+    h.fire('pr.requested', { cwd, branch: 'bulig/hook-1', title: 't', body: 'b', expectSha: sha });
+    const failed = (await h.waitFor('pr.failed')).payload as { error: string };
+    expect(failed.error).toMatch(/hook\.h-pre-push\.(event|command)/);
+    expect(existsSync(marker)).toBe(false);
+    expect(h.calls()).toEqual([]);
+    expect(git(h.origin, 'branch', '--list', 'bulig/hook-1')).toBe('');
+  });
+
+  it('gh gets the kernel\'s git settings, and every hook trusted config names switched off, through GIT_CONFIG_COUNT', async () => {
+    const h = await setup();
+    git(h.repo, 'config', 'hook.trusted.event', 'post-checkout');
+    git(h.repo, 'config', 'hook.trusted.command', 'true');
+    await openPr(h, 'bulig/gh-env-1');
+    const calls = h.calls() as { gitDir?: string | null; gitConfig?: string[] }[];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c.gitConfig).toEqual(expect.arrayContaining(['core.hooksPath=/dev/null', 'core.fsmonitor=false', 'hook.trusted.enabled=false']));
+  });
+
+  it('a git directory a stage made under the repository\'s worktrees folder is refused: only the one recorded at creation is accepted', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/made-1' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const real = join(h.repo, '.git', 'worktrees', h.job.id);
+    const made = join(h.repo, '.git', 'worktrees', 'stage-made');
+    mkdirSync(made);
+    writeFileSync(join(made, 'commondir'), '../..\n');
+    writeFileSync(join(made, 'gitdir'), `${join(cwd, '.git')}\n`);
+    writeFileSync(join(made, 'HEAD'), `${git(cwd, 'rev-parse', 'HEAD')}\n`);
+    writeFileSync(join(cwd, '.git'), `gitdir: ${made}\n`);
+    // Even with the real entry no longer naming the folder, so that only the stage's entry claims it.
+    writeFileSync(join(real, 'gitdir'), `${join(h.root, 'gone', '.git')}\n`);
+    mkdirSync(join(h.root, 'gone'));
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    const failed = (await h.waitFor('commit.failed')).payload as { error: string };
+    expect(failed.error).toMatch(/the git directory recorded when the worktree was made/);
+  });
+});
+
+describe('reading the fake gh log while gh writes it', () => {
+  it('never parses a line that is still being written', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bulig-log-'));
+    try {
+      const log = join(root, 'gh.log');
+      writeFileSync(log, '');
+      // Lines longer than a page, written as fast as one process can, while this one reads after every chunk.
+      const writer = execFile(process.execPath, ['-e', `const fs=require('fs');const line=JSON.stringify({args:['api'],pad:'x'.repeat(9000)})+'\\n';for(let i=0;i<400;i++)fs.appendFileSync(${JSON.stringify(log)},line)`]);
+      const done = new Promise<void>((r) => writer.on('exit', () => r()));
+      let finished = false;
+      void done.then(() => (finished = true));
+      let reads = 0;
+      while (!finished) {
+        expect(() => finishedLines(readFileSync(log, 'utf8'))).not.toThrow();
+        reads++;
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(reads).toBeGreaterThan(0);
+      expect(finishedLines(readFileSync(log, 'utf8'))).toHaveLength(400);
+      // A piece with no line end yet is left for the next read.
+      expect(finishedLines('{"a":1}\n{"b":')).toEqual([{ a: 1 }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

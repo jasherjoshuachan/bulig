@@ -3,13 +3,16 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { changedPathsSince } from '../src/index.ts';
+import { changedPathsSince as listChanged, pinGitDir } from '../src/index.ts';
+
+const changedPathsSince = async (dir: string, base: string, opts?: { cap?: number }) => listChanged(await pinGitDir(dir), base, opts);
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
-const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+// The identity comes from the environment: a folder's own config may not set user.* (it is config a stage could write).
+const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim();
 
 /** A repo with three tracked files and one commit; `base` is that commit. */
 function repo() {
@@ -17,8 +20,6 @@ function repo() {
   dirs.push(root);
   const dir = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
-  run(dir, 'config', 'user.email', 't@example.com');
-  run(dir, 'config', 'user.name', 'T');
   mkdirSync(join(dir, 'src'));
   writeFileSync(join(dir, 'src/a.ts'), 'export const a = 1;\n');
   writeFileSync(join(dir, 'src/b.ts'), 'export const b = 1;\n');
@@ -73,7 +74,7 @@ describe('changedPathsSince', () => {
     expect(run(dir, 'status', '--porcelain')).toBe(statusBefore);
   });
 
-  it('is not changed by a diff driver, a textconv or diff.external in the folder\'s own config', async () => {
+  it('refuses a folder whose own config names a diff driver, a textconv or diff.external, and runs none of them', async () => {
     const { root, dir, base } = repo();
     const marker = join(root, 'ran');
     const script = join(root, 'driver.sh');
@@ -84,8 +85,8 @@ describe('changedPathsSince', () => {
     run(dir, 'config', 'diff.evil.command', script);
     writeFileSync(join(dir, '.git/info/attributes'), '*.ts diff=evil\n');
     writeFileSync(join(dir, 'src/a.ts'), 'export const a = 5;\n');
-    const r = await changedPathsSince(dir, base);
-    expect(r.paths).toEqual(['src/a.ts']);
+    // The folder's `.git` is inside it, so its config is config a stage could write: only plain data may be set there.
+    await expect(changedPathsSince(dir, base)).rejects.toMatchObject({ problem: 'config' });
     expect(() => readFileSync(marker)).toThrow();
   });
 

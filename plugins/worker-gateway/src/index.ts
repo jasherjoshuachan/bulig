@@ -9,7 +9,7 @@ import { TokenAuth, type Compare } from './auth.ts';
 import { LOCAL_WORKER, parseGatewayConfig, type GatewayConfig } from './config.ts';
 import { ClaimRequest, CLAIM_PATH, HEARTBEAT_PATH, HeartbeatRequest, RESULT_PATH, ResultRequest, type Assignment } from './protocol.ts';
 import { Scheduler, type Active, type Pending } from './scheduler.ts';
-import { applyPatch, diffAgainst, resolveBase, revertPatch, sizeText, WorkspaceError } from './workspace.ts';
+import { applyPatch, diffAgainst, jobFolderPin, resolveBase, revertPatch, sizeText, WorkspaceError } from './workspace.ts';
 
 export { GatewayConfigError, assertBindable, parseGatewayConfig, DEFAULT_PORT, type GatewayConfig } from './config.ts';
 export { TokenAuth } from './auth.ts';
@@ -204,9 +204,9 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
 
       /** Reads the job folder and packs what a worker needs to work on it: the base commit and everything on top of it. */
       async function workspaceFor(p: Pending): Promise<Assignment['workspace']> {
-        const cwd = String(p.payload.cwd);
-        const base = await resolveBase(cwd, cfg.baseBranch);
-        const patch = await diffAgainst(cwd, base, cfg.maxPatchBytes);
+        const pin = await jobFolderPin(String(p.payload.cwd));
+        const base = await resolveBase(pin, cfg.baseBranch);
+        const patch = await diffAgainst(pin, base, cfg.maxPatchBytes);
         return { repo: p.project, base, ...(patch.length > 0 && { patch: patch.toString('base64') }) };
       }
 
@@ -464,7 +464,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
       async function changedPathsOf(a: Active): Promise<{ paths: string[]; cut: boolean } | undefined> {
         try {
           if (!a.base) throw new Error('no base commit was kept for this stage');
-          return await changedPathsSince(String(a.pending.payload.cwd), a.base, options.changedPathsCap === undefined ? {} : { cap: options.changedPathsCap });
+          return await changedPathsSince(await jobFolderPin(String(a.pending.payload.cwd)), a.base, options.changedPathsCap === undefined ? {} : { cap: options.changedPathsCap });
         } catch (err) {
           ctx.log.warn(`worker-gateway: could not list the changed files of ${a.pending.stage} (${a.pending.key}), so stage.completed carries none: ${msg(err)}`);
           return undefined;
@@ -499,7 +499,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
                   tooBig = true;
                   throw new WorkspaceError(`the changes are larger than ${sizeText(cfg.maxPatchBytes)}`);
                 }
-                await applyPatch(String(p.payload.cwd), patch);
+                await applyPatch(await jobFolderPin(String(p.payload.cwd)), patch);
                 a.applied = true;
                 a.appliedPatch = patch;
               } catch (err) {
@@ -544,7 +544,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
           // folder are taken back first: the folder must hold only what was accepted, and the retry applies them again.
           if (a.appliedPatch) {
             try {
-              await revertPatch(String(p.payload.cwd), a.appliedPatch);
+              await revertPatch(await jobFolderPin(String(p.payload.cwd)), a.appliedPatch);
               a.applied = false;
               a.appliedPatch = undefined;
             } catch (undo) {

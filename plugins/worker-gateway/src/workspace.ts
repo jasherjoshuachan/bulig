@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { git, gitText as text, resolveBaseCommit } from '@bulig/git';
+import { git, GitDirError, gitText as text, pinGitDir, resolveBaseCommit, type GitPin } from '@bulig/git';
 
 // Moving work between the kernel's job folder and a remote worker's folder. Code travels as a git patch against a commit both
 // sides have (the commit the job branch grew from, which is on the remote). The kernel is the only side that commits: a worker's
@@ -24,7 +24,7 @@ const MAX_PATHS = 20_000;
  * (origin's default branch first), so a worker and the PR agree on what "the base" is. A repository with no remote has no commit a
  * worker could fetch, so it cannot be worked on remotely.
  */
-export async function resolveBase(cwd: string, baseBranch?: string): Promise<string> {
+export async function resolveBase(cwd: string | GitPin, baseBranch?: string): Promise<string> {
   try {
     return await resolveBaseCommit(cwd, baseBranch);
   } catch (err) {
@@ -32,8 +32,24 @@ export async function resolveBase(cwd: string, baseBranch?: string): Promise<str
   }
 }
 
-/** Everything the folder holds on top of `base`: committed work, edits, and new files. Ignored files stay out. The folder's own index is not touched. */
-export async function diffAgainst(dir: string, base: string, maxBytes: number): Promise<Buffer> {
+/**
+ * The kernel's job folder (`<repo>/.worktrees/<id>`) as a GitPin, its git directory taken from the repository it hangs off, never from
+ * a `.git` a stage could have rewritten (the review of #157). A folder whose `.git` does not point there is a WorkspaceError: no git
+ * command runs in it, and no worker's changes are applied to it.
+ */
+export async function jobFolderPin(cwd: string): Promise<GitPin> {
+  try {
+    return await pinGitDir(cwd);
+  } catch (err) {
+    throw new WorkspaceError(`refusing to run git in the job folder: ${err instanceof GitDirError ? err.message : err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Everything the folder holds on top of `base`: committed work, edits, and new files. Ignored files stay out. The folder's own index is
+ * not touched. `dir` is a GitPin: a stage has written to the folder.
+ */
+export async function diffAgainst(dir: GitPin, base: string, maxBytes: number): Promise<Buffer> {
   const scratch = await mkdtemp(join(tmpdir(), 'bulig-index-'));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, 'index') };
@@ -54,7 +70,7 @@ export async function diffAgainst(dir: string, base: string, maxBytes: number): 
 export const sizeText = (n: number): string => (n >= 1024 * 1024 ? `${Math.round(n / 1024 / 1024)} MiB` : `${Math.max(1, Math.round(n / 1024))} KiB`);
 
 /** Paths a patch names, read by git itself (so quoting and odd names are git's problem, not a regex's). */
-async function pathsOf(dir: string, patch: Buffer): Promise<string[]> {
+async function pathsOf(dir: string | GitPin, patch: Buffer): Promise<string[]> {
   const r = await git(dir, ['apply', '--numstat', '-z', '-'], { input: patch });
   if (r.code !== 0) throw new WorkspaceError(`the patch is not valid: ${text(r)}`);
   const parts = r.stdout.toString('utf8').split('\0').filter(Boolean);
@@ -66,7 +82,7 @@ async function pathsOf(dir: string, patch: Buffer): Promise<string[]> {
 const REFUSED_MODES = new Set(['120000', '160000']);
 
 /** The entries of an index as "mode sha stage<TAB>path" lines, keyed by path. */
-async function indexEntries(dir: string, env: NodeJS.ProcessEnv): Promise<Map<string, string>> {
+async function indexEntries(dir: string | GitPin, env: NodeJS.ProcessEnv): Promise<Map<string, string>> {
   const r = await git(dir, ['ls-files', '-s', '-z'], { env, maxOut: 256 * 1024 * 1024 });
   if (r.code !== 0) throw new WorkspaceError(`git ls-files failed: ${text(r)}`);
   const out = new Map<string, string>();
@@ -82,7 +98,7 @@ async function indexEntries(dir: string, env: NodeJS.ProcessEnv): Promise<Map<st
  * created or changed. git has parsed the patch by then (modes are octal, so "0120000" and "120000" are the same thing to git and
  * different to a regex), and what is checked is the mode git will write. Throws if any entry would be a symlink or a gitlink.
  */
-async function assertNoSpecialFiles(dir: string, patch: Buffer): Promise<void> {
+async function assertNoSpecialFiles(dir: string | GitPin, patch: Buffer): Promise<void> {
   const scratch = await mkdtemp(join(tmpdir(), 'bulig-apply-'));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, 'index') };
@@ -109,7 +125,7 @@ async function assertNoSpecialFiles(dir: string, patch: Buffer): Promise<void> {
  * assertNoSpecialFiles), anything under .git, and paths that climb out of the folder. The real apply also runs with
  * core.symlinks=false, so a link that somehow got past the checks would be written as a plain file.
  */
-export async function applyPatch(dir: string, patch: Buffer): Promise<void> {
+export async function applyPatch(dir: string | GitPin, patch: Buffer): Promise<void> {
   if (patch.length === 0) return;
   const paths = await pathsOf(dir, patch);
   if (paths.length > MAX_PATHS) throw new WorkspaceError(`the patch changes ${paths.length} files`);
@@ -125,7 +141,7 @@ export async function applyPatch(dir: string, patch: Buffer): Promise<void> {
 }
 
 /** Take back a patch that applyPatch applied (it was checked then; this only undoes it). All or nothing. */
-export async function revertPatch(dir: string, patch: Buffer): Promise<void> {
+export async function revertPatch(dir: string | GitPin, patch: Buffer): Promise<void> {
   const r = await git(dir, ['-c', 'core.symlinks=false', 'apply', '-R', '--binary', '--whitespace=nowarn', '-'], { input: patch });
   if (r.code !== 0) throw new WorkspaceError(`the patch could not be taken back: ${text(r)}`);
 }
@@ -154,8 +170,11 @@ export async function prepareWorkspace(clone: string, dir: string, base: string,
   }
 }
 
-/** What a stage changed in the worker's folder since `prepareWorkspace`, as a patch. Empty when nothing changed. */
-export async function collectChanges(dir: string, maxBytes: number): Promise<Buffer> {
+/**
+ * What a stage changed in the worker's folder since `prepareWorkspace`, as a patch. Empty when nothing changed. `dir` is the folder's
+ * GitPin, made before the stage and checked after it.
+ */
+export async function collectChanges(dir: GitPin, maxBytes: number): Promise<Buffer> {
   return diffAgainst(dir, 'HEAD', maxBytes);
 }
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeKernelUrl, startRemoteWorker } from '../src/client.ts';
 import { applyPatch, collectChanges, prepareWorkspace, removeWorkspace, resolveBase, WorkspaceError } from '../src/workspace.ts';
 import { git as gitSync, makeWorld, sleep, tmp, waitFor } from './support.ts';
-import { git } from '@bulig/git';
+import { git, pinGitDir } from '@bulig/git';
 
 describe('assertSafeKernelUrl', () => {
   it.each(['http://127.0.0.1:7431', 'http://localhost:7431', 'http://[::1]:7431', 'http://100.101.102.103:7431', 'http://100.64.0.1', 'http://100.127.255.255', 'http://[fd7a:115c:a1e0::1]:7431', 'https://kernel.example.com'])('allows %s', (url) => { // scan-forbidden: allow-addresses (a Tailscale test address)
@@ -106,9 +106,10 @@ describe('workspace transfer', () => {
     const dir = join(tmp(), 'stage');
     await prepareWorkspace(w.clone, dir, base, Buffer.from(header('earlier.txt')));
     expect(existsSync(join(dir, 'earlier.txt'))).toBe(true);
-    expect(await collectChanges(dir, 1 << 20)).toHaveLength(0); // the job so far is the baseline, not a change
+    const pin = await pinGitDir(dir, { repo: w.clone });
+    expect(await collectChanges(pin, 1 << 20)).toHaveLength(0); // the job so far is the baseline, not a change
     writeFileSync(join(dir, 'now.txt'), 'new\n');
-    const changes = (await collectChanges(dir, 1 << 20)).toString('utf8');
+    const changes = (await collectChanges(pin, 1 << 20)).toString('utf8');
     expect(changes).toContain('now.txt');
     expect(changes).not.toContain('earlier.txt');
     await removeWorkspace(w.clone, dir);

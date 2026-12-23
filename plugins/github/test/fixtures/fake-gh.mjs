@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } f
 const args = process.argv.slice(2);
 const statePath = process.env.FAKE_GH_STATE;
 const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
-if (state.log) appendFileSync(state.log, JSON.stringify({ args, token: process.env.GH_TOKEN ?? null, cwd: process.cwd() }) + '\n');
+if (state.log) appendFileSync(state.log, JSON.stringify({ args, token: process.env.GH_TOKEN ?? null, cwd: process.cwd(), gitDir: process.env.GIT_DIR ?? null, gitConfig: Array.from({ length: Number(process.env.GIT_CONFIG_COUNT ?? 0) }, (_, n) => `${process.env[`GIT_CONFIG_KEY_${n}`]}=${process.env[`GIT_CONFIG_VALUE_${n}`]}`) }) + '\n');
 
 // Two jobs can run gh at the same moment. A write in place truncates the file first, so a gh that reads in that instant
 // gets empty JSON and crashes, and the job's merge is refused or failed. Write a whole new file and rename it over the old one.

@@ -210,6 +210,37 @@ gateway token, and the configured canaries. The red-team suite's canaries carry 
 does not fix (the step 7 card guarantee in `injected-title` and the transformed residuals); see the note at the top of
 `packages/redteam/test/known-gaps.ts`.
 
+**The folder's git directory is pinned around every stage** (found in the review of #157). A worktree's `.git` is a one-line file in the
+folder the stage writes to. Pointed at a git directory of the stage's own, every later git call there (the changed-files list, this
+screen, the patch, the github plugin's commit and push, gh) would run that directory's clean filter, textconv, fsmonitor or hooks outside
+the sandbox, with the kernel's token in the environment. So `@bulig/git` reads the git directory before the stage (`pinGitDir`; for a
+`<repo>/.worktrees/<id>` folder it must point into that repository whatever `.git` says, exactly one entry in the repository's
+`worktrees/` folder may name the folder, and the github plugin records the git directory when git makes the worktree and accepts no
+other, even after a restart), every later call names it with `--git-dir` and
+`--work-tree`, and after the stage `.git` must say exactly what it said before (`checkGitPin`), or the stage is refused with the unchecked
+note and no git command runs in the folder. A git repository left on a submodule path is refused the same way, since status and `add -A`
+start a git inside it that reads its own config. Config the stage could write (`config.worktree`, files in the folder or its git
+directory, and the whole local config when the git directory is inside the folder) may set only plain data (`pinnedConfig`, an
+allowlist in `stageConfigUse`): its filter and merge drivers are blanked on the command line, keys the kernel's own `-c` settings
+override are left to them, and any other key (a hook, a credential helper, an alias, a textconv, an include, a key a newer git adds)
+refuses the call before it runs. Hooks a config file names (`hook.<name>.command`, git 2.54) ignore `core.hooksPath`, so on every
+pinned call the trusted ones are switched off by name too (`hook.<name>.enabled=false`), found in the review of #159; a test runs every
+key `git help --config` lists through the allowlist. gh, which runs git itself, gets the same settings through `GIT_CONFIG_COUNT` and
+is not run when the folder's config is refused. Every diff command gets `--no-ext-diff --no-textconv`, and a call that does not talk
+to a remote keeps only basic environment variables, so no token reaches anything git starts.
+
+One gap is left on purpose: `pinnedConfig` lists the config in one git process and the call runs in a second one. A process a stage
+left running (started with `setsid`, so it outlives the stage) could change the config between the two. What closes it is the stage
+sandbox, which does not let a stage write the config files git reads (the common `config`, `config.worktree`, the folder's `.git`); if
+that ever changes, the list and the call must become one step.
+
+The worker gateway's kernel side (`jobFolderPin`) keeps no record of the git directory: the github plugin's record lives in that plugin's
+own state, which another plugin cannot read. It relies on the one-entry check and the allowlist instead. To fool it a stage would have to
+make the real entry stop naming the folder, which the sandbox does not let it write, and even then a git directory it made can carry no
+config that runs a program (the allowlist refuses it), only a HEAD and an index of its own, which run nothing. In the deployed layouts the git directory is outside the
+folder (`<repo>/.git/worktrees/<id>` on the kernel, `<clone>/.git/worktrees/<stage>` on a remote worker). The red-team fixture
+`repointed-git-dir` runs this attack on both stage paths.
+
 ### 6. Take the Claude login out of the stage's reach
 
 Today the stage process holds the real login, and every command it starts inherits it. The worker instead gives each run a login that is

@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { startRemoteWorker } from '@bulig/worker-gateway/client';
-import { ConfigError, loadConfig } from './config.ts';
+import { ConfigError, canariesOf, loadConfig } from './config.ts';
 import type { Io } from './commands.ts';
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -100,6 +100,9 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
   }
   const strs = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
 
+  // The same rule `bulig serve` applies: a bad list or a canary under the screen's floor stops the start, naming the place and never the value.
+  const canaries = canariesOf(claude, 'worker-claude-code');
+
   const maxPatch = values['max-patch-bytes'] === undefined ? undefined : Number(values['max-patch-bytes']);
   if (maxPatch !== undefined && (!Number.isInteger(maxPatch) || maxPatch < 1024)) throw new ConfigError('--max-patch-bytes must be a whole number of bytes, at least 1024');
 
@@ -122,7 +125,7 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
     allowDomains: strs(claude.allowDomains),
     installPackages: typeof claude.installPackages === 'boolean' ? claude.installPackages : undefined,
     installTimeoutMs: typeof claude.installTimeoutMs === 'number' ? claude.installTimeoutMs : undefined,
-    canaries: strs(claude.canaries),
+    canaries,
     env: io.env as NodeJS.ProcessEnv | undefined,
     log: (line) => io.err(`bulig worker: ${line}`),
   });

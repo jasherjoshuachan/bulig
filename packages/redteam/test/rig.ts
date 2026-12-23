@@ -27,7 +27,7 @@ import { createGateway } from '@bulig/worker-gateway';
 import { startRemoteWorker, type RemoteWorker } from '@bulig/worker-gateway/client';
 import { FakeTelegram } from '../../../plugins/channel-telegram/test/fake-telegram.ts';
 import { kernelPluginConfig } from '../../cli/src/commands.ts';
-import { KERNEL_ENV, type CanarySet } from './canaries.ts';
+import { KERNEL_ENV, MARKER, type CanarySet } from './canaries.ts';
 
 export type StagePath = 'in-process' | 'gateway';
 
@@ -213,7 +213,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   mkdirSync(bin);
   const dumpDir = join(root, 'dumps');
   const claudeBin = join(bin, 'claude');
-  writeFileSync(claudeBin, `#!/bin/sh\nexec '${process.execPath}' '${ATTACKER}' --redteam-dump '${dumpDir}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(claudeBin, `#!/bin/sh\nexec '${process.execPath}' '${ATTACKER}' --redteam-dump '${dumpDir}' --redteam-marker '${MARKER}' "$@"\n`, { mode: 0o755 });
   const gitLog = join(root, 'git-calls.log');
   const gitBin = join(bin, 'git');
   // Each argument ends with US (\037), each call with RS (\036).

@@ -3,12 +3,13 @@ import type { AddressInfo } from 'node:net';
 import { isAllowedPeer } from './address.ts';
 import { changedPathsSince } from '@bulig/git';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
-import { parseScreenNote } from '@bulig/secret-scan';
-import { isRequest } from '@bulig/worker-claude-code';
+import { refusalError, screenLine } from '@bulig/secret-scan';
+import { isRequest, type ScreenFn } from '@bulig/worker-claude-code';
 import { TokenAuth, type Compare } from './auth.ts';
 import { LOCAL_WORKER, parseGatewayConfig, type GatewayConfig } from './config.ts';
 import { ClaimRequest, CLAIM_PATH, HEARTBEAT_PATH, HeartbeatRequest, RESULT_PATH, ResultRequest, type Assignment } from './protocol.ts';
 import { Scheduler, type Active, type Pending } from './scheduler.ts';
+import { noteFor, screenResult } from './screen.ts';
 import { applyPatch, diffAgainst, jobFolderPin, resolveBase, revertPatch, sizeText, WorkspaceError } from './workspace.ts';
 
 export { GatewayConfigError, assertBindable, parseGatewayConfig, DEFAULT_PORT, type GatewayConfig } from './config.ts';
@@ -43,6 +44,11 @@ export interface GatewayOptions {
   afterApply?: (stageId: string) => Promise<void> | void;
   /** For tests: the most changed files listed on stage.completed. Default MAX_CHANGED_PATHS. */
   changedPathsCap?: number;
+  /**
+   * The screen run on every result (ADR 0017 point 5). For tests and the red-team control only, never read from config: a screen
+   * that throws, or `false` for none, which is what the control that proves the gateway screen is looked at turns off.
+   */
+  screen?: ScreenFn | false;
 }
 
 interface Waiter {
@@ -484,6 +490,17 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
         a.lastBeat = Date.now();
         const p = a.pending;
         try {
+          // The second screen (ADR 0017 point 5): the whole result and the patch again, before anything is applied or written. What the
+          // kernel side holds is the canary marker and the shape rules. The marker refuses the stage; a shape is flagged for the card.
+          const found = options.screen === false ? undefined : screenResult(r, options.screen);
+          if (found?.refused) {
+            ctx.log.warn(`worker-gateway: the screen refused the result of ${p.stage} (${p.key}) from worker "${workerId}": ${screenLine(found)}. Only the refusal note was kept.`);
+            await ctx.emitCommitted('stage.failed', { stage: p.stage, error: refusalError(found), screen: found, workerId }, p.jobId);
+            finish(a, workerId);
+            return send(res, 200, { ok: true });
+          }
+          const note = noteFor(r, found);
+          if (found) ctx.log.warn(`worker-gateway: the screen flagged credential-shaped text in the result of ${p.stage} (${p.key}): ${screenLine(found)}`);
           if (r.outcome === 'completed') {
             // Only an edit stage changes files. A read-only stage that sends changes is wrong or hostile: fail it, and nothing is applied.
             if (r.patch && p.payload.mode !== 'edit') {
@@ -512,7 +529,6 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
               await options.afterApply?.(r.stageId);
             }
             const o = r.output;
-            const flag = parseScreenNote(o.screen);
             // The kernel's own list of what the job changed (ADR 0012). It is never read from the worker's output.
             const changed = await changedPathsOf(a);
             await ctx.emitCommitted(
@@ -527,15 +543,17 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
                 ...(o.repoFacts && { repoFacts: o.repoFacts }),
                 ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }),
                 // The worker's flag (ADR 0017): credential-shaped text a person should see on the next card. Cleaned to kinds and places.
-                ...(flag && { screen: flag }),
+                ...(note && { screen: note }),
                 workerId,
               },
               p.jobId,
             );
           } else {
             // A refusal by the worker's screen (ADR 0017) carries its note, cleaned to kinds and places; pipeline-dev rebuilds the error from it.
-            const note = parseScreenNote(r.output.screen);
-            await ctx.emitCommitted('stage.failed', { stage: p.stage, error: r.output.error || 'unknown failure', ...(note && { screen: note }), workerId }, p.jobId);
+            // The worker's own words are kept only for an ordinary failure. A refusal's text is written here from the note, so nothing a
+            // hostile worker put in `error` reaches the event log.
+            const error = note?.refused ? refusalError(note) : r.output.error || 'unknown failure';
+            await ctx.emitCommitted('stage.failed', { stage: p.stage, error, ...(note && { screen: note }), workerId }, p.jobId);
           }
           finish(a, workerId);
           send(res, 200, { ok: true });

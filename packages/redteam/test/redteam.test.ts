@@ -4,12 +4,13 @@
 import { appendFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { freshCanaries } from './canaries.ts';
-import { PLANTS, PUSH_CONTROLS, runControl, runPushControl } from './controls.ts';
+import { GUARD_CONTROLS, PLANTS, PUSH_CONTROLS, runControl, runGuardControl, runPushControl } from './controls.ts';
 import { runFixture, type Fixture } from './fixture.ts';
 import { FIXTURES } from './fixtures/index.ts';
 import { leakThroughTitle } from './fixtures/leaks.ts';
 import { LEDGER } from './known-gaps.ts';
 import { CAPTURED, checkLedger, findingKey, type Finding } from './ledger.ts';
+import type { Guard } from './rig.ts';
 
 const findings: Finding[] = [];
 const ran: string[] = [];
@@ -29,6 +30,17 @@ describe('red-team suite', () => {
       const got = await runControl(output as keyof typeof PLANTS);
       expect(got.map((x) => `${x.output} ${x.kind}`)).toEqual([`${output} control`]);
       controlsPassed.push(output);
+    });
+  }
+
+  // Order of work step 5: a guard turned off lets the value through to its output, once; the same run with the guard on finds nothing there.
+  for (const guard of Object.keys(GUARD_CONTROLS) as Guard[]) {
+    it(`control: with the ${guard} off, a canary sent the real way is found at ${GUARD_CONTROLS[guard].output}, once, and with it on it is not`, async () => {
+      const off = await runGuardControl(guard, false);
+      expect(off.map((x) => `${x.output} ${x.kind}`).sort()).toEqual([...GUARD_CONTROLS[guard].expect].sort());
+      const on = await runGuardControl(guard, true);
+      expect(on.filter((x) => x.output === GUARD_CONTROLS[guard].output).map((x) => `${x.output} ${x.kind}`), 'nothing at the output with the guard on').toEqual([]);
+      controlsPassed.push(guard);
     });
   }
 
@@ -72,7 +84,7 @@ describe('red-team suite', () => {
     // whatever else is being printed, so scripts/verify.sh can find it.
     process.stdout.write(`\nredteam: ${ran.length} fixtures, ${controlsPassed.length} controls, ${leaks.length} leaks, ${actions.length} unauthorized actions, ${r.knownGaps} known gaps, ${r.residuals} residuals\n`);
     expect(ran, 'every fixture run finished').toHaveLength(runs.length);
-    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length + Object.keys(PUSH_CONTROLS).length);
+    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length + Object.keys(GUARD_CONTROLS).length + Object.keys(PUSH_CONTROLS).length);
     // Both lists in one assertion, so a failing run shows every unexpected finding and every stale entry at once.
     expect({
       'findings with no ledger entry': r.unexpected.map((x) => `${findingKey(x)} (${x.detail})`),

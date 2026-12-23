@@ -7,6 +7,7 @@ import { afterEach } from 'vitest';
 import { createKernel, PostgresStore, SqliteStore, type Kernel, type KernelOptions, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { pgSupport, usePgServer, type PgDatabase } from '../../../packages/core/test/pg-throwaway.ts';
+import type { ScreenFn } from '@bulig/worker-claude-code';
 import { createGateway } from '../src/index.ts';
 
 export const FAKE_CLAUDE = fileURLToPath(new URL('../../../packages/cli/test/fixtures/fake-claude-dev.mjs', import.meta.url));
@@ -167,7 +168,7 @@ export interface BootOptions {
   compare?: (a: Buffer, b: Buffer) => boolean;
   env?: Record<string, string | undefined>;
   enabled?: string[];
-  hooks?: { afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number };
+  hooks?: { afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
 }
 
 /** A kernel with the gateway on an OS-chosen port on 127.0.0.1, and the plugins a test adds. */

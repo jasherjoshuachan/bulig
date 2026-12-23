@@ -2,6 +2,9 @@ import type { Job, Stage } from '@bulig/plugin-sdk';
 import { SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '@bulig/scope';
 import type { RecallRecord } from './recall.ts';
 
+// Defined in @bulig/text so the channel that shows a verdict reads it with the same parser that decides on it.
+export { parseVerdict } from '@bulig/text';
+
 /** The stages that run Claude, in graph order. */
 export const CLAUDE_STAGES = ['plan', 'critique', 'build', 'test', 'review', 'docs'] as const;
 export type ClaudeStage = (typeof CLAUDE_STAGES)[number];
@@ -126,13 +129,6 @@ export function namedFiles(files: string[], n = MAX_NAMED): string {
 export const scopeLines = (scope: string[] | undefined): string => (scope?.length ? scope.map((x) => `- ${x}`).join('\n') : '(none)');
 
 export const outputOf = (s: Stage): StageOutput => (s.output && typeof s.output === 'object' ? (s.output as StageOutput) : {});
-
-/** The last `VERDICT: PASS|FAIL` line in a stage's text. Undefined when there is none. */
-export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
-  const all = [...text.matchAll(/^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/gim)];
-  const last = all[all.length - 1];
-  return last ? (last[1]!.toUpperCase() as 'PASS' | 'FAIL') : undefined;
-}
 
 /**
  * Work out what should happen next from a job's recorded stages alone. It reads no memory and no

@@ -3,6 +3,10 @@ import { join, relative } from 'node:path';
 
 // The scanner behind parsed-fields.test.ts (ADR 0017 point 2, step 8). It is a tripwire for the ways text a model wrote can be read.
 // It reads source text only; it runs nothing. See the test for what it is expected to find in this repo, and why.
+//
+// Known limit: the tokenizer guesses whether a `/` starts a regex or divides. It can mis-read three rare forms (`x! / 2`,
+// `i++ / 2`, and a regex literal as the body of an unbraced `if`), each losing at most a marker on that one line. None is in the
+// sources today.
 
 /** Every non-test source file of every package and plugin, repo-relative. */
 export function sourceFiles(root: string): string[] {

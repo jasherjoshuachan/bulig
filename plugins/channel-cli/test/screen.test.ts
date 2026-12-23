@@ -147,6 +147,10 @@ describe('the terminal screen blanks what it holds', () => {
   it('refuses to start on a canaries list that is not a list of strings', async () => {
     for (const bad of ['x', [1], { a: 'b' }]) await expect(run({}, { canaries: bad })).rejects.toThrow(/canaries must be a list of strings/);
   });
+
+  it('refuses to start on a canary the screen would skip: empty, or under 8 characters', async () => {
+    for (const bad of [[''], ['tiny-1']]) await expect(run({}, { canaries: bad })).rejects.toThrow(/a canary is empty or shorter than 8 characters/);
+  });
 });
 
 

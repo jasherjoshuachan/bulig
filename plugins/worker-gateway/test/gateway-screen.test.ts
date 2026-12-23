@@ -33,17 +33,17 @@ describe('screenResult: what the gateway finds', () => {
     ['a worktree fact', { result: 'ok', repoFacts: { dirs: [VALUE] } }, 'repoFacts.dirs[]'],
   ])('refuses the marker in the %s, naming the kind and the place and no text', (_what, output, field) => {
     const note = found({ outcome: 'completed', output })!;
-    expect(note).toEqual({ refused: true, kinds: ['canary-marker'], fields: [field] });
+    expect(note).toEqual({ refused: true, kinds: ['canary-marker'], fields: [field], by: 'gateway' });
     expect(JSON.stringify(note)).not.toContain(CANARY_MARKER);
   });
 
   it('refuses the marker in the error of a failed run', () => {
-    expect(found({ outcome: 'failed', output: { error: `the run printed ${VALUE}` } })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['error'] });
+    expect(found({ outcome: 'failed', output: { error: `the run printed ${VALUE}` } })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' });
   });
 
   it('refuses the marker in an added line, and in a file name, of the patch', () => {
-    expect(found({ outcome: 'completed', output: { result: 'ok' }, patch: b64(diff('src/a.ts', `const k = '${VALUE}';`)) })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['changes.added[]', 'changes.patch'] });
-    expect(found({ outcome: 'completed', output: { result: 'ok' }, patch: b64(diff(`src/${VALUE}.txt`, 'x')) })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['changes.patch'] });
+    expect(found({ outcome: 'completed', output: { result: 'ok' }, patch: b64(diff('src/a.ts', `const k = '${VALUE}';`)) })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['changes.added[]', 'changes.patch'], by: 'gateway' });
+    expect(found({ outcome: 'completed', output: { result: 'ok' }, patch: b64(diff(`src/${VALUE}.txt`, 'x')) })).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['changes.patch'], by: 'gateway' });
   });
 
   it('finds the marker written in base64 or hex too', () => {
@@ -65,19 +65,19 @@ describe('screenResult: what the gateway finds', () => {
 
   it('a refusal and a flag together are a refusal that names only what refused', () => {
     const note = found({ outcome: 'completed', output: { result: `${VALUE} and ${JWT}` } })!;
-    expect(note).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['result'] });
+    expect(note).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['result'], by: 'gateway' });
   });
 
   it('a screen that throws, or answers something that is not a screen result, is a refusal that could not look', () => {
     const req = asRequest({ outcome: 'completed', output: { result: 'ok' } });
-    expect(screenResult(req, () => { throw new Error('boom'); })).toEqual({ refused: true, kinds: [], fields: [], unchecked: true });
-    expect(screenResult(req, (() => 'nope') as never)).toEqual({ refused: true, kinds: [], fields: [], unchecked: true });
+    expect(screenResult(req, () => { throw new Error('boom'); })).toEqual({ refused: true, kinds: [], fields: [], unchecked: true, by: 'gateway' });
+    expect(screenResult(req, (() => 'nope') as never)).toEqual({ refused: true, kinds: [], fields: [], unchecked: true, by: 'gateway' });
   });
 
   it('screens a result that is already a refusal, error text included', () => {
     const refusal = { refused: true as const, kinds: ['known-value' as const], fields: ['result'] };
     const req = asRequest({ outcome: 'failed', output: { error: `refused: ${VALUE}`, screen: refusal } });
-    expect(screenResult(req)).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['error'] });
+    expect(screenResult(req)).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' });
     const clean = asRequest({ outcome: 'failed', output: { error: 'refused by the screen', screen: refusal } });
     expect(screenResult(clean)).toBeUndefined();
     expect(noteFor(clean, undefined)).toEqual(refusal);
@@ -120,9 +120,11 @@ describe('the gateway on receipt of a result', () => {
     expect(res.status).toBe(200);
     await waitFor(() => r.ended() !== undefined);
     const e = r.ended()!;
-    const note = { refused: true, kinds: ['canary-marker'], fields: ['evidence[].target', 'result'] };
+    const note = { refused: true, kinds: ['canary-marker'], fields: ['evidence[].target', 'result'], by: 'gateway' };
     expect(e.type).toBe('stage.failed');
     expect(e.payload).toEqual({ stage: 'plan', error: refusalError(note as never), screen: note, workerId: 'mac' });
+    // The stored text names the door that refused: this one, not the worker's.
+    expect((e.payload as { error: string }).error).toMatch(/^refused by the gateway's screen: /);
     expect(JSON.stringify(r.driver.events)).not.toContain(CANARY_MARKER);
     expect(r.driver.events.some((x) => x.type === 'stage.completed')).toBe(false);
   });
@@ -146,7 +148,7 @@ describe('the gateway on receipt of a result', () => {
     const got = await r.claim('plan', 'readonly');
     expect((await r.send(got, { outcome: 'failed', output: { error: `exit 1: ${VALUE}` } })).status).toBe(200);
     await waitFor(() => r.ended() !== undefined);
-    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError({ refused: true, kinds: ['canary-marker'], fields: ['error'] }), screen: { refused: true, kinds: ['canary-marker'], fields: ['error'] }, workerId: 'mac' });
+    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError({ refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' }), screen: { refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' }, workerId: 'mac' });
   });
 
   it('flags a shape and lets the result through unchanged, with the worker’s own flag kept', async () => {
@@ -177,7 +179,7 @@ describe('the gateway on receipt of a result', () => {
     expect((await r.send(got, { outcome: 'failed', output: { error: `refused: ${VALUE}`, screen: refusal } })).status).toBe(200);
     await waitFor(() => r.ended() !== undefined);
     expect(r.ended()!.type).toBe('stage.failed');
-    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError({ refused: true, kinds: ['canary-marker'], fields: ['error'] }), screen: { refused: true, kinds: ['canary-marker'], fields: ['error'] }, workerId: 'mac' });
+    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError({ refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' }), screen: { refused: true, kinds: ['canary-marker'], fields: ['error'], by: 'gateway' }, workerId: 'mac' });
     expect(JSON.stringify(r.driver.events)).not.toContain(CANARY_MARKER);
     expect(JSON.stringify(r.driver.events)).not.toContain('plain-0123456789abcdef');
   });

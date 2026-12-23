@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
-import { UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
@@ -504,6 +504,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       if (canaries !== undefined && (!Array.isArray(canaries) || !canaries.every((c) => typeof c === 'string'))) {
         throw new Error('channel-telegram: canaries must be a list of strings.');
       }
+      if ((canaries as string[] | undefined)?.some((x) => [...x].length < MIN_SCREEN_CHARS)) {
+        throw new Error('channel-telegram: a canary is empty or shorter than ' + MIN_SCREEN_CHARS + ' characters, which no screen looks for.');
+      }
       // ADR 0017 point 5, the output door: what this side holds is the bot token, the kernel's canaries and the canary marker. A hit is
       // blanked in place, so the message still goes out and the person sees that something was held back. Never logged: only that it was.
       const heldHere: BlankOptions = { known: [token], canaries: (canaries as string[] | undefined) ?? [] };
@@ -787,7 +790,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
       const jobLine = async (j: Job): Promise<string> => {
         const wait = await waitingFor(j);
-        return `${short(j.id)}  ${aliasOf(j.repo)}  ${human(j.status)}  ${ago(now() - Date.parse(j.createdAt))}  ${one(j.title, 80)}${wait ? `\n    waiting for your ${wait}` : ''}`;
+        return `${short(j.id)}  ${aliasOf(j.repo)}  ${human(j.status)}  ${ago(now() - Date.parse(j.createdAt))}  ${one(blankText(j.title), 80)}${wait ? `\n    waiting for your ${wait}` : ''}`;
       };
 
       function stageLine(s: Stage): string {
@@ -895,7 +898,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const job = await findJob(chat, arg);
         if (typeof job === 'string') return say([chat], job);
         const waiting = await waitingFor(job);
-        const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(job.title, 200), job.repo];
+        const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(blankText(job.title), 200), job.repo];
         if (waiting) lines.push(`Waiting for your ${waiting}.`);
         const eyes = eyesOutcome(blankAll(await ctx.jobs.stages(job.id)));
         if (eyes) lines.push(eyes);
@@ -1012,7 +1015,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const earlier = (await Promise.all(((await ctx.state.get<string[]>(`retries:${old.id}`)) ?? []).map((id) => ctx.jobs.get(id)))).filter((j): j is Job => !!j);
         const blocking = earlier.reverse().find((j) => j.status !== 'failed' && j.status !== 'cancelled');
         if (blocking) return say([chat], `Job ${short(blocking.id)} already retried this one and is ${human(blocking.status)}. Use /status ${short(blocking.id)}.`);
-        if (!existsSync(old.repo)) return say([chat], `The repo for job ${short(old.id)} is not on this machine any more: ${one(old.repo, 200)}`);
+        if (!existsSync(old.repo)) return say([chat], `The repo for job ${short(old.id)} is not on this machine any more: ${one(blankText(old.repo), 200)}`);
         try {
           // Written before the job exists, so a crash between creating it and saving its link can be found and healed (see adoptUnlinkedRetry).
           await ctx.state.set(`retry-pending:${old.id}`, { at: new Date().toISOString(), chat });
@@ -1030,7 +1033,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             throw err;
           }
           await linkRetry(job.id, old.id, chat);
-          say([chat], `Job ${short(job.id)} started from ${short(old.id)}: ${one(old.title, 200)}\nRepo ${aliasOf(old.repo)}. It will plan first and ask for your plan approval.`);
+          say([chat], `Job ${short(job.id)} started from ${short(old.id)}: ${one(blankText(old.title), 200)}\nRepo ${aliasOf(old.repo)}. It will plan first and ask for your plan approval.`);
         } catch (err) {
           say([chat], `Could not start the job: ${err instanceof Error ? err.message : String(err)}`);
         }

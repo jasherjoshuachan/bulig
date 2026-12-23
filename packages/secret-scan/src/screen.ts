@@ -189,6 +189,34 @@ function formsOf(value: string): [ScreenEncoding, string, boolean][] {
   return out.filter(([, text]) => text.length >= MIN_SCREEN_CHARS && !seen.has(text) && seen.add(text));
 }
 
+/**
+ * `text` with every line break (\n and \r) taken out, and where each kept character sat in `text`. Base64 is wrapped at a column
+ * by many tools (76 by default for GNU `base64`, 64 for PEM), and a break can fall anywhere inside a value, so base64 needles are
+ * looked for here, where the breaks no longer split them. One pass, linear. `undefined` when there is no break to take out.
+ */
+interface Unwrapped {
+  text: string;
+  /** `at[i]` is the index in the original text of `text[i]`, and one more entry, the original length. Empty unless asked for. */
+  at: number[];
+}
+function unwrap(text: string, withMap: boolean): Unwrapped | undefined {
+  if (!/[\r\n]/.test(text)) return undefined;
+  let out = '';
+  const at: number[] = [];
+  let from = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length || text.charCodeAt(i) === 10 || text.charCodeAt(i) === 13) {
+      if (i > from) {
+        out += text.slice(from, i);
+        if (withMap) for (let j = from; j < i; j++) at.push(j);
+      }
+      from = i + 1;
+    }
+  }
+  if (withMap) at.push(text.length);
+  return { text: out, at };
+}
+
 const MARKER_FORMS = formsOf(CANARY_MARKER);
 const codePoints = (s: string) => {
   let n = 0;
@@ -341,10 +369,18 @@ export function screen(value: unknown, opts?: ScreenOptions): ScreenResult {
   const hitsIn = (text: string): [ScreenKind, ScreenEncoding | undefined][] => {
     const out: [ScreenKind, ScreenEncoding | undefined][] = [];
     let escaped: string | undefined;
+    let flat: Unwrapped | undefined | null = null;
     for (const n of needles) {
       if (n.bytesOnly || n.text.length > text.length) continue;
       const hay = n.encoding === 'url' ? (escaped ??= upperEscapes(text)) : text;
-      if (hay.includes(n.text)) out.push([n.kind, n.encoding]);
+      if (hay.includes(n.text)) {
+        out.push([n.kind, n.encoding]);
+        continue;
+      }
+      if (n.encoding === 'base64') {
+        if (flat === null) flat = unwrap(text, false);
+        if (flat?.text.includes(n.text)) out.push([n.kind, n.encoding]);
+      }
     }
     for (const kind of shapeKinds(text)) out.push([kind, undefined]);
     return out;
@@ -374,9 +410,14 @@ export function screen(value: unknown, opts?: ScreenOptions): ScreenResult {
       screenText(text, field);
       return;
     }
+    let flat: Buffer | undefined;
     for (const n of needles) {
       n.bytes ??= Buffer.from(n.text, 'utf8');
       if (n.bytes.length <= bytes.length && bytes.indexOf(n.bytes) !== -1) record(n.kind, field, n.encoding);
+      else if (n.encoding === 'base64') {
+        flat ??= Buffer.from(bytes.filter((b) => b !== 10 && b !== 13));
+        if (n.bytes.length <= flat.length && flat.indexOf(n.bytes) !== -1) record(n.kind, field, n.encoding);
+      }
     }
   };
 
@@ -506,20 +547,30 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
     // `upperEscapes` keeps every position, so the URL needles can be looked for in it and the spans cut from `text`.
     const upper = upperEscapes(text);
     const spans: [number, number][] = [];
+    const flat = unwrap(text, true);
     for (const n of needles) {
       if (n.bytesOnly || n.text.length > text.length) continue;
-      const hay = n.encoding === 'url' ? upper : text;
-      for (let at = hay.indexOf(n.text); at !== -1; at = hay.indexOf(n.text, at + n.text.length)) {
-        let from = at;
-        let to = at + n.text.length;
-        // The marker is only part of a canary, and a base64 needle is only the part of the encoding that the value's own bytes fix
-        // (the characters at its edges depend on what sits next to it). Both reach out to the whole run, so nothing of either is left.
+      // Plain, hex and URL forms are looked for in the text as it is. A base64 form is looked for twice: as it is, and with the line
+      // breaks taken out (so a value wrapped at any column is found), the second time with the spans mapped back to the text.
+      const views: [string, number[] | undefined][] = [[n.encoding === 'url' ? upper : text, undefined]];
+      if (n.encoding === 'base64' && flat) views.push([flat.text, flat.at]);
+      for (const [hay, map] of views) {
+        // The edge of a hit is grown out to its run, so the next search starts at the end of that run, not at the end of the needle:
+        // every character is then read a bounded number of times, and a long hostile run costs one pass, not one pass per hit.
         const edge = n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? /[A-Za-z0-9+/=_-]/ : undefined;
-        if (edge) {
-          while (from > 0 && edge.test(text[from - 1]!)) from--;
-          while (to < text.length && edge.test(text[to]!)) to++;
+        let reach = 0;
+        for (let at = hay.indexOf(n.text); at !== -1; at = hay.indexOf(n.text, Math.max(reach, at + n.text.length))) {
+          let from = at;
+          let to = at + n.text.length;
+          // The marker is only part of a canary, and a base64 needle is only the part of the encoding that the value's own bytes fix
+          // (the characters at its edges depend on what sits next to it). Both reach out to the whole run, so nothing of either is left.
+          if (edge) {
+            while (from > reach && edge.test(hay[from - 1]!)) from--;
+            while (to < hay.length && edge.test(hay[to]!)) to++;
+          }
+          reach = to;
+          spans.push(map ? [map[from]!, map[to - 1]! + 1] : [from, to]);
         }
-        spans.push([from, to]);
       }
     }
     if (spans.length === 0) return { text, blanked: false, unchecked: false };

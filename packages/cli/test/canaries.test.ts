@@ -49,6 +49,26 @@ describe('the canaries reach the channels', () => {
       expect(() => kernelPluginConfig(cfg({ 'worker-claude-code': { canaries: bad } }), false)).toThrow('worker-claude-code: canaries must be a list of strings.');
     }
   });
+
+  it('stops the start on a canary that is empty or under 8 characters, naming its place and never its value', () => {
+    for (const list of [[''], ['tiny-1'], ['a-canary-value', '1234567'], ['a-canary-value', 'ééééééé']]) {
+      for (const door of ['worker-claude-code', 'channel-cli', 'channel-telegram', 'github']) {
+        const pluginConfig = door === 'worker-claude-code' ? { [door]: { canaries: list } } : { 'worker-claude-code': { canaries: ['a-canary-value'] }, [door]: { canaries: list } };
+        let msg = '';
+        try {
+          kernelPluginConfig(cfg(pluginConfig), false);
+        } catch (e) {
+          msg = (e as Error).message;
+        }
+        expect(msg, `${door} ${JSON.stringify(list)}`).toMatch(new RegExp(`^${door}: canaries entry [12] is empty or shorter than 8 characters`));
+        for (const v of list.filter(Boolean)) expect(msg).not.toContain(v);
+      }
+    }
+  });
+
+  it('takes exactly 8 characters, counting a code point as one', () => {
+    expect(() => kernelPluginConfig(cfg({ 'worker-claude-code': { canaries: ['12345678', 'éééééééé', '😀😀😀😀😀😀😀😀'] } }), false)).not.toThrow();
+  });
 });
 
 // The list written once under `worker-claude-code` has to arrive in the github door and make it refuse (ADR 0017 point 5, step 5): the

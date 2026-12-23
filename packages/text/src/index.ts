@@ -4,6 +4,8 @@
  * that is left is a "lone surrogate": legal in a string, but it has no UTF-8 form and no valid JSON text form in some engines.
  */
 
+import { randomBytes } from 'node:crypto';
+
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
 
@@ -42,4 +44,65 @@ export function storableJson(value: unknown): string | undefined {
   const json = JSON.stringify(value);
   if (json === undefined) return undefined;
   return json.replace(/(?<!\\)((?:\\\\)*)\\u(?:d[89a-f][0-9a-f]{2}|0000)/g, '$1\\ufffd');
+}
+
+/** Control characters and the invisible ones that can hide or reorder text: C0 and C1, the Arabic letter mark, zero width, direction marks and isolates, the BOM. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
+/** The same set without tab and line feed, which a multi-line text keeps. */
+const CONTROL_KEEP_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u0084\u0086-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
+
+/**
+ * One line of at most `n` characters, no control or invisible characters. Cut first, so a 1 MB string costs no more than its
+ * first `n` characters. The result can never span lines, so it can never start a line with a fence or a heading.
+ */
+export const flatLine = (s: string, n: number): string => clipText(s, n).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+
+/** The longest a job title may be, in characters (ADR 0017 point 3). */
+export const MAX_TITLE_CHARS = 200;
+
+/** A job title as the kernel stores it: one flattened line of at most MAX_TITLE_CHARS characters. Flattening a flat title changes nothing. */
+export const jobTitle = (s: string): string => flatLine(s, MAX_TITLE_CHARS);
+
+/** What a data block can hold. The label is written into the block's start and end lines. */
+export const FENCE_KINDS = ['task details', 'plan from an earlier stage', 'review', 'notes from past jobs', 'file from the repo'] as const;
+export type FenceKind = (typeof FENCE_KINDS)[number];
+
+/**
+ * `text` with control and invisible characters turned into spaces, as `flatLine` does, but with its line breaks kept (CRLF, a lone CR,
+ * NEL, LS and PS all become one line feed) and a tab kept. Lone surrogates become U+FFFD.
+ */
+function cleanLines(text: string): string {
+  return wellFormed(text).replace(/\r\n|[\r\u0085\u2028\u2029]/g, '\n').replace(CONTROL_KEEP_LINES, ' ');
+}
+
+/** A fresh random id for one block: 24 hex characters, 96 bits. */
+const newFenceId = (): string => randomBytes(12).toString('hex');
+
+/**
+ * Text Bulig did not write (an issue, a plan or review a model wrote, a note from memory, a repo file), marked as data for a model
+ * prompt (ADR 0017 point 3). The block starts and ends with a line that carries the kind and a random id made fresh on every call,
+ * so nothing inside can close the block early: a forged end line would need the id, and the id does not exist until the block is
+ * built. The id is also checked against the text, and a new one is drawn in the odd case it appears there.
+ *
+ * Control and invisible characters are removed first, as `flatLine` does. Line breaks stay, since a plan is many lines.
+ * Empty text gives a block with no body line. The text is not cut: the caller cuts before fencing.
+ */
+export function fenceData(kind: FenceKind, text: string): string {
+  if (!(FENCE_KINDS as readonly string[]).includes(kind)) throw new Error(`fenceData: unknown kind "${String(kind)}"`);
+  const body = cleanLines(String(text ?? ''));
+  let id = newFenceId();
+  while (body.includes(id)) id = newFenceId();
+  return `<<< DATA START: ${kind} [${id}] >>>\n${body === '' ? '' : `${body}\n`}<<< DATA END: ${kind} [${id}] >>>`;
+}
+
+/**
+ * Model text as lines for a card: each line cleaned, collapsed to one line of at most `maxChars`, and started with `prefix`, so
+ * no line of it can look like a heading or a field of its own. At most `maxLines` lines are kept; `cut` says how many were left out.
+ * Blank lines are kept as the bare prefix so a plan keeps its shape.
+ */
+export function quoteLines(text: string, prefix: string, maxLines: number, maxChars: number): { lines: string[]; cut: number } {
+  const all = cleanLines(String(text ?? '')).split('\n');
+  while (all.length && all[all.length - 1]!.trim() === '') all.pop();
+  const kept = all.slice(0, Math.max(0, maxLines)).map((l) => `${prefix}${flatLine(l, maxChars)}`.trimEnd());
+  return { lines: kept, cut: all.length - kept.length };
 }

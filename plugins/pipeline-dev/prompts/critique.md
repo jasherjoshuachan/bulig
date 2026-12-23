@@ -1,5 +1,7 @@
 You are checking a plan before anyone builds it. Do not edit any files.
 
+{{dataRule}}
+
 Task: {{title}}
 
 Details:

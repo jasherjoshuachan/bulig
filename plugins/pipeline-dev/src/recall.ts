@@ -3,14 +3,17 @@
  * on the repo and waits up to RECALL_TIMEOUT_MS for the answer. No answer, an error, or no memory plugin: the job goes on with none.
  *
  * Shadow mode is the default: the notes are stored on the plan stage record and shown in `bulig history`, and go into no prompt.
- * With `recall: "inject"` they go into the plan and build prompts inside one fenced block headed NOTES_HEADER. The same
+ * With `recall: "inject"` they go into the plan and build prompts inside one data block headed NOTES_HEADER. The same
  * warn-then-enforce path the gates took (ADR 0013): a person reads what would have gone in before turning it on.
  *
  * The wait does not hold the pipeline's queue. The plan stage is simply not opened until the recall settles; the answer (or the
  * timeout) carries the job on through `resume`, in its turn on the queue.
  */
 import type { BuligEvent, Job, PluginContext } from '@bulig/plugin-sdk';
-import { clipText } from '@bulig/text';
+import { clipText, fenceData, flatLine } from '@bulig/text';
+
+// The line cutter moved to @bulig/text (the kernel and the cards use it too). Kept here so this module's callers and tests keep one import.
+export { flatLine };
 
 export type RecallMode = 'shadow' | 'inject';
 export const RECALL_MODES: readonly RecallMode[] = ['shadow', 'inject'];
@@ -49,14 +52,6 @@ export interface RecallRecord {
 }
 
 const OUTCOMES = new Set(['answered', 'timeout', 'error']);
-const CONTROL = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
-
-/**
- * One line of at most `n` characters, no control or invisible characters. Cut first, so a 1 MB string costs no more than its
- * first `n` characters. A note can never span lines, so it can never start a line with a fence.
- */
-export const flatLine = (s: string, n: number): string => clipText(s, n).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
-
 /** The `recall` setting, checked at config load. Anything but "shadow" or "inject" stops the start. */
 export function parseRecallMode(v: unknown): RecallMode {
   if (v === undefined) return 'shadow';
@@ -89,23 +84,10 @@ export function parseRecallRecord(v: unknown): RecallRecord | undefined {
   return { mode: r.mode as RecallMode, outcome: r.outcome as RecallRecord['outcome'], items: parseItems(r.items) };
 }
 
-/** The longest run of backticks in `s`. One linear pass. */
-export function longestBacktickRun(s: string): number {
-  let best = 0;
-  let run = 0;
-  for (let i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) === 96) {
-      run++;
-      if (run > best) best = run;
-    } else run = 0;
-  }
-  return best;
-}
-
 /**
- * The notes as one fenced block under NOTES_HEADER, or '' when there are none. The fence is longer than any run of backticks in the
- * notes, so no note can close it (a closing fence must be at least as long as the opening one), and every note is one line that
- * starts with "- ", so none can start a line with a fence either.
+ * The notes as NOTES_HEADER and one data block (`fenceData`, ADR 0017 point 3), or '' when there are none. The block's start and end
+ * lines carry a random id made for this call, so no note can close it, and every note is one line that starts with "- ", so none can
+ * pose as a block line either.
  */
 export function notesBlock(items: readonly RecallItem[]): string {
   if (!items.length) return '';
@@ -113,9 +95,7 @@ export function notesBlock(items: readonly RecallItem[]): string {
     const tag = [i.type, i.source].filter(Boolean).join(', ');
     return `- ${tag ? `(${tag}) ` : ''}${i.text}${i.command ? `\n  check command: ${i.command}` : ''}`;
   });
-  const body = rows.join('\n');
-  const fence = '`'.repeat(Math.max(3, longestBacktickRun(body) + 1));
-  return `${NOTES_HEADER}\n${fence}text\n${body}\n${fence}`;
+  return `${NOTES_HEADER}\n${fenceData('notes from past jobs', rows.join('\n'))}`;
 }
 
 /**

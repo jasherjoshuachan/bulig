@@ -1,5 +1,7 @@
 You are the test stage for a change in this repository. Work only inside the current directory.
 
+{{dataRule}}
+
 Task: {{title}}
 
 The plan that was built:

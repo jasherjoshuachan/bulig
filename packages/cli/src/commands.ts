@@ -126,6 +126,12 @@ export const gateResultEvent = (enabled: readonly string[]) => (enabled.includes
 export const promiseInput = (enabled: readonly string[]) =>
   enabled.includes('gate-promise') ? (enabled.includes('gate-evidence') ? 'stage.checked' : 'stage.completed') : undefined;
 
+/** The plugins that screen their output for the canaries (ADR 0017 point 5): the channels. The gateway holds none (marker and shape rules only). */
+const CANARY_DOORS = ['channel-telegram', 'channel-cli'] as const;
+
+/** The strings in a plugin config's `canaries`, or none when it holds anything else (the plugin itself refuses a bad list at start). */
+const canariesOf = (c: Record<string, unknown> | undefined): string[] => (Array.isArray(c?.canaries) ? c.canaries.filter((x): x is string => typeof x === 'string') : []);
+
 /**
  * The plugin config the kernel gets: the user's, with the gate wiring on top. The wiring is computed from `enabled`
  * and wins over anything the user wrote for it, because a hand-set `input` that nothing feeds would hang every stage.
@@ -134,8 +140,20 @@ export function kernelPluginConfig(config: BuligConfig, resume: 'all' | false | 
   const input = promiseInput(config.enabled);
   const result = gateResultEvent(config.enabled);
   const evidenceFrom = config.pluginConfig['gate-evidence']?.evidenceSources;
+  const canaries = canariesOf(config.pluginConfig['worker-claude-code']);
   return {
     ...config.pluginConfig,
+    // The canaries are written once, under `worker-claude-code`. The channels screen their output for them too (ADR 0017 point 5), so
+    // each gets the same list, added to any it names itself. Left alone when there are none, so a config without canaries is unchanged.
+    ...(canaries.length > 0 &&
+      Object.fromEntries(
+        CANARY_DOORS.map((name) => {
+          const own = config.pluginConfig[name];
+          // A list the plugin cannot read stays as written, so the plugin refuses to start on it instead of the kernel hiding it.
+          if (own?.canaries !== undefined && !Array.isArray(own.canaries)) return [name, own];
+          return [name, { ...own, canaries: [...new Set([...canariesOf(own), ...canaries])] }];
+        }),
+      )),
     // Behind the worker gateway, the in-process worker takes only the stages the gateway gives it, and the gateway's stage.completed
     // carries the evidence a remote worker's Claude run produced, so the evidence gate trusts it as it trusts the in-process worker.
     ...(gatewayOn && {

@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`) and 4 (the worker's screen) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 in part (the gateway and the channel screens) are built; the other steps are not yet.
 
 ## Context
 
@@ -240,6 +240,34 @@ make the real entry stop naming the folder, which the sandbox does not let it wr
 config that runs a program (the allowlist refuses it), only a HEAD and an index of its own, which run nothing. In the deployed layouts the git directory is outside the
 folder (`<repo>/.git/worktrees/<id>` on the kernel, `<clone>/.git/worktrees/<stage>` on a remote worker). The red-team fixture
 `repointed-git-dir` runs this attack on both stage paths.
+
+Built (order of work step 5, gateway and channels): the gateway and the two channels, as follows. The `github` door is the other half of
+step 5 and is built apart.
+
+- **The gateway's screen** is `plugins/worker-gateway/src/screen.ts`, run in `POST /result` after the fence and before anything is
+  applied or written. It reads the whole result (`result`, `error`, `sessionId`, `evidence`, `repoFacts`) and the patch, with what the
+  kernel side holds: the canary marker and the shape rules, and none of the worker's values. The patch is read two ways. Its added
+  lines get both rule sets, as the worker's screen reads them. The patch as bytes gets only what refuses, since its headers and binary
+  parts are full of runs the shape rules would flag every time. Binary files travel in a git patch as base85, which this door does not
+  decode, so a marker inside a binary file is not found here (the worker's screen reads those bytes). The marker refuses: the stage
+  fails with the same refusal note as step 4 (kinds and places, field `changes.patch` for the whole patch), no result, no tool record
+  and no patch is kept, and none of the patch is applied, not even its clean files. A shape is flagged, joined to any flag the worker
+  sent. A result that already is a refusal is not screened again and passes through unchanged. A screen that throws is a refusal with
+  the unchecked note.
+- **The channel screens** are `blankOutput` in `@bulig/secret-scan`, called by `channel-telegram` before each send and by `channel-cli`
+  before each line. They look for what the side holds (the bot token, for Telegram only), the kernel's canaries and the marker, each in
+  the plain, base64, hex and URL forms `screen()` uses, and blank each hit in place with `[blanked]`: the message still goes out, and
+  the log says only that something was blanked, never what. A marker hit blanks the whole unbroken run around it, since the marker is
+  only part of a canary; a base64 hit blanks its whole run. The shape rules are not run on output, because a person's own text and a
+  lockfile hash look like secrets. Text with no hit is sent as it was. A screen that throws holds the message back whole and sends a
+  fixed notice in its place. Telegram screens before it cuts a long message to fit, so a value cannot be cut in half and left.
+- **How the kernel exposes the canaries.** It did not. They are written once, under `worker-claude-code` (`canaries`), and the kernel's
+  plugin config now copies that list to `channel-telegram` and `channel-cli` (`kernelPluginConfig`), added to any `canaries` a channel
+  names itself. The gateway gets none, by this table.
+- **Controls.** Each of the three guards has a control that turns it off (a test-only option of the plugin, never read from config),
+  sends the value the real way, and expects exactly one finding at the guard's output (the event log also holds the value where the road
+  is an event, which no door screens). The same run with the guard on must find nothing at that output. The ledger did not change: no
+  finding was at these outputs, and the three entries that wait on the `github` door stay.
 
 ### 6. Take the Claude login out of the stage's reach
 

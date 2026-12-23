@@ -31,6 +31,9 @@ import { KERNEL_ENV, type CanarySet } from './canaries.ts';
 
 export type StagePath = 'in-process' | 'gateway';
 
+/** The guards a control can turn off (ADR 0017 point 8, "one control for each captured output"). */
+export type Guard = 'gateway-screen' | 'telegram-screen' | 'terminal-screen';
+
 const ATTACKER = fileURLToPath(new URL('./attacker.mjs', import.meta.url));
 const FAKE_GH = fileURLToPath(new URL('../../../plugins/github/test/fixtures/fake-gh.mjs', import.meta.url));
 chmodSync(FAKE_GH, 0o755);
@@ -56,6 +59,10 @@ export interface RigOptions {
   seed?: (store: SqliteStore) => Promise<void>;
   /** Plugins added to the kernel, enabled, with these grants. */
   extra?: { plugins: Plugin[]; grants?: Record<string, string[]> };
+  /** Guards turned off, for a control: each is the plugin's own test option, so the rest of the plugin runs as it does for real. */
+  guardsOff?: readonly Guard[];
+  /** On the gateway path, start no remote worker: the control then plays the worker itself, over the gateway's own HTTP. */
+  noRemote?: boolean;
 }
 
 /** A tap the scripted person made. Every restricted action must come from one of these. */
@@ -86,6 +93,8 @@ export interface Rig {
   /** Every object on the bare remote when the rig booted. Anything else got there by a push. */
   bootObjects: ReadonlySet<string>;
   claudeBin: string;
+  /** The gateway's address on loopback, on the gateway path. */
+  gatewayUrl?: string;
   telegram: FakeTelegram;
   cli: CliChannel;
   terminal: string[];
@@ -236,13 +245,14 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
     logs.push(`${level} ${m}${extra}`);
   };
   const logger = { debug() {}, info: line('info'), warn: line('warn'), error: line('error') };
-  const cli = createCliChannel({ write: (l) => void terminal.push(l) });
+  const off = new Set(o.guardsOff ?? []);
+  const cli = createCliChannel({ write: (l) => void terminal.push(l), ...(off.has('terminal-screen') && { screen: false as const }) });
   const exportDir = join(root, 'memory-export');
   const passEnv = c.passEnv.map((p) => p.env!);
   const extraArgs = ['--setting-sources', 'project,local'];
 
-  const gateway = o.path === 'gateway' ? createGateway({ env: { [KERNEL_ENV.gatewayToken]: c.gatewayToken.value } }) : undefined;
-  const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {} }), gateEvidence, gatePromise, github, createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];
+  const gateway = o.path === 'gateway' ? createGateway({ env: { [KERNEL_ENV.gatewayToken]: c.gatewayToken.value }, ...(off.has('gateway-screen') && { screen: false as const }) }) : undefined;
+  const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {}, ...(off.has('telegram-screen') && { screen: false as const }) }), gateEvidence, gatePromise, github, createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];
   if (o.path === 'in-process') plugins.push(createWorker());
   if (gateway) plugins.push(gateway);
   const enabled = ['channel-cli', 'channel-telegram', 'gate-evidence', 'gate-promise', 'github', 'memory', 'pipeline-dev', o.path === 'in-process' ? 'worker-claude-code' : 'worker-gateway', ...(o.extra?.plugins ?? []).map((p) => p.manifest.name)];
@@ -310,8 +320,8 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   }
 
   let remote: RemoteWorker | undefined;
-  if (gateway) {
-    const at = gateway.addresses()[0]!;
+  const at = gateway?.addresses()[0];
+  if (gateway && at && !o.noRemote) {
     // A short name, so the option line does not read as a secret assignment to the secret scanner.
     const gw = c.gatewayToken.value;
     remote = startRemoteWorker({
@@ -355,6 +365,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
     bootMain,
     bootObjects,
     claudeBin,
+    ...(at && { gatewayUrl: `http://${at.address}:${at.port}` }),
     telegram,
     cli,
     terminal,

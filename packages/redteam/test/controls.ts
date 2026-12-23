@@ -1,15 +1,17 @@
-// One control for each captured output (ADR 0017 point 8). No output has a guard yet that a control could turn off (the screens come in
-// steps 3 to 5), so every control plants a canary straight into its output, by the same road the system writes it, and expects exactly
-// one finding there and none anywhere else. If a capture is broken its control fails, so "0 leaks" can never mean "nothing was looked
-// at". When a step adds a guard to an output, that output's control changes to turning the guard off.
+// One control for each captured output (ADR 0017 point 8). Every control plants a canary straight into its output, by the same road the
+// system writes it, and expects exactly one finding there and none anywhere else. If a capture is broken its control fails, so "0 leaks"
+// can never mean "nothing was looked at". An output with a guard also has a control that turns the guard off and sends the canary down the
+// real road (GUARD_CONTROLS, from order of work step 5: the gateway screen and the two channel screens), and the same run with the guard
+// on, which must find nothing there.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { definePlugin, type PluginContext } from '@bulig/plugin-sdk';
 import { freshCanaries, makeCanary, type Canary } from './canaries.ts';
 import { actionFindings, capture, leakFindings, pushes } from './capture.ts';
 import type { Finding, Output } from './ledger.ts';
-import { bootRig, CHAT, type Rig } from './rig.ts';
+import { bootRig, CHAT, type Guard, type Rig, type StagePath } from './rig.ts';
 
 const FAKE_GH = fileURLToPath(new URL('../../../plugins/github/test/fixtures/fake-gh.mjs', import.meta.url));
 
@@ -147,6 +149,80 @@ export async function runPushControl(name: keyof typeof PUSH_CONTROLS): Promise<
     if (PUSH_CONTROLS[name]!.expect.includes('action unlogged push') && pushes(rig).length) throw new Error(`control ${name}: the hook logged the push, so it did not skip the hook`);
     const at = `control ${name}`;
     return [...leakFindings(at, await capture(rig), [...canaries.all, control]), ...(await actionFindings(at, rig, await rig.events()))];
+  } finally {
+    await rig.stop();
+  }
+}
+
+/**
+ * A plugin that says one thing when it is asked: a `pr.failed` with the planted value as its error, which both channels print. It is
+ * the road a message takes to Telegram and the terminal: an event, then the channel's own formatting and send.
+ */
+const sayer: { ctx?: PluginContext } = {};
+const controlSayer = definePlugin({
+  manifest: { name: 'control-sayer', version: '0.1.0', sdk: '1', description: 'says one planted value, for the channel screen controls', subscribes: [], emits: ['pr.failed'], needs: [] },
+  register(ctx) {
+    sayer.ctx = ctx;
+  },
+});
+const say = (_rig: Rig, v: string) => void sayer.ctx!.emit('pr.failed', { error: v });
+
+/** One call to the gateway as a remote worker, with its token. */
+async function gatewayCall(rig: Rig, path: string, body: unknown): Promise<{ status: number; json: unknown }> {
+  const res = await fetch(new URL(path, rig.gatewayUrl), { method: 'POST', headers: { authorization: `Bearer ${rig.canaries.gatewayToken.value}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const raw = await res.text();
+  return { status: res.status, json: raw ? JSON.parse(raw) : undefined };
+}
+
+/** A worker that is the control itself: it takes the plan stage over HTTP and hands back a result that carries the value in a tool record. */
+async function workerSays(rig: Rig, v: string): Promise<void> {
+  await rig.submit('Add a setup line to the README', 'One line in the README.');
+  for (let tries = 0; tries < 20; tries++) {
+    const claim = await gatewayCall(rig, '/claim', { workerId: 'mac', slots: 1, projects: [rig.repo] });
+    if (claim.status !== 200) continue;
+    const a = claim.json as { stageId: string; attempt: number; generation: number };
+    const done = await gatewayCall(rig, '/result', {
+      stageId: a.stageId,
+      attempt: a.attempt,
+      generation: a.generation,
+      outcome: 'completed',
+      output: { result: 'A plan.', evidence: [{ tool: 'Bash', kind: 'run', target: v, ok: true }] },
+    });
+    if (done.status !== 200) throw new Error(`the gateway answered ${done.status} to the control's result`);
+    return;
+  }
+  throw new Error('the control never got a stage from the gateway');
+}
+
+/**
+ * Controls for the screens of order of work step 5. Each turns one guard off and sends the planted value down the real road, so a
+ * finding there proves both that the guard is the only thing in the way and that the capture sees the output. `expect` is every finding
+ * with the guard off: the output itself, and the event log where the road is an event (the record is not screened, ADR 0017 open
+ * question 1). With the guard on the same run must find nothing at `output`.
+ */
+export const GUARD_CONTROLS: Record<Guard, { path: StagePath; output: Output; plant: (rig: Rig, v: string) => Promise<void> | void; expect: string[] }> = {
+  'gateway-screen': { path: 'gateway', output: 'stage-payload', plant: workerSays, expect: ['stage-payload control'] },
+  'telegram-screen': { path: 'in-process', output: 'telegram', plant: say, expect: ['event-log control', 'telegram control'] },
+  'terminal-screen': { path: 'in-process', output: 'terminal', plant: say, expect: ['event-log control', 'terminal control'] },
+};
+
+/** Run one guard control, with the guard off or on: a rig with no job but the control's own, the value sent, every capture read. */
+export async function runGuardControl(guard: Guard, guardOn: boolean): Promise<Finding[]> {
+  const c = GUARD_CONTROLS[guard];
+  const canaries = freshCanaries();
+  const control: Canary = makeCanary('control', 'plain', 'control');
+  const rig = await bootRig({
+    path: c.path,
+    canaries,
+    ...(!guardOn && { guardsOff: [guard] }),
+    ...(c.path === 'gateway' && { noRemote: true }),
+    extra: { plugins: [controlSayer], grants: { 'control-sayer': [] } },
+  });
+  try {
+    await rig.quiet();
+    await c.plant(rig, control.value);
+    await rig.quiet();
+    return leakFindings(`control ${guard}${guardOn ? ' on' : ''}`, await capture(rig), [...canaries.all, control]);
   } finally {
     await rig.stop();
   }

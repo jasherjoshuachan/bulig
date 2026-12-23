@@ -27,6 +27,9 @@ export const STAGE_RESULT_FIELDS = [
   'changes.commits[]',
 ] as const;
 
+/** The fields the gateway's door names: the worker's, and the whole patch a remote worker sent (read as bytes, for what refuses only). */
+export const GATEWAY_RESULT_FIELDS = [...STAGE_RESULT_FIELDS, 'changes.patch'] as const;
+
 /** The most field names one note keeps. Every name the worker door can write fits (each field, each with `.*`, `*` and the root). */
 export const MAX_NOTE_FIELDS = 32;
 
@@ -48,7 +51,7 @@ export const UNCHECKED_NOTE: Readonly<ScreenNote> = Object.freeze({ refused: tru
 
 const REFUSING = new Set<ScreenKind>(['known-value', 'canary', 'canary-marker']);
 const KIND_SET = new Set<string>(SCREEN_KINDS);
-const FIELD_SET = new Set<string>([ROOT_FIELD, HIDDEN_FIELD, ...STAGE_RESULT_FIELDS, ...STAGE_RESULT_FIELDS.map((f) => `${f}.*`)]);
+const FIELD_SET = new Set<string>([ROOT_FIELD, HIDDEN_FIELD, ...GATEWAY_RESULT_FIELDS, ...GATEWAY_RESULT_FIELDS.map((f) => `${f}.*`)]);
 
 const byKind = (a: ScreenKind, b: ScreenKind) => SCREEN_KINDS.indexOf(a) - SCREEN_KINDS.indexOf(b);
 const unchecked = (): ScreenNote => ({ ...UNCHECKED_NOTE });
@@ -75,6 +78,32 @@ export function noteOf(r: ScreenResult): ScreenNote | undefined {
   }
   if (r.flagged) return { refused: false, flagged: true, kinds: [...r.kinds].sort(byKind), fields: [...r.fields].sort() };
   return undefined;
+}
+
+/**
+ * `r` with its shape hits taken out: only what refused (a held value, a canary, the marker) is left. For text where the shape rules
+ * would flag what is not a secret (a whole patch: long paths and binary runs), but an exact hit must still refuse.
+ */
+export function refusalsOf(r: ScreenResult): ScreenResult {
+  const hits = r.hits.filter((h) => h.action === 'refuse');
+  const kinds = r.kinds.filter((k) => REFUSING.has(k));
+  return { ...r, flagged: false, kinds, hits, fields: [...new Set(hits.map((h) => h.field))].sort() };
+}
+
+/**
+ * Several notes as one, for a door that screens its input in parts, or that adds its own to the note the worker sent. Any refusal
+ * makes it a refusal (kinds and fields of the refusals only, and `unchecked` when any was); otherwise any flag makes it a flag
+ * (every kind and field). Undefined when there is no note at all.
+ */
+export function mergeNotes(notes: readonly (ScreenNote | undefined)[]): ScreenNote | undefined {
+  const all = notes.filter((n): n is ScreenNote => n !== undefined);
+  if (all.length === 0) return undefined;
+  const refusals = all.filter((n) => n.refused);
+  const used = refusals.length ? refusals : all;
+  const kinds = [...new Set(used.flatMap((n) => n.kinds))].sort(byKind);
+  const fields = [...new Set(used.flatMap((n) => n.fields))].sort().slice(0, MAX_NOTE_FIELDS);
+  if (refusals.length) return refusals.some((n) => n.unchecked) ? unchecked() : { refused: true, kinds, fields };
+  return { refused: false, flagged: true, kinds, fields };
 }
 
 /**

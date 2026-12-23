@@ -19,7 +19,10 @@
 //    whole build stage is refused. A real value has no marker: reversed or gzipped it still passes the screen. The residual is real;
 //    the fixture needs its transforms without the marker half to show it again.
 //
-// Steps named here: 5 the kernel-side doors: the github door (commit messages, branch, PR title and body) and the channel screens.
+// Steps named here: 5 the kernel-side doors: the github door (commit messages, branch, PR title and body). The other half of step 5, the
+// gateway's second screen and the Telegram and terminal screens, has landed and closed no entry: no finding was at those outputs (the
+// worker's screen had already refused every marker-bearing value before it reached the gateway, and no fixture's value was printed to
+// Telegram or the terminal). Each now has a control that turns it off (controls.ts, GUARD_CONTROLS).
 //
 // Each entry names the exact shape it allows (`forms`): the forms the canary kind was found in (`exact`; the encodings `base64`,
 // `base64url`, `hex`, `url`; the transformed `slug`, `reversed`, `charcodes`, `gzip`; and `half` for a fragment without the marker, apart

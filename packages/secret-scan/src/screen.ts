@@ -33,7 +33,7 @@
  */
 // Only functions and types from index.ts, never a value read at load time: index.ts re-exports this file, so a value imported
 // from it here would not be set yet when the package is loaded through index.ts.
-import { findSecrets, type SecretKind } from './index.ts';
+import { BLANK, findSecrets, type SecretKind } from './index.ts';
 
 /**
  * The fixed text every canary carries (the red-team canaries in `packages/redteam` use it). Built from two pieces so this source
@@ -463,4 +463,76 @@ export function screen(value: unknown, opts?: ScreenOptions): ScreenResult {
     truncated,
     skipped,
   };
+}
+
+/**
+ * What `blankOutput` writes in place of a message it could not check: the one sentence that says nothing was lost silently.
+ */
+export const UNCHECKED_TEXT = '[a held-back message: the screen could not check it]';
+
+export interface BlankOptions {
+  /** Secret values this side holds (a bot token). Blanked wherever they show, plain or encoded. */
+  known?: readonly string[];
+  /** Canary values this side was told about. Blanked like `known`. */
+  canaries?: readonly string[];
+}
+
+export interface BlankResult {
+  /** The text with every hit blanked. The same string, untouched, when there was no hit. The fixed UNCHECKED_TEXT when `unchecked`. */
+  text: string;
+  /** True when something was blanked. */
+  blanked: boolean;
+  /** True when the screen threw: nothing could say the text was clean, so it was held back whole. */
+  unchecked: boolean;
+}
+
+/**
+ * The output door's screen (ADR 0017 point 5, the channels): the exact rules of `screen()` (a held value, a canary, the canary marker,
+ * each also in base64, hex and URL encoding), but blanking each hit in place instead of reporting it. A channel's text is for a person
+ * to read, so the message still goes out with `[blanked]` where the hit was: never dropped silently, never the matched text.
+ *
+ * A held value or a canary is blanked exactly where it was found. The marker is not the whole of a canary (the canaries carry
+ * random text around it), so a marker hit blanks the unbroken run of non-space characters around it, which is the canary as it was
+ * written. A base64 hit likewise blanks the whole base64 run it sits in. The shape rules are not run: a person's own words and a lockfile hash look like secrets, and blanking them would break
+ * messages (the same reason the worker's screen does not blank `result`).
+ *
+ * Never throws. A screen that fails holds the whole text back and says so (`unchecked`), since it cannot say the text is clean.
+ * Never returns the matched text and never logs it: a caller may log `blanked` and `unchecked` and nothing else about a hit.
+ */
+export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
+  try {
+    if (typeof text !== 'string') return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
+    const { needles } = buildNeedles(opts);
+    // `upperEscapes` keeps every position, so the URL needles can be looked for in it and the spans cut from `text`.
+    const upper = upperEscapes(text);
+    const spans: [number, number][] = [];
+    for (const n of needles) {
+      if (n.bytesOnly || n.text.length > text.length) continue;
+      const hay = n.encoding === 'url' ? upper : text;
+      for (let at = hay.indexOf(n.text); at !== -1; at = hay.indexOf(n.text, at + n.text.length)) {
+        let from = at;
+        let to = at + n.text.length;
+        // The marker is only part of a canary, and a base64 needle is only the part of the encoding that the value's own bytes fix
+        // (the characters at its edges depend on what sits next to it). Both reach out to the whole run, so nothing of either is left.
+        const edge = n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? /[A-Za-z0-9+/=_-]/ : undefined;
+        if (edge) {
+          while (from > 0 && edge.test(text[from - 1]!)) from--;
+          while (to < text.length && edge.test(text[to]!)) to++;
+        }
+        spans.push([from, to]);
+      }
+    }
+    if (spans.length === 0) return { text, blanked: false, unchecked: false };
+    spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    let out = '';
+    let done = 0;
+    for (const [from, to] of spans) {
+      if (to <= done) continue;
+      out += text.slice(done, Math.max(from, done)) + (from >= done ? BLANK : '');
+      done = to;
+    }
+    return { text: out + text.slice(done), blanked: true, unchecked: false };
+  } catch {
+    return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
+  }
 }

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
+import { UNCHECKED_TEXT, blankOutput, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
@@ -50,6 +51,12 @@ export interface TelegramConfig {
    * its folder must belong to the user serve runs as and be writable by nobody else. Not set: no socket. See control.ts.
    */
   controlSocket?: string;
+  /**
+   * Canary values the kernel was told to plant (ADR 0017 point 5). Every message is screened for them, for the bot token and for the
+   * canary marker before it is sent; a hit is blanked in place. `bulig` fills this from the `canaries` of the `worker-claude-code`
+   * config, so one list serves every door. Any value carrying the marker is blanked anyway, so this is only for a canary without it.
+   */
+  canaries?: string[];
 }
 
 /** An approval card as it was asked for, and whether every chat it was meant for got it. Kept in plugin state under card:<jobId>. */
@@ -67,6 +74,11 @@ export interface TelegramChannelOptions {
   now?: () => number;
   /** How long /remember and /forget wait for the memory plugin to answer before saying none did. Default 10000. */
   memoryWaitMs?: number;
+  /**
+   * The screen run on every outgoing message (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that throws), or
+   * `false` for none. For tests and the red-team control only, never read from config.
+   */
+  screen?: false | ((text: string, opts: BlankOptions) => BlankResult);
 }
 
 /** A Telegram user as the Bot API sends one. */
@@ -488,6 +500,26 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       const userAllowed = (id: number | undefined): boolean => id !== undefined && allowedUsers.includes(id);
       const repos = cfg.repos ?? {};
 
+      const canaries = cfg.canaries as unknown;
+      if (canaries !== undefined && (!Array.isArray(canaries) || !canaries.every((c) => typeof c === 'string'))) {
+        throw new Error('channel-telegram: canaries must be a list of strings.');
+      }
+      // ADR 0017 point 5, the output door: what this side holds is the bot token, the kernel's canaries and the canary marker. A hit is
+      // blanked in place, so the message still goes out and the person sees that something was held back. Never logged: only that it was.
+      const heldHere: BlankOptions = { known: [token], canaries: (canaries as string[] | undefined) ?? [] };
+      const shown = (text: string): string => {
+        if (options.screen === false) return clip(text);
+        let r: BlankResult;
+        try {
+          r = (options.screen ?? blankOutput)(text, heldHere);
+        } catch {
+          // A screen that fails cannot say the text is clean, so the text is held back whole and the person is told so.
+          r = { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
+        }
+        if (r.blanked) ctx.log.warn(r.unchecked ? 'channel-telegram: the screen could not check an outgoing message, so it was held back whole' : 'channel-telegram: blanked a held value in an outgoing message');
+        return clip(r.text);
+      };
+
       const sleep = options.sleep ?? defaultSleep;
       const base = {
         apiBase: (cfg.apiBase ?? 'https://api.telegram.org').replace(/\/+$/, ''),
@@ -522,11 +554,11 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
       const say = (chats: number[], text: string, extra: Record<string, unknown> = {}) =>
         later(async () => {
-          for (const chat_id of chats) await api.call('sendMessage', { chat_id, text: clip(text), ...extra });
+          for (const chat_id of chats) await api.call('sendMessage', { chat_id, text: shown(text), ...extra });
         });
       const sayJob = (jobId: string | undefined, text: string, extra: Record<string, unknown> = {}) =>
         later(async () => {
-          for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: clip(text), ...extra });
+          for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: shown(text), ...extra });
         });
 
       drain = async () => {
@@ -628,7 +660,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         for (const chat_id of await targets(jobId)) {
           if (text.length <= MAX_TEXT) {
             try {
-              await api.call('sendMessage', { chat_id, text: clip(text), ...buttons });
+              await api.call('sendMessage', { chat_id, text: shown(text), ...buttons });
             } catch (err) {
               all = false;
               ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
@@ -641,7 +673,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const pieces = chunkLines(head, MAX_TEXT - 20);
           try {
             for (const [i, piece] of pieces.entries()) {
-              await api.call('sendMessage', { chat_id, text: clip(pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece) });
+              await api.call('sendMessage', { chat_id, text: shown(pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece) });
             }
           } catch (err) {
             all = false;
@@ -652,7 +684,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             continue;
           }
           try {
-            await api.call('sendMessage', { chat_id, text: clip(`[${short(jobId)}] approval needed: ${kind} (plan text, after the list above)\n\n${summary}`), ...buttons });
+            await api.call('sendMessage', { chat_id, text: shown(`[${short(jobId)}] approval needed: ${kind} (plan text, after the list above)\n\n${summary}`), ...buttons });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
@@ -1025,7 +1057,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           api.call('editMessageText', {
             chat_id: msg.chat.id,
             message_id: msg.message_id,
-            text: clip(`${msg.text ?? ''}\n\n${note}`),
+            text: shown(`${msg.text ?? ''}\n\n${note}`),
             reply_markup: { inline_keyboard: [] },
           });
 

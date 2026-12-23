@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
 
 ## Context
 
@@ -360,6 +360,45 @@ Secrets that can still reach a stage afterwards, and why:
 - **Whatever the job's text, the repo or a note contains.** That is the stage's input, not a secret it was kept from.
 - **Not reachable, if the fence holds:** the worker's GitHub read token, its gateway token and the credentials folder (`DENY_READ`, the
   worker's own user and namespace). That is enforced by the OS and proven on the server by `deploy/fence-check.sh`, not by this suite.
+
+Built (order of work step 6): the spike (`docs/spikes/0017-step6-credential-proxy.md`, scripts in `scripts/spikes/cred-proxy/`) proved
+Claude Code 2.1.211 runs through the proxy with the setup-token login on macOS. The proxy is `plugins/worker-claude-code/src/proxy.ts`,
+started by `run()` in `plugins/worker-claude-code/src/index.ts` for every run whose environment holds a login. The in-process worker and
+`bulig worker` (the remote client in `plugins/worker-gateway/src/client.ts`) both call that same `run()`, so each host runs its own proxy
+and the login never leaves the host that holds it. What it does:
+
+- It listens on 127.0.0.1 on a random port, inside the worker's process, and holds the real login only in memory. The login can come
+  from `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` (first one set wins); a dev machine's own login goes
+  through the proxy the same way.
+- It takes `POST /v1/messages`, `POST /v1/messages/count_tokens` and `HEAD /` (the reachability check the CLI sends), and nothing else
+  (404 for other paths, 405 for other methods).
+- It checks `Authorization: Bearer` against a per-run token (`bulig-run-` plus 32 random bytes) with a constant-time compare, drops the
+  client's credential headers, sets the real one for the login's kind, and streams the response back unchanged. Bodies over 64 MiB are
+  refused (413). It logs method, path and status only, never a header value or the query string.
+- It refuses every request once the run ends: `revoke()` and `close()` run in the same cleanup that removes the run's folders, and the
+  token also expires on its own at the run's timeout plus two minutes.
+- The child gets `ANTHROPIC_BASE_URL` (the proxy), `CLAUDE_CODE_OAUTH_TOKEN` set to the run token and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the CLI's calls that ignore the base URL, one of which carries the token, go quiet). No
+  login variable reaches it. The worker's screen holds the run token as a value to refuse, as well as the real login.
+
+The sandbox: on macOS (Seatbelt), sandboxed Bash under the worker's settings could not reach the proxy's port (connection refused), even
+with `localhost` and `127.0.0.1` added to `allowedDomains`; without the sandbox the same command reached it. The worker also drops
+loopback names from `allowDomains`, so an operator cannot open it by accident. `api.anthropic.com` is out of the sandbox's allowed hosts:
+Claude itself calls the model API outside the sandbox, and only through the proxy now, so sandboxed commands never needed it. If a
+sandboxed command did reach the port, it could only spend the run token, which dies with the run.
+
+The red-team suite's six login entries (`fix: 6`) are no longer found and are gone from the ledger, and the login canary moved to the
+boundary set: the suite now fails if the login is anywhere the stage can see.
+
+Still open, on the server (Linux, bubblewrap), each needing the owner's approval to run:
+
+1. One real stage through the proxy on Claude Code 2.1.211 with the worker's flags, ending with the test verdict PASS.
+2. No `.credentials.json` written under the run's `CLAUDE_CONFIG_DIR`.
+3. Sandboxed Bash under bubblewrap cannot reach the proxy's loopback port, and `/proc/<claude pid>/environ` holds the run token only.
+4. Stages behave the same with nonessential traffic off; and, as a check for any call that ignores both the base URL and `HTTPS_PROXY`,
+   a stage still works with `api.anthropic.com` dropped from the CLI's own reach.
+
+The `api-key` and `auth-token` login kinds through the proxy are proven against a fake upstream only.
 
 **Allowed hosts are exits.** Any host added to `allowDomains` must be a read-only package source that takes no uploads and keeps nothing a
 stranger can read back. The package registry itself takes request paths, so a value can still be sent out inside a URL. That is the

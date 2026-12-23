@@ -7,6 +7,7 @@ import { createKernel } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import worker, {
   BASE_ALLOWED_DOMAINS,
+  isLoopbackHost,
   DENY_READ,
   GITHUB_HOSTS,
   createWorker,
@@ -217,10 +218,10 @@ describe('the OS sandbox (layer 1)', () => {
     expect(sandbox.autoAllowBashIfSandboxed).toBe(false);
   });
 
-  it('allows Claude and the npm registry, refuses every other host, and names GitHub as denied', () => {
+  it('allows only the npm registry (not the model API: ADR 0017 point 6), refuses every other host, and names GitHub as denied', () => {
     const { sandbox } = sandboxSettings() as { sandbox: Record<string, any> };
     expect(sandbox.network.strictAllowlist).toBe(true);
-    expect(sandbox.network.allowedDomains).toEqual(expect.arrayContaining(['api.anthropic.com', 'registry.npmjs.org']));
+    expect(sandbox.network.allowedDomains).toEqual(['registry.npmjs.org']);
     expect(sandbox.network.allowedDomains).toEqual(BASE_ALLOWED_DOMAINS);
     expect(sandbox.network.deniedDomains).toEqual(GITHUB_HOSTS);
     for (const host of ['github.com', 'api.github.com', '*.githubusercontent.com']) expect(sandbox.network.deniedDomains).toContain(host);
@@ -234,6 +235,14 @@ describe('the OS sandbox (layer 1)', () => {
     expect(sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
     const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' }, [], ['pypi.org', 'github.com']);
     expect(settingsOf(args).sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
+  });
+
+  it('allowDomains can never add a name for this machine, where the run\'s credential proxy listens', () => {
+    const loopback = ['localhost', 'LOCALHOST.', '*.localhost', 'app.localhost', '127.0.0.1', '127.1', '127.255.0.9', '0.0.0.0', '::1', '[::1]', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1', '[::ffff:127.0.0.1]'];
+    for (const d of loopback) expect(isLoopbackHost(d), d).toBe(true);
+    for (const d of ['pypi.org', 'localhost.example.com', '192.0.2.1', '10.0.0.1', '::2', 'example.com']) expect(isLoopbackHost(d), d).toBe(false);
+    const { sandbox } = sandboxSettings(['pypi.org', ...loopback]) as { sandbox: Record<string, any> };
+    expect(sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
   });
 
   it('hides the places gh and git keep their logins from sandboxed reads', () => {
@@ -1101,7 +1110,12 @@ describe('worker-claude-code plugin', () => {
     expect(raw).not.toContain('leak_check');
     expect(env.PATH).toBeTruthy();
     expect(env.HOME).toBeTruthy();
-    expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-test');
+    // The login goes to the run's credential proxy, never to the child (ADR 0017 point 6): the child holds a run token and the proxy's address.
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(raw).not.toContain('sk-ant-test');
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^bulig-run-[A-Za-z0-9_-]{43}$/);
+    expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
   });
 
   it('the child gets a fresh empty GH_CONFIG_DIR per stage, hardened git env, no ssh agent, and the dir is removed afterwards', async () => {

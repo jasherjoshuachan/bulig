@@ -18,6 +18,7 @@ BASE=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1
 CONN=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).connect)' "$D/proxy.out")
 
 SETTINGS='{"disableAllHooks":true,"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":false,"excludedCommands":[],"network":{"allowedDomains":["api.anthropic.com","registry.npmjs.org"],"deniedDomains":["github.com","*.github.com"],"strictAllowlist":true},"filesystem":{"denyRead":["~/.ssh"]}}}'
+SETTINGS="${SPIKE_SETTINGS:-$SETTINGS}"
 SETTINGS_ARGS=(--settings "$SETTINGS")
 [ -n "${SPIKE_NO_SETTINGS:-}" ] && SETTINGS_ARGS=()   # the worker's sandbox settings off (needed under no-net-claude.sh: Seatbelt does not nest)
 PROXY_ENV=(HTTPS_PROXY="$CONN" HTTP_PROXY="$CONN" https_proxy="$CONN" http_proxy="$CONN")

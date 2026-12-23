@@ -107,7 +107,7 @@ There is no other route than the context. A plugin can still import Node APIs, b
 | `ctx.log` | all but channel-cli and live-check | stable |
 | `ctx.config` | all but channel-cli | experimental |
 | Direct `process.env` reads | channel-telegram, github and worker-gateway (a token, from a variable whose name comes from config), github, worker-claude-code and worker-gateway (the environment passed on to the processes they start; the workers pass only an allowlist), memory (`HOME`, to expand a leading `~` in `exportDir`) | not part of the SDK. Allowed, but a variable a plugin reads by name must get that name from config. Passing the environment on to a child process, and memory's `HOME`, are the exceptions in the repo today. |
-| Direct `fetch`, `child_process`, `fs`, `http` | channel-telegram, live-check and monitor (fetch), github and worker-claude-code (processes, files), worker-gateway (an HTTP listener, files, git), memory (writes its export files) | not part of the SDK. Covered by capability names the kernel does not enforce. See section 5 and the conformance limits. |
+| Direct `fetch`, `child_process`, `fs`, `http` | channel-telegram, live-check and monitor (fetch), github and worker-claude-code (processes, files; worker-claude-code also opens one HTTP listener on 127.0.0.1 per Claude run, its credential proxy, which makes HTTPS requests to the model API with the login it holds, ADR 0017 point 6), worker-gateway (an HTTP listener, files, git), memory (writes its export files) | not part of the SDK. Covered by capability names the kernel does not enforce. See section 5 and the conformance limits. |
 
 ## 5. Capabilities
 

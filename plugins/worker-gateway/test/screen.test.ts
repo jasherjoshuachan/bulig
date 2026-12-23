@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -201,6 +203,53 @@ describe('the remote client screens before it sends', () => {
     const [body] = await runOne(`You are planning FAKE:leak reply VAR=${VAR}`, 'readonly', { passEnv: [VAR], env: { PATH: process.env.PATH, HOME: process.env.HOME, [VAR]: TOKENS.mac } });
     expectRefusal(body, ['result']);
     expect(JSON.stringify(body)).not.toContain(TOKENS.mac);
+  });
+
+  it('the run token Claude holds in place of the login (ADR 0017 point 6): refused, and neither it nor the login is sent', async () => {
+    const login = ['fake', 'gw', 'login', SECRET].join('-');
+    const [body] = await runOne('You are planning FAKE:leak reply VAR=CLAUDE_CODE_OAUTH_TOKEN', 'readonly', { claudeToken: login });
+    expectRefusal(body, ['result']);
+    expect(JSON.stringify(body)).not.toContain(login);
+    expect(JSON.stringify(body)).not.toMatch(/bulig-run-[A-Za-z0-9_-]{43}/);
+  });
+
+  it('this machine runs its own credential proxy: Claude holds a run token, its call reaches the model API with the login from the file', async () => {
+    const login = ['fake', 'gw', 'file', 'login', SECRET].join('-');
+    const seen: http.IncomingHttpHeaders[] = [];
+    const up = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push(req.headers);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => up.listen(0, '127.0.0.1', r));
+    const dir = mkdtempSync(join(tmpdir(), 'bulig-gw-proxy-'));
+    try {
+      const dump = join(dir, 'env.json');
+      const call = join(dir, 'call.json');
+      // The host's ANTHROPIC_BASE_URL is where the proxy sends calls: a local fake here, so nothing leaves this machine.
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME, ANTHROPIC_API_KEY: `${login}-host-key`, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(up.address() as AddressInfo).port}`, FAKE_CLAUDE_ENV_DUMP: dump, FAKE_CLAUDE_MODEL_CALL: call };
+      const [body] = await runOne('You are planning', 'readonly', { claudeToken: login, passEnv: ['FAKE_CLAUDE_ENV_DUMP', 'FAKE_CLAUDE_MODEL_CALL'], env });
+      expect(body!.outcome).toBe('completed');
+      const raw = readFileSync(dump, 'utf8');
+      expect(raw).not.toContain(login);
+      const child = JSON.parse(raw) as Record<string, string>;
+      expect(child).not.toHaveProperty('ANTHROPIC_API_KEY');
+      expect(child.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^bulig-run-[A-Za-z0-9_-]{43}$/);
+      expect(child.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(child.ANTHROPIC_BASE_URL).not.toBe(env.ANTHROPIC_BASE_URL);
+      expect((JSON.parse(readFileSync(call, 'utf8')) as { status: number }).status).toBe(200);
+      // The file's token wins over the host's key, as before (it is the one put in CLAUDE_CODE_OAUTH_TOKEN), and goes as a Bearer token.
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.authorization).toBe(`Bearer ${login}`);
+      expect(seen[0]!['x-api-key']).toBeUndefined();
+    } finally {
+      up.closeAllConnections();
+      up.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a canary it planted, as a canary', async () => {

@@ -126,6 +126,21 @@ describe('the in-process worker refuses a stage whose result holds a value it wa
     expect(await eventLog(h.store)).not.toContain(SECRET);
   });
 
+  it('the run token the child holds in place of the login (ADR 0017 point 6): refused like any held value', async () => {
+    const login = ['fake', 'login', SECRET].join('-');
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = login;
+    try {
+      const h = await setup();
+      const e = await h.once('FAKE:leak reply VAR=CLAUDE_CODE_OAUTH_TOKEN');
+      expectRefused(e, ['result']);
+      const log = await eventLog(h.store);
+      expect(log).not.toContain(login);
+      expect(log).not.toMatch(/bulig-run-[A-Za-z0-9_-]{43}/);
+    } finally {
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+  });
+
   it('logs that it refused, by kinds and places, never the value', async () => {
     const h = await setup();
     await h.once(`FAKE:leak reply VAR=${VAR}`);

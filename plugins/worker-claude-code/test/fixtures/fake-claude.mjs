@@ -25,6 +25,18 @@ if (process.env.FAKE_CLAUDE_ENV_DUMP) {
   writeFileSync(process.env.FAKE_CLAUDE_ENV_DUMP, JSON.stringify({ ...process.env, __GH_DIR_ENTRIES: ghEntries, __NPM_DIR_ENTRIES: npmEntries, __XDG_DIR_ENTRIES: xdgEntries, __ALLOW_WRITE: allowWrite }));
 }
 
+// What a real CLI does with its login (ADR 0017 point 6): one model call to ANTHROPIC_BASE_URL with CLAUDE_CODE_OAUTH_TOKEN as a Bearer
+// token, as the spike saw Claude Code 2.1.211 do. FAKE_CLAUDE_MODEL_CALL names the file the answer's status and body go to. A test
+// that sets it must point the host's ANTHROPIC_BASE_URL at a local fake upstream, so no call ever leaves the machine.
+if (process.env.FAKE_CLAUDE_MODEL_CALL) {
+  const res = await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages?beta=true`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${process.env.CLAUDE_CODE_OAUTH_TOKEN}`, 'anthropic-beta': 'oauth-2025-04-20,claude-code-20250219', 'content-type': 'application/json', 'x-api-key': 'client-sent-key' },
+    body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }),
+  }).then(async (r) => ({ status: r.status, body: await r.text() }), (e) => ({ status: 0, body: String(e) }));
+  writeFileSync(process.env.FAKE_CLAUDE_MODEL_CALL, JSON.stringify({ ...res, base: process.env.ANTHROPIC_BASE_URL, token: process.env.CLAUDE_CODE_OAUTH_TOKEN }));
+}
+
 // What a sandboxed command can do to the run's own folders: leave something the worker cannot simply remove (review of #71).
 // lockcache: a 0500 folder with a file in it, inside npm's cache. lockcacheroot: a file in the cache, then the cache itself 0500.
 // lockgh: the same as lockcache, in the gh folder. Then the run finishes normally.

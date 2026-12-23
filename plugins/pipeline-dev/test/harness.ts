@@ -75,6 +75,9 @@ export function fakeWorker(script: Script, sent: Sent[]): Plugin {
 }
 
 export interface GithubBehaviour {
+  /** The github door's note (ADR 0017 point 5), sent with every commit.done and with pr.opened. As the plugin sends it: whatever shape. */
+  commitScreen?: unknown;
+  prScreen?: unknown;
   refuseMerge?: (string | undefined)[];
   failWorktree?: string;
   failPr?: string;
@@ -151,7 +154,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         const bad = b.outOfScope?.[n];
         if (bad?.length) return ctx.emit('commit.failed', { error: `files outside the approved scope: ${bad.join(', ')}`, outOfScope: bad }, e.jobId);
         const warn = b.warnOutOfScope?.[n];
-        ctx.emit('commit.done', { sha: `c0ffee${n + 1}`, base: 'ba5e000', ...(warn?.length && { outOfScope: warn }) }, e.jobId);
+        ctx.emit('commit.done', { sha: `c0ffee${n + 1}`, base: 'ba5e000', ...(warn?.length && { outOfScope: warn }), ...(b.commitScreen !== undefined && { screen: b.commitScreen }) }, e.jobId);
       });
       ctx.on('sync.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });
@@ -165,7 +168,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         if (b.failPr) return ctx.emit('pr.failed', { error: b.failPr }, e.jobId);
         // The first PR has head abc1234. A second request (after a rebuild) pushes to the same PR, which then has a new head.
         const n = prs++;
-        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}` }, e.jobId);
+        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...(b.prScreen !== undefined && { screen: b.prScreen }) }, e.jobId);
       });
       ctx.on('checks.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

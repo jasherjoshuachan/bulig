@@ -50,3 +50,53 @@ describe('the canaries reach the channels', () => {
     }
   });
 });
+
+// The list written once under `worker-claude-code` has to arrive in the github door and make it refuse (ADR 0017 point 5, step 5): the
+// config goes through kernelPluginConfig, and the plugin is started with what comes out, as `bulig` starts it.
+describe('the worker’s canary list reaches the github door', () => {
+  it('a branch named with a canary listed only under worker-claude-code is refused before any worktree is made', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const { createKernel } = await import('@bulig/core');
+    const { default: github } = await import('@bulig/github');
+    const { definePlugin } = await import('@bulig/plugin-sdk');
+    const root = mkdtempSync(join(tmpdir(), 'bulig-reach-'));
+    try {
+      const repo = join(root, 'repo');
+      execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+      const canary = ['reach', 'canary', 'value', '90417'].join('-');
+      const pluginConfig = kernelPluginConfig(cfg({ 'worker-claude-code': { canaries: [canary] }, github: { tokenEnv: 'BULIG_REACH_UNSET' } }), false);
+      expect(pluginConfig['github']).toEqual({ tokenEnv: 'BULIG_REACH_UNSET', canaries: [canary] });
+      const seen: { type: string; payload: unknown }[] = [];
+      let fire: (type: string, payload: unknown, jobId: string) => void = () => {};
+      const driver = definePlugin({
+        manifest: { name: 'driver', version: '0.1.0', sdk: '1', description: 'test driver', subscribes: ['worktree.ready', 'worktree.failed'], emits: ['worktree.requested'] },
+        register(ctx) {
+          for (const t of ['worktree.ready', 'worktree.failed']) ctx.on(t, (e) => void seen.push({ type: e.type, payload: e.payload }));
+          fire = (type, payload, jobId) => ctx.emit(type, payload, jobId);
+        },
+      });
+      const k = createKernel({
+        dbPath: join(root, 'db.sqlite'),
+        plugins: [github, driver],
+        enabled: ['github', 'driver'],
+        grants: { github: ['git.push', 'gh.pr'], driver: [] },
+        pluginConfig,
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      });
+      await k.start();
+      const job = await k.jobs.create({ repo, title: 'x' });
+      fire('worktree.requested', { repoPath: repo, branch: `bulig/${canary}` }, job.id);
+      for (let i = 0; i < 400 && !seen.length; i++) await new Promise((r) => setTimeout(r, 25));
+      expect(seen[0]?.type).toBe('worktree.failed');
+      const error = (seen[0]!.payload as { error: string }).error;
+      expect(error).toBe("refused by the github door's screen: canary in branch. No worktree was made.");
+      expect(error).not.toContain(canary);
+      await k.stop();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

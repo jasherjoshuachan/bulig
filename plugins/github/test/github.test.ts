@@ -9,6 +9,7 @@ import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { slowStore } from '../../../packages/core/test/slow-store.ts';
 import { changedPathsSince, pinGitDir, resolveBaseCommit } from '@bulig/git';
+import { CANARY_MARKER } from '@bulig/secret-scan';
 import github, { checksFromApi, judgeChecks, type CheckRunEntry, type StatusEntry } from '../src/index.ts';
 
 /** The scope the older tests commit under: every file they write is a .txt file. */
@@ -627,14 +628,14 @@ describe('pr.requested', () => {
     expect(git(h.origin, 'log', '--format=%s', 'main..bulig/x-2')).toBe('claude made this');
   });
 
-  it('emits pr.failed when the push fails', async () => {
+  it('emits pr.failed when the remote cannot be read (the base is asked of it before any push)', async () => {
     const h = await setup();
     h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-3' });
     const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
     git(cwd, 'remote', 'set-url', 'origin', join(h.root, 'missing.git'));
     h.fire('pr.requested', { cwd, branch: 'bulig/x-3', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD') });
     const failed = await h.waitFor('pr.failed');
-    expect((failed.payload as { error: string }).error).toMatch(/git push failed/);
+    expect((failed.payload as { error: string }).error).toMatch(/git (ls-remote|fetch) failed/); // the base is read from the remote first, so a dead remote stops it there, before any push
   });
 });
 
@@ -1660,7 +1661,7 @@ describe('hooks planted in a job worktree', () => {
     const calls = w.calls();
     const withToken = calls.filter((c) => c.startsWith('TOKEN '));
     expect(withToken.length).toBeGreaterThan(0);
-    for (const c of withToken) expect(c, c).toMatch(/ (push|fetch) /);
+    for (const c of withToken) expect(c, c).toMatch(/ (push|fetch|ls-remote) /);
     for (const verb of ['commit', 'reset', 'status', 'add', 'clean']) {
       expect(calls.some((c) => c.startsWith('NOTOKEN ') && c.includes(` ${verb} `)), verb).toBe(true);
       expect(withToken.some((c) => c.includes(` ${verb} `)), verb).toBe(false);
@@ -1913,7 +1914,7 @@ describe('scope guard on commit.requested', () => {
     // Like a stage that is still writing: when git is asked to add, a new file lands first.
     writeFileSync(
       bin,
-      `#!/bin/sh\necho "$*" >> "${log}"\ncase " $* " in *" add "*) echo late > late-junk.tmp;; esac\nexec git "$@"\n`,
+      `#!/bin/sh\necho "${'$'}{GIT_INDEX_FILE:+scratch-index }$*" >> "${log}"\ncase " $* " in *" add "*) echo late > late-junk.tmp;; esac\nexec git "$@"\n`,
     );
     chmodSync(bin, 0o755);
     const h = await setup({ gitBin: bin });
@@ -1923,7 +1924,8 @@ describe('scope guard on commit.requested', () => {
     expect(r.type, JSON.stringify(r.payload)).toBe('commit.done');
     expect(committed(cwd)).toEqual(['README.md']);
     expect(git(cwd, 'status', '--porcelain', '--untracked-files=all')).toBe('?? late-junk.tmp');
-    const adds = readFileSync(log, 'utf8').split('\n').filter((l) => / add /.test(` ${l} `) && !/worktree add/.test(l));
+    // The door reads the work through a scratch index (GIT_INDEX_FILE) and the wrapper tags those calls; the folder's own index gets one add.
+    const adds = readFileSync(log, 'utf8').split('\n').filter((l) => / add /.test(` ${l} `) && !/worktree add/.test(l) && !l.startsWith('scratch-index '));
     expect(adds).toHaveLength(1);
     expect(adds[0]).toMatch(/add -A -- README\.md$/);
   });
@@ -2627,5 +2629,563 @@ describe('reading the fake gh log while gh writes it', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// The github door (ADR 0017 point 5, order of work step 5): what the plugin holds, screened in everything it puts in a commit, a push or a PR.
+describe('the github door', () => {
+  // Built from pieces and at run time, so no secret-shaped text is written in this file.
+  const TOKEN = ['held', 'token', 'value', '4821937'].join('-');
+  const CANARY = ['zebra', 'quartz', 'canary', '77319'].join('-');
+  const MARK = `${CANARY_MARKER}x7`;
+  const SHAPE = ['AK', 'IA', 'ZZ3Q8K2M5N7P9R1T'].join(''); // an AWS key id: a shape rule, no held value
+  const enc = (v: string) => [v, Buffer.from(v).toString('base64'), Buffer.from(v).toString('hex'), encodeURIComponent(v)];
+  const HELD = { token: TOKEN, canary: CANARY, marker: MARK } as const;
+  type Held = keyof typeof HELD;
+  const kindOf: Record<Held, string> = { token: 'known-value', canary: 'canary', marker: 'canary-marker' };
+
+  const start = (extra: Record<string, unknown> = {}) => {
+    process.env.TEST_GH_TOKEN = TOKEN;
+    return setup({ tokenEnv: 'TEST_GH_TOKEN', canaries: [CANARY], authorName: 'Bulig Bot', authorEmail: 'bot@example.com', ...extra });
+  };
+  type H = Awaited<ReturnType<typeof setup>>;
+  const worktree = async (h: H, branch = 'bulig/x-1') => {
+    h.fire('worktree.requested', { repoPath: h.repo, branch });
+    return ((await h.waitFor('worktree.ready')).payload as { cwd: string }).cwd;
+  };
+  const SCOPE = ['*.txt', '*.bin'];
+  /** Ask for a commit and read the answer: the event, whatever it is. */
+  const commit = async (h: H, cwd: string, message = 'Add new.txt') => {
+    h.fire('commit.requested', { cwd, message, scope: SCOPE });
+    const end = Date.now() + 10_000;
+    for (;;) {
+      const hit = h.seen.find((e) => e.type === 'commit.done' || e.type === 'commit.failed');
+      if (hit) return hit;
+      if (Date.now() > end) throw new Error('no answer to commit.requested');
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  const answered = async (h: H, types: string[]) => {
+    const end = Date.now() + 10_000;
+    for (;;) {
+      const hit = h.seen.find((e) => types.includes(e.type));
+      if (hit) return hit;
+      if (Date.now() > end) throw new Error(`no answer: ${types}`);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  const pushed = (h: H) => git(h.origin, 'for-each-ref', '--format=%(refname)', 'refs/heads').split('\n').filter((r) => r && r !== 'refs/heads/main');
+  const createdPr = (h: H) => h.calls().some((c) => c.args[0] === 'pr' && c.args[1] === 'create');
+  /** What a refusal may carry: kinds and places, never the value in any of its written forms. */
+  const noValue = (event: BuligEvent, value: string) => {
+    const text = JSON.stringify(event.payload);
+    for (const form of enc(value)) expect(text).not.toContain(form);
+  };
+
+  describe('before a commit', () => {
+    for (const held of Object.keys(HELD) as Held[]) {
+      const value = HELD[held];
+      const where: [string, string, (cwd: string) => void, string?][] = [
+        ['an added line', 'commit.added[]', (cwd) => writeFileSync(join(cwd, 'new.txt'), `line ${value}\n`)],
+        ['a file name', 'commit.files[]', (cwd) => writeFileSync(join(cwd, `${value}.txt`), 'x\n')],
+        ['a binary file', 'commit.binary[]', (cwd) => writeFileSync(join(cwd, 'new.bin'), Buffer.concat([Buffer.from([0, 255, 0]), Buffer.from(value), Buffer.from([0])]))],
+        ['the message', 'commit.message', (cwd) => writeFileSync(join(cwd, 'new.txt'), 'plain\n'), `Add ${value}`],
+      ];
+      for (const [what, field, write, message] of where) {
+        it(`refuses ${what} that holds ${held === 'token' ? 'the token' : held === 'canary' ? 'a configured canary' : 'the canary marker'}, and commits nothing`, async () => {
+          const h = await start();
+          const cwd = await worktree(h);
+          const before = git(cwd, 'rev-parse', 'HEAD');
+          write(cwd);
+          const out = await commit(h, cwd, message);
+          expect(out.type).toBe('commit.failed');
+          const p = out.payload as { error: string; screen: { refused: boolean; kinds: string[]; fields: string[] } };
+          expect(p.screen).toEqual({ refused: true, kinds: [kindOf[held]], fields: [field] });
+          expect(p.error).toBe(`refused by the github door's screen: ${kindOf[held]} in ${field}. Nothing was committed.`);
+          noValue(out, value);
+          expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+          expect(git(cwd, 'diff', '--cached', '--name-only')).toBe(''); // nothing was staged either
+        });
+      }
+    }
+
+    it('also finds the token written in base64, hex and URL form', async () => {
+      for (const form of enc(TOKEN).slice(1)) {
+        const h = await start();
+        const cwd = await worktree(h);
+        writeFileSync(join(cwd, 'new.txt'), `payload ${form}\n`);
+        const out = await commit(h, cwd);
+        expect(out.type).toBe('commit.failed');
+        expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+      }
+    });
+
+    it('warns, and does not block, on a credential-shaped string that is no held value: the note comes with commit.done', async () => {
+      const h = await start();
+      const cwd = await worktree(h);
+      writeFileSync(join(cwd, 'new.txt'), `id ${SHAPE}\n`);
+      const out = await commit(h, cwd, `Add ${SHAPE}`);
+      expect(out.type).toBe('commit.done');
+      const p = out.payload as { sha: string; screen: unknown };
+      expect(p.screen).toEqual({ refused: false, flagged: true, kinds: ['aws-access-key-id'], fields: ['commit.added[]', 'commit.message'] });
+      expect(git(cwd, 'rev-parse', 'HEAD')).toBe(p.sha);
+      noValue(out, SHAPE);
+    });
+
+    it('refuses to start when canaries is not a list of strings', async () => {
+      for (const bad of ['abcdefgh', 12, ['ok', 3], {}]) await expect(setup({ canaries: bad })).rejects.toThrow(/canaries must be a list of strings/);
+    });
+
+    it('sends no note when nothing is found', async () => {
+      const h = await start();
+      const cwd = await worktree(h);
+      writeFileSync(join(cwd, 'new.txt'), 'plain\n');
+      const out = await commit(h, cwd);
+      expect(out.type).toBe('commit.done');
+      expect(out.payload).not.toHaveProperty('screen');
+    });
+
+    it('refuses when the screen cannot look: it throws', async () => {
+      const { screenDoor } = await import('../src/screen.ts');
+      const verdict = screenDoor({ commit: { message: 'x' } }, { known: [], canaries: [] }, () => {
+        throw new Error('boom');
+      });
+      expect(verdict).toEqual({ action: 'refuse', note: { refused: true, kinds: [], fields: [], unchecked: true } });
+      const wrong = screenDoor({ commit: { message: 'x' } }, { known: [], canaries: [] }, () => 'not a result' as never);
+      expect(wrong.action).toBe('refuse');
+    });
+  });
+
+  describe('before the push and the PR', () => {
+    /** A committed job, ready for pr.requested: the commit the reviewer saw. */
+    const ready = async (h: H, file = 'plain\n', branch = 'bulig/x-1') => {
+      const cwd = await worktree(h, branch);
+      writeFileSync(join(cwd, 'new.txt'), file);
+      const out = await commit(h, cwd);
+      expect(out.type).toBe('commit.done');
+      return { cwd, sha: (out.payload as { sha: string }).sha, branch };
+    };
+    const open = (h: H, r: { cwd: string; sha: string; branch: string }, over: Record<string, unknown> = {}) =>
+      h.fire('pr.requested', { cwd: r.cwd, branch: r.branch, title: 'Add new.txt', body: 'because', expectSha: r.sha, ...over });
+
+    for (const held of Object.keys(HELD) as Held[]) {
+      const value = HELD[held];
+      for (const [what, field, over] of [
+        ['the PR title', 'pr.title', { title: `Fix ${value}` }],
+        ['the PR body', 'pr.body', { body: `see ${value}` }],
+      ] as const) {
+        it(`refuses ${what} with ${held}, pushes nothing and opens no PR`, async () => {
+          const h = await start();
+          const r = await ready(h);
+          open(h, r, over);
+          const out = await answered(h, ['pr.opened', 'pr.failed']);
+          expect(out.type).toBe('pr.failed');
+          const p = out.payload as { error: string; screen: { kinds: string[]; fields: string[] } };
+          expect(p.screen).toEqual({ refused: true, kinds: [kindOf[held]], fields: [field] });
+          expect(p.error).toBe(`refused by the github door's screen: ${kindOf[held]} in ${field}. Nothing was pushed and no PR was opened.`);
+          noValue(out, value);
+          expect(pushed(h)).toEqual([]);
+          expect(createdPr(h)).toBe(false);
+        });
+      }
+
+      it(`refuses a branch name with ${held} (at the PR, and before the worktree is made)`, async () => {
+        const h = await start();
+        const r = await ready(h);
+        git(r.cwd, 'branch', `bulig/${value}`, r.sha); // the branch exists at the reviewed commit, so only the name is wrong
+        open(h, r, { branch: `bulig/${value}` });
+        const out = await answered(h, ['pr.opened', 'pr.failed']);
+        expect(out.type).toBe('pr.failed');
+        expect((out.payload as { screen: { fields: string[] } }).screen.fields).toEqual(['branch']);
+        noValue(out, value);
+        expect(pushed(h)).toEqual([]);
+        expect(createdPr(h)).toBe(false);
+
+        const h2 = await start();
+        h2.fire('worktree.requested', { repoPath: h2.repo, branch: `bulig/${value}` });
+        const failed = await answered(h2, ['worktree.ready', 'worktree.failed']);
+        expect(failed.type).toBe('worktree.failed');
+        expect((failed.payload as { error: string }).error).toBe(`refused by the github door's screen: ${kindOf[held]} in branch. No worktree was made.`);
+        noValue(failed, value);
+        expect(git(h2.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+      });
+
+      for (const [what, field, make] of [
+        ['a commit the stage made itself, with it in the message', 'push.commits[]', (cwd: string) => {
+          writeFileSync(join(cwd, 'own.txt'), 'x\n');
+          git(cwd, 'add', 'own.txt');
+          git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-m', `note ${value}`);
+        }],
+        ['a line a stage committed and a later commit took out again', 'push.added[]', (cwd: string) => {
+          writeFileSync(join(cwd, 'own.txt'), `${value}\n`);
+          git(cwd, 'add', 'own.txt');
+          git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-m', 'add');
+          git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'rm', '-q', 'own.txt');
+          git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-q', '-m', 'remove');
+        }],
+      ] as const) {
+        it(`refuses ${what} (${held}): the commits travel with the branch`, async () => {
+          const h = await start();
+          const r = await ready(h);
+          make(r.cwd);
+          const sha = git(r.cwd, 'rev-parse', 'HEAD');
+          open(h, { ...r, sha });
+          const out = await answered(h, ['pr.opened', 'pr.failed']);
+          expect(out.type).toBe('pr.failed');
+          const p = out.payload as { screen: { kinds: string[]; fields: string[] } };
+          expect(p.screen.kinds).toEqual([kindOf[held]]);
+          expect(p.screen.fields).toContain(field);
+          noValue(out, value);
+          expect(pushed(h)).toEqual([]);
+          expect(createdPr(h)).toBe(false);
+        });
+      }
+    }
+
+    it('warns, and does not block, on a shape-only title: pr.opened carries the note', async () => {
+      const h = await start();
+      const r = await ready(h);
+      open(h, r, { title: `Fix ${SHAPE}` });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.opened');
+      expect((out.payload as { screen: unknown }).screen).toEqual({ refused: false, flagged: true, kinds: ['aws-access-key-id'], fields: ['pr.title'] });
+      expect(pushed(h)).toEqual(['refs/heads/bulig/x-1']);
+      expect(createdPr(h)).toBe(true);
+      noValue(out, SHAPE);
+    });
+
+    it('sends no note on a clean PR, and the existing payload is unchanged', async () => {
+      const h = await start();
+      const r = await ready(h);
+      open(h, r);
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.opened');
+      expect(out.payload).not.toHaveProperty('screen');
+    });
+
+    const stageCommit = (cwd: string, file: string, text: string) => {
+      writeFileSync(join(cwd, file), text);
+      git(cwd, 'add', file);
+      git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-q', '-m', 'stage');
+      return git(cwd, 'rev-parse', 'HEAD');
+    };
+
+    it('refuses when the branch is not at the reviewed commit: a stage committed the token on it, then detached HEAD at the clean commit', async () => {
+      const h = await start();
+      const r = await ready(h);
+      stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'checkout', '-q', '--detach', r.sha); // HEAD is the reviewed commit again; the branch is not
+      open(h, r);
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/the branch is at [0-9a-f]{7} but the reviewed commit is /);
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(h.origin && git(h.origin, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('refs/heads/main');
+      expect(createdPr(h)).toBe(false);
+    });
+
+    // After the stage, every name is the stage's to write. Each of these makes a short name resolve to the commit that holds the token,
+    // so that a range taken from the name would be empty. The base comes from the remote as a commit id, so every one is still refused.
+    const fakeBases: [string, string[][], Record<string, unknown>][] = [
+      ['refs/tags/origin/HEAD', [['update-ref', 'refs/tags/origin/HEAD', '@TIP']], {}],
+      ['refs/heads/origin/HEAD', [['update-ref', 'refs/heads/origin/HEAD', '@TIP']], {}],
+      ['refs/origin/HEAD', [['update-ref', 'refs/origin/HEAD', '@TIP']], {}],
+      ['refs/heads/origin/main with baseBranch main', [['update-ref', 'refs/heads/origin/main', '@TIP']], { baseBranch: 'main' }],
+      ['refs/remotes/origin/HEAD set with --no-deref', [['update-ref', '--no-deref', 'refs/remotes/origin/HEAD', '@TIP']], {}],
+      ['refs/remotes/origin/main and origin/HEAD both moved', [['update-ref', 'refs/remotes/origin/main', '@TIP'], ['update-ref', '--no-deref', 'refs/remotes/origin/HEAD', '@TIP']], {}],
+    ];
+    for (const [what, cmds, config] of fakeBases) {
+      it(`refuses when the stage faked the base: ${what}`, async () => {
+        const h = await start(config);
+        const r = await ready(h);
+        const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+        for (const c of cmds) git(r.cwd, ...c.map((a) => (a === '@TIP' ? tip : a)));
+        open(h, { ...r, sha: tip });
+        const out = await answered(h, ['pr.opened', 'pr.failed']);
+        expect(out.type).toBe('pr.failed');
+        expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+        noValue(out, TOKEN);
+        expect(pushed(h)).toEqual([]);
+        expect(git(h.origin, 'for-each-ref', '--format=%(refname)')).not.toMatch(/tags/);
+        expect(createdPr(h)).toBe(false);
+      });
+    }
+
+    it('screens the reviewed commit, not HEAD: HEAD detached to a clean commit right after the fetch changes nothing', async () => {
+      const wrapRoot = mkdtempSync(join(tmpdir(), 'bulig-wrap-'));
+      dirs.push(wrapRoot);
+      const flag = join(wrapRoot, 'clean-sha');
+      const bin = join(wrapRoot, 'git-wrapper.sh');
+      // A process the stage left running: when git has fetched, it moves the folder's HEAD to the clean commit.
+      writeFileSync(bin, `#!/bin/sh\ngit "$@"\nrc=$?\ncase " $* " in *" fetch "*) if [ -f "${flag}" ]; then git checkout -q --detach "$(cat "${flag}")"; fi;; esac\nexit $rc\n`);
+      chmodSync(bin, 0o755);
+      const h = await start({ gitBin: bin });
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      writeFileSync(flag, r.sha);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+      expect(git(r.cwd, 'rev-parse', 'HEAD')).toBe(r.sha); // the wrapper did move HEAD
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('reads the commit itself: a refs/replace entry that makes the token commit read as a clean one does not hide it', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'replace', '-f', tip, r.sha);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    // Entries no diff lists: a folder with nothing in it, and a submodule entry. The door reads every tree entry name of the push.
+    for (const [what, entry] of [
+      ['an empty folder', (name: string) => `040000 tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\t${name}`],
+      ['a submodule entry', (name: string) => `160000 commit ${'1'.repeat(40)}\t${name}`],
+    ] as const) {
+      for (const held of Object.keys(HELD) as Held[]) {
+        it(`refuses ${what} named with the ${held}`, async () => {
+          const h = await start();
+          const r = await ready(h);
+          const tree = git(r.cwd, 'rev-parse', `${r.sha}^{tree}`);
+          const listing = `${git(r.cwd, 'ls-tree', tree)}\n${entry(HELD[held])}\n`;
+          const mk = execFileSync('git', ['mktree', '--missing'], { cwd: r.cwd, input: listing, encoding: 'utf8' }).trim();
+          const tip = git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit-tree', mk, '-p', r.sha, '-m', 'folder');
+          git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+          if (what === 'a submodule entry') {
+            mkdirSync(join(r.cwd, HELD[held])); // an uninitialised submodule is an empty folder, so the work tree is clean
+            git(r.cwd, 'read-tree', 'HEAD');
+          }
+          open(h, { ...r, sha: tip });
+          const out = await answered(h, ['pr.opened', 'pr.failed']);
+          expect(out.type).toBe('pr.failed');
+          const note = (out.payload as { screen: { refused: boolean; kinds: string[]; fields: string[] } }).screen;
+          expect(note).toMatchObject({ refused: true, kinds: [kindOf[held]] });
+          expect(note.fields).toContain('push.objects[]'); // the tree name, read as an object (a diff lists a submodule path, but never an empty folder)
+          noValue(out, HELD[held]);
+          expect(pushed(h)).toEqual([]);
+          expect(createdPr(h)).toBe(false);
+        });
+      }
+    }
+
+    it('refuses a submodule entry whose commit id is the held bytes (20 bytes the stage chooses)', async () => {
+      const twenty = 'abcdefghij0123456789';
+      const h = await start({ canaries: [twenty] });
+      const r = await ready(h);
+      const listing = `${git(r.cwd, 'ls-tree', git(r.cwd, 'rev-parse', `${r.sha}^{tree}`))}\n160000 commit ${Buffer.from(twenty).toString('hex')}\tsub\n`;
+      const mk = execFileSync('git', ['mktree', '--missing'], { cwd: r.cwd, input: listing, encoding: 'utf8' }).trim();
+      const tip = git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit-tree', mk, '-p', r.sha, '-m', 'sub');
+      git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+      mkdirSync(join(r.cwd, 'sub'));
+      git(r.cwd, 'read-tree', 'HEAD');
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['canary']);
+      expect(pushed(h)).toEqual([]);
+    });
+
+    it('refuses a push of more objects than can be screened, and says so', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const lines = ['commit refs/heads/many', 'committer S <s@example.com> 1 +0000', 'data 1', 'm', `from ${r.sha}`];
+      for (let i = 0; i <= 20_000; i++) lines.push(`M 100644 inline f${i}.txt`, `data ${String(i).length}`, String(i));
+      execFileSync('git', ['fast-import', '--quiet'], { cwd: r.cwd, input: `${lines.join('\n')}\n`, stdio: ['pipe', 'ignore', 'ignore'] });
+      const tip = git(r.cwd, 'rev-parse', 'refs/heads/many');
+      git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+      git(r.cwd, 'reset', '-q', '--hard');
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/too many to screen/);
+      expect(pushed(h)).toEqual([]);
+    }, 60_000);
+
+    it('refuses a shallow repository: a shallow file written by the stage would end the history it reads', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      writeFileSync(join(git(r.cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'shallow'), `${tip}\n`);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('does not send tags even when the operator config would: a tag with a canary in its message stays here', async () => {
+      const cfgDir = mkdtempSync(join(tmpdir(), 'bulig-gitcfg-'));
+      dirs.push(cfgDir);
+      writeFileSync(join(cfgDir, '.gitconfig'), '[push]\n\tfollowTags = true\n'); // the operator's own config, found through HOME
+      const before = process.env.HOME;
+      process.env.HOME = cfgDir;
+      try {
+        const h = await start();
+        const r = await ready(h);
+        git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'tag', '-a', 'v1', '-m', `note ${CANARY}`, r.sha);
+        open(h, r);
+        expect((await answered(h, ['pr.opened', 'pr.failed'])).type).toBe('pr.opened');
+        expect(git(h.origin, 'for-each-ref', '--format=%(refname)', 'refs/tags')).toBe('');
+      } finally {
+        if (before === undefined) delete process.env.HOME;
+        else process.env.HOME = before;
+      }
+    });
+
+    it('fails, with nothing on the remote, when the push itself is refused', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const hook = join(h.origin, 'hooks', 'pre-receive');
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+      chmodSync(hook, 0o755);
+      open(h, r);
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/git push failed/);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('reads the base after a fetch: a stage that moved refs/remotes/origin/main onto its own commit does not empty the range', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'update-ref', 'refs/remotes/origin/main', tip);
+      git(r.cwd, 'update-ref', 'refs/remotes/origin/HEAD', tip);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('pushes the reviewed commit itself, and the branch is at it on the remote', async () => {
+      const h = await start();
+      const r = await ready(h);
+      open(h, r);
+      expect((await answered(h, ['pr.opened', 'pr.failed'])).type).toBe('pr.opened');
+      expect(git(h.origin, 'rev-parse', `refs/heads/${r.branch}`)).toBe(r.sha);
+    });
+
+    it('says why when the range is too long to read and there is no base to start from', async () => {
+      const { screenPush } = await import('../src/screen.ts');
+      const dir = mkdtempSync(join(tmpdir(), 'bulig-many-'));
+      dirs.push(dir);
+      git(dir, 'init', '-q', '-b', 'main');
+      const tree = git(dir, 'hash-object', '-t', 'tree', '-w', '--stdin'.replace('--stdin', '/dev/null'));
+      let parent = '';
+      for (let i = 0; i < 101; i++) parent = git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `c${i}`);
+      git(dir, 'update-ref', 'refs/heads/main', parent);
+      const verdict = await screenPush(await pinGitDir(dir), parent, undefined, 'bulig/x', 't', 'b', { known: [], canaries: [] });
+      expect(verdict).toMatchObject({ action: 'refuse', note: { unchecked: true } });
+      expect((verdict as { why?: string }).why).toBe('the stage made more than 100 commits, too many to screen; no base branch was found, so every commit on the branch was counted');
+    });
+
+    it('screens the whole branch, not only the last commit, after the base was merged in', async () => {
+      const h = await start();
+      const r = await ready(h);
+      // main moves on and a stage-made commit hides the token: the range since the base still holds it.
+      writeFileSync(join(h.repo, 'later.txt'), 'later\n');
+      git(h.repo, 'add', '-A');
+      git(h.repo, 'commit', '-m', 'later');
+      git(h.repo, 'push', 'origin', 'main');
+      h.fire('sync.requested', { cwd: r.cwd });
+      await h.waitFor('sync.done');
+      writeFileSync(join(r.cwd, 'own.txt'), `${TOKEN}\n`);
+      git(r.cwd, 'add', 'own.txt');
+      git(r.cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-m', 'own');
+      open(h, { ...r, sha: git(r.cwd, 'rev-parse', 'HEAD') });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect(pushed(h)).toEqual([]);
+    });
+  });
+
+  describe('before a revert PR', () => {
+    const merged = async (h: H) => {
+      writeFileSync(join(h.repo, 'b.txt'), 'two\n');
+      git(h.repo, 'add', '-A');
+      git(h.repo, 'commit', '-m', 'Add b (#7)');
+      git(h.repo, 'push', 'origin', 'main');
+      const st = await h.k.jobs.startStage(h.job.id, 'approve-revert');
+      await h.k.jobs.finishStage(st.id, 'passed', { approvedBy: 'test' });
+      return git(h.repo, 'rev-parse', 'HEAD');
+    };
+    const ask = (h: H, mergeSha: string, over: Record<string, unknown> = {}) =>
+      h.fire('revert.requested', { repoPath: h.repo, number: 7, mergeSha, base: 'main', branch: `bulig/revert-7-${h.job.id.slice(0, 8)}`, title: 'Revert "Add b (#7)"', body: 'The live check failed.', ...over });
+
+    it('takes the base from the remote, not from a name: a tag called origin/main (older commit) does not move the revert off the real base', async () => {
+      const h = await start();
+      const first = git(h.repo, 'rev-parse', 'HEAD');
+      const sha = await merged(h);
+      git(h.repo, 'update-ref', 'refs/tags/origin/main', first);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
+      const branch = `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+      expect(git(h.origin, 'rev-parse', `refs/heads/${branch}^`)).toBe(sha); // the revert sits on the real base tip
+    });
+
+    it('writes real objects when a stage in another job planted a replace ref on a blob the revert restores', async () => {
+      const h = await start();
+      writeFileSync(join(h.repo, 'a.txt'), 'two\n');
+      git(h.repo, 'add', '-A');
+      git(h.repo, 'commit', '-m', 'Change a (#7)');
+      git(h.repo, 'push', 'origin', 'main');
+      const st = await h.k.jobs.startStage(h.job.id, 'approve-revert');
+      await h.k.jobs.finishStage(st.id, 'passed', { approvedBy: 'test' });
+      const sha = git(h.repo, 'rev-parse', 'HEAD');
+      // The revert restores the blob 'one'. A replace ref makes git read that blob as one that holds the canary.
+      const one = git(h.repo, 'rev-parse', `${sha}^:a.txt`);
+      const bad = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: h.repo, input: `one ${CANARY}\n`, encoding: 'utf8' }).trim();
+      git(h.repo, 'replace', '-f', one, bad);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
+      const branch = `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+      expect(git(h.origin, '--no-replace-objects', 'show', `refs/heads/${branch}:a.txt`)).toBe('one');
+      expect(git(h.origin, 'cat-file', '-p', `refs/heads/${branch}:a.txt`)).not.toContain(CANARY);
+    });
+
+    it('refuses a title that holds the token, before any git or gh call', async () => {
+      const h = await start();
+      const sha = await merged(h);
+      ask(h, sha, { title: `Revert ${TOKEN}` });
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type).toBe('revert.failed');
+      expect((out.payload as { error: string }).error).toBe("refused by the github door's screen: known-value in pr.title. Nothing was pushed and no PR was opened.");
+      noValue(out, TOKEN);
+      expect(h.calls()).toHaveLength(0);
+      expect(pushed(h)).toEqual([]);
+    });
+
+    it('carries the note on revert.failed, as commit.failed and pr.failed do', async () => {
+      const h = await start();
+      const sha = await merged(h);
+      ask(h, sha, { body: `see ${CANARY}` });
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type).toBe('revert.failed');
+      expect((out.payload as { screen: unknown }).screen).toEqual({ refused: true, kinds: ['canary'], fields: ['pr.body'] });
+    });
+
+    it('warns on a shape-only body and still opens the PR, with the note', async () => {
+      const h = await start();
+      const sha = await merged(h);
+      ask(h, sha, { body: `check ${SHAPE}` });
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type).toBe('revert.opened');
+      expect((out.payload as { screen: unknown }).screen).toEqual({ refused: false, flagged: true, kinds: ['aws-access-key-id'], fields: ['pr.body'] });
+    });
   });
 });

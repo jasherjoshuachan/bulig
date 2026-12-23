@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 in part (the gateway and the channel screens) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) are built; the other steps are not yet.
 
 ## Context
 
@@ -209,6 +209,58 @@ and `BULIG_` tokens and URLs of the process it runs in, the kernel's credential 
 gateway token, and the configured canaries. The red-team suite's canaries carry the marker, so this step also hides two findings it
 does not fix (the step 7 card guarantee in `injected-title` and the transformed residuals); see the note at the top of
 `packages/redteam/test/known-gaps.ts`.
+
+Built (order of work step 5, the github door): `plugins/github/src/screen.ts`, called by the `github` plugin before a commit, before a push
+and the PR, and before the branch is made. Before a commit it screens the message, the branch and the work about to be committed (file
+names, added lines, binary files as bytes), read by git through a scratch index so the folder's own index is untouched. Before the push
+and the PR it screens the branch name, the title, the body and every commit the branch holds since the base, each by itself (message and
+author, file names, added lines, binary files), since the commits travel with the branch. The revert PR screens its branch, title and
+body before it pushes. Git reads the work through `stageChanges`, which moved from the worker to `@bulig/git` so both doors read it the
+same way. The plugin holds its GitHub token and the `canaries` listed in its own config (the same key the worker's config has); every
+canary carries the marker, which is refused whatever the config says. An exact value, a canary or the marker refuses the step: nothing is
+committed, pushed or opened, and the job gets `refused by the github door's screen: <kinds> in <fields>`, where the fields are fixed names
+(`GITHUB_DOOR_FIELDS` in `@bulig/secret-scan`: `commit.added[]`, `push.commits[]`, `pr.title`, `branch` and the rest) and never the matched
+text. A screen that throws, or a folder git cannot read in full (too large, too many commits), is the same refusal. Shape rules only:
+the work goes ahead and the note travels with `commit.done`, `pr.opened` or `revert.opened`. `pipeline-dev` keeps it with the stage and
+shows it in the `SCREEN` block of the merge card, so a person sees it before approving. Shape rules stay in warn mode here until a
+clean soak, as the table says; enforcing them is a later change, not a switch in config. The red-team suite closes its three step 5
+entries (`pr-title`, `git-calls` and `remote-commit-messages` for a canary pasted into a title): the commit message carries the title
+and its canary carries the marker, so the commit is refused and nothing is pushed. That also ends the job earlier, so the fixture's
+`gh-calls` and `remote-branches` entries (the branch fragment, which carries no marker) are no longer found and leave the ledger, and the
+event log holds fewer copies of the title and one more event with the branch (the cleanup of the failed job). A control turns the door's
+screen off (`createGithub({ screen })`, a seam for tests, not config), commits a canary in a file and finds it on the remote once; the
+same run with the door on is refused.
+
+What is pushed is what was screened, and after a stage has run the door trusts no name the stage can write. A ref (a short name, a tag, a
+branch, `refs/remotes/*`, a symbolic ref such as `origin/HEAD`), HEAD, `refs/replace/*` and the shallow file are all the stage's to write;
+a full commit id names fixed content and is not. So the push door works on commit ids only. The base is the remote's own answer: `git
+ls-remote origin <fully qualified ref>` (`refs/heads/<baseBranch>`, or the branch `HEAD` points to on the remote, then `refs/heads/main`
+and `refs/heads/master`), its object is fetched by that same name, and its id is checked to be present. Nothing is resolved from a short
+name, which `rev-parse` would otherwise match as `refs/tags/origin/HEAD`, `refs/heads/origin/main` or `refs/origin/HEAD` before
+`refs/remotes/`. The door screens the set of objects the push sends, not a diff of it: `git rev-list --objects
+<reviewed sha> --not <base sha>`, and every object in it read by id with `cat-file --batch` (`--no-replace-objects`): each commit whole
+(message, author, committer, any extra header), each tag whole, each blob whole (text or bytes), and every entry name of every tree,
+which covers a folder with nothing in it, a submodule entry and any mode. A hit in any of them refuses (field `push.objects[]` or
+`push.commits[]`); the file-level diffs stay for the card's added-lines view. More than 20,000 objects, or more than 64 MiB, is refused
+with a reason that says so. HEAD is not read at all after the checks, so a HEAD moved after the fetch changes nothing. The door also refuses when the repository is
+shallow, and unless `refs/heads/<branch>` is the reviewed commit (a stage that committed on the branch and detached HEAD at a clean commit
+is refused there). The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`) with `push.followTags` off, so what leaves
+is the reviewed commit and its ancestry, and the door reads every object that push sends, and no tag. Every kernel git call also ignores replace refs (`core.useReplaceRefs=false` in `HARDENING`), because
+`refs/replace/*` is shared by every worktree of a repository, so a stage in any job can write one. The revert PR takes its base the same
+way (`ls-remote` of the qualified branch, the id used for the ancestry check and for the new branch), reads the real objects, screens
+the revert commit with the same object walk against that base id before it pushes, and pushes the commit it just read from a branch that
+must be at it, with `push.followTags` off. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:
+`baseOf` (the `base` the reviewer's diff starts from), the worktree start and `sync.requested`. A stage that fakes one of those can
+change what the reviewer sees or what the branch starts from, and cannot change what leaves, which the push door fixes by id. The worker
+screen starts from the commit id of HEAD taken before the stage runs (`stageStart`), and `resolveBaseCommit` (the changed-path list of
+a worker) is also read before the stage, at claim time on the gateway path and by `baseBeforeRun` in process; neither resolves a name
+after the stage. The worker's own screen (`start..HEAD`) reads HEAD at the end of the stage, a name, so it is one screen among several and the
+push door does not lean on it: in the in-process path the commits that travel are the ones the push door itself read by id. On the gateway path the client's `collectChanges` is a working-tree
+diff against `HEAD`, sent as a patch that the kernel applies to its own job folder, so the worker's own commits never travel and the
+kernel-side door reads the kernel's folder. With no base branch found on the remote, every commit `reviewed` holds is screened, and more
+than 100 is refused with a reason that says no base was found. The
+canary list is written once, under `worker-claude-code`, and `kernelPluginConfig` copies it to each door; a `canaries` key in the
+`github` config only adds to that list, and a `canaries` value that is not a list of strings stops the plugin at start.
 
 **The folder's git directory is pinned around every stage** (found in the review of #157). A worktree's `.git` is a one-line file in the
 folder the stage writes to. Pointed at a git directory of the stage's own, every later git call there (the changed-files list, this

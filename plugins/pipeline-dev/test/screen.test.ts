@@ -26,10 +26,10 @@ function scriptedWorker(script: Record<string, (stage: string) => Emit>): Plugin
   });
 }
 
-function rig(script: Record<string, (stage: string) => Emit>) {
+function rig(script: Record<string, (stage: string) => Emit>, behaviour: Parameters<typeof fakeGithub>[1] = {}) {
   const github: { type: string; payload: unknown }[] = [];
   const human = fakeHuman();
-  const k = boot(newDb(), [scriptedWorker(script), fakeGithub(github), human.plugin]);
+  const k = boot(newDb(), [scriptedWorker(script), fakeGithub(github, behaviour), human.plugin]);
   return { k, github, human };
 }
 const refusal: ScreenNote = { refused: true, kinds: ['known-value'], fields: ['changes.added[]'] };
@@ -124,5 +124,41 @@ describe('a flagged stage goes on, and its note is on the next card', () => {
     const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string };
     expect(merge.kind).toBe('merge');
     expect(merge.summary).toContain('build: random-string in changes.added[]');
+  });
+});
+
+describe('the github door\'s note (ADR 0017 point 5, order of work step 5)', () => {
+  const door = (kinds: string[], fields: string[]) => ({ refused: false, flagged: true, kinds, fields });
+
+  it('the merge card shows what the door flagged in the commit, the PR and the worker\'s own flag together, kinds and places only', async () => {
+    const r = rig(
+      { build: (stage) => ({ type: 'stage.completed', payload: { stage, ok: true, result: 'built', screen: { refused: false, flagged: true, kinds: ['random-string'], fields: ['changes.added[]'] } } }) },
+      { commitScreen: door(['aws-access-key-id'], ['commit.message', 'not-a-field']), prScreen: door(['jwt'], ['pr.title']) },
+    );
+    await r.k.start();
+    const job = await r.k.jobs.create({ repo: '/repo', title: 'Do a thing', body: 'details' });
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    const merge = r.human.requests.at(-1)!.payload as { kind: string; summary: string };
+    expect(merge.kind).toBe('merge');
+    expect(merge.summary.startsWith('SCREEN')).toBe(true);
+    expect(merge.summary).toContain('build: aws-access-key-id, random-string in changes.added[], commit.message');
+    expect(merge.summary).toContain('test: aws-access-key-id in commit.message');
+    expect(merge.summary).toContain('pr: jwt in pr.title');
+    expect(merge.summary).not.toContain('not-a-field');
+    expect(await outputOf(r.k, job.id, 'pr')).toMatchObject({ screen: door(['jwt'], ['pr.title']) });
+  });
+
+  it('keeps nothing from a door note that is not a flag, and a clean commit and PR add no block', async () => {
+    const r = rig({}, { commitScreen: 'refused', prScreen: { refused: false, kinds: ['jwt'], fields: ['pr.title'] } });
+    await r.k.start();
+    const job = await r.k.jobs.create({ repo: '/repo', title: 'Do a thing', body: 'details' });
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    const merge = r.human.requests.at(-1)!.payload as { summary: string };
+    expect(merge.summary).not.toContain('SCREEN');
+    expect(await outputOf(r.k, job.id, 'pr')).not.toHaveProperty('screen');
   });
 });

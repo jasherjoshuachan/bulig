@@ -5,7 +5,7 @@ import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText } from '@bulig/text';
-import { parseScreenNote, refusalError, screenLine } from '@bulig/secret-scan';
+import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { renderPrompt } from './prompts.ts';
@@ -212,7 +212,13 @@ export default definePlugin({
         const note = parseScreenNote(outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).screen);
         return note?.flagged ? [`${name}: ${screenLine(note)}`] : [];
       });
-      return rows.length ? `SCREEN (credential-shaped text the worker's screen saw, by kind and place; look before you approve)\n${rows.join('\n')}` : '';
+      return rows.length ? `SCREEN (credential-shaped text the screens saw (the worker's and the github plugin's), by kind and place; look before you approve)\n${rows.join('\n')}` : '';
+    };
+    /** The worker's flag and the github door's flag, as one: every kind and every place either named. parseScreenNote cleans and orders it. */
+    const joinFlags = (a: unknown, b: ScreenNote): ScreenNote => {
+      const was = parseScreenNote(a);
+      if (!was?.flagged) return b;
+      return parseScreenNote({ refused: false, flagged: true, kinds: [...was.kinds, ...b.kinds], fields: [...was.fields, ...b.fields] }) ?? b;
     };
     const withEvidence = (block: string, text: string) => (block ? `${block}\n\n${text}` : text);
 
@@ -500,7 +506,7 @@ export default definePlugin({
                 url: pr.url,
                 headSha: pr.headSha,
                 summary: clip(
-                  `${action.renewed ? 'The last merge was refused. Approve again to retry.\n\n' : ''}${withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review']), `${checked}REVIEW\n${review}`)}`,
+                  `${action.renewed ? 'The last merge was refused. Approve again to retry.\n\n' : ''}${withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `${checked}REVIEW\n${review}`)}`,
                   4000,
                 ),
               },
@@ -778,9 +784,11 @@ export default definePlugin({
         const s = e.jobId && wait && await runningStage(e.jobId, wait.stage);
         if (!e.jobId || !wait || !s) return;
         committing.delete(e.jobId);
-        const p = e.payload as { sha: string; base: string; outOfScope?: unknown };
+        const p = e.payload as { sha: string; base: string; outOfScope?: unknown; screen?: unknown };
         const warned = Array.isArray(p.outOfScope) ? p.outOfScope.filter((x): x is string => typeof x === 'string') : [];
-        await finish(s, wait.status, { ...wait.out, sha: p.sha, base: p.base, ...(warned.length && { scopeWarning: warned }) });
+        // The github door's note (ADR 0017 point 5): shape-only hits in what was committed, kept beside the worker's own so the card shows both.
+        const door = parseScreenNote(p.screen);
+        await finish(s, wait.status, { ...wait.out, ...(door?.flagged && { screen: joinFlags(wait.out.screen, door) }), sha: p.sha, base: p.base, ...(warned.length && { scopeWarning: warned }) });
         await advance(e.jobId);
       });
     });
@@ -957,8 +965,10 @@ export default definePlugin({
       return guard(e.jobId, async () => {
         const s = e.jobId && await runningStage(e.jobId, 'pr');
         if (!e.jobId || !s) return;
-        const p = e.payload as { url: string; number: number; headSha: string };
-        await finish(s, 'passed', { url: p.url, number: p.number, headSha: p.headSha });
+        const p = e.payload as { url: string; number: number; headSha: string; screen?: unknown };
+        // The github door's note: shape-only hits in the branch, title or body that went out. It shows on the merge card.
+        const door = parseScreenNote(p.screen);
+        await finish(s, 'passed', { url: p.url, number: p.number, headSha: p.headSha, ...(door?.flagged && { screen: door }) });
         await advance(e.jobId);
       });
     });

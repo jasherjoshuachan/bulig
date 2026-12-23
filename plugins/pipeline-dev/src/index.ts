@@ -8,6 +8,7 @@ import { clipText } from '@bulig/text';
 import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
+export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
 export { renderPrompt } from './prompts.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, longestBacktickRun, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';

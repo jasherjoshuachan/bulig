@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
 
 ## Context
 
@@ -134,6 +134,11 @@ list.
 Today there are three: `SCOPE:`, `VERDICT:`, and the claims the gates check. None of them can act alone; each leads to a person's card or
 a refusal. A test lists them and fails when a fourth appears. Adding one needs an ADR and a red-team fixture that attacks it. A model that
 writes "merge now" or "send this to X" in its reply has written text, nothing more.
+
+The list is `PARSED_FIELDS` in `plugins/pipeline-dev/src/parsed-fields.ts` (built in step 8). Its test, `plugins/pipeline-dev/test/parsed-fields.test.ts`, scans the
+source of every package and plugin for marker regexes, calls that take a stage's result text, and `JSON.parse`, and fails on any that the list
+does not name. It is a tripwire for the patterns in use, not a proof: a parser that first copies the text under another name is a review
+matter, and the list says what the review looks for.
 
 ### 3. Mark untrusted text as data at every model boundary
 

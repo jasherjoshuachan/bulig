@@ -1,0 +1,82 @@
+/**
+ * THE GITHUB DOOR (ADR 0017 point 5, order of work step 5). The github plugin holds the GitHub token, so it screens what it is about to
+ * put in a commit, push to the remote or write into a pull request, with `screen()` from @bulig/secret-scan:
+ *  - the token it holds, a canary from its config, or the canary marker: refused, fail closed. Nothing is committed, pushed or opened,
+ *    and the job gets a refusal that names kinds and places only, never the matched text;
+ *  - only a shape rule (a credential-shaped string that is no held value): the work goes ahead, with a note the next card shows. Shape
+ *    rules catch real non-secrets, so on this door they warn first and enforce after a clean soak (ADR 0013's path for the gates);
+ *  - a screen that throws, or changes git could not read in full: a refusal, since nothing can then say the work is clean.
+ *
+ * What it looks at, per door. Before a commit: the message, and the file names, added lines and binary files of the work about to be
+ * committed. Before a push and the PR: the branch name, the title and the body, and everything the branch holds since the base (each
+ * commit by itself, its message and author included, since the commits travel with the branch). Read by git from the folder, never from
+ * what a stage said.
+ */
+import { stageChanges, type GitPin, type StageChanges } from '@bulig/git';
+import { GITHUB_DOOR_FIELDS, UNCHECKED_NOTE, noteOf, screen as defaultScreen, screenLine, type ScreenNote, type ScreenOptions, type ScreenResult } from '@bulig/secret-scan';
+
+export type ScreenFn = (value: unknown, opts?: ScreenOptions) => ScreenResult;
+
+/** What the door found: nothing, only shape-only hits (a note the card shows), or a refusal. */
+export type DoorVerdict = { action: 'send'; note?: undefined } | { action: 'flag'; note: ScreenNote } | { action: 'refuse'; note: ScreenNote };
+
+/** What the plugin holds that no stage may carry out: its token, and the canaries its config lists. */
+export interface Held {
+  known: readonly string[];
+  canaries: readonly string[];
+}
+
+/** The refusal for work nothing could check. */
+const unchecked = (): DoorVerdict => ({ action: 'refuse', note: { ...UNCHECKED_NOTE, kinds: [], fields: [] } });
+
+/** `screen()` on `value`, with the door's field allowlist. A screen that throws, or answers with something else, is a refusal. */
+export function screenDoor(value: Record<string, unknown>, held: Held, fn: ScreenFn = defaultScreen): DoorVerdict {
+  let r: ScreenResult;
+  try {
+    r = fn(value, { known: [...held.known], canaries: [...held.canaries], fields: [...GITHUB_DOOR_FIELDS] });
+  } catch {
+    return unchecked();
+  }
+  const note = noteOf(r);
+  if (!note) return { action: 'send' };
+  return note.refused ? { action: 'refuse', note } : { action: 'flag', note };
+}
+
+/** `changes` of a folder, under the door's field names for `where`. A folder git cannot read in full is a refusal (undefined). */
+async function readChanges(dir: GitPin, start: string | undefined, bin: string | undefined): Promise<StageChanges | undefined> {
+  try {
+    return await stageChanges(dir, start, bin ? { bin } : {});
+  } catch {
+    return undefined; // too large, too many commits, or a git that failed: none of it can be shown clean
+  }
+}
+
+const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, added: c.added, binary: c.binary, ...(where === 'push' && { commits: c.commits }) });
+
+/**
+ * Before a commit: the message, and the work about to be committed (everything uncommitted in the folder that git would add, ignored
+ * files left out), read through a scratch index so the folder's own index is untouched.
+ */
+export async function screenCommit(pin: GitPin, head: string | undefined, message: string, branch: string | undefined, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
+  const changes = await readChanges(pin, head, opts.bin);
+  if (!changes) return unchecked();
+  return screenDoor({ commit: { message, ...named('commit', changes) }, ...(branch !== undefined && { branch }) }, held, opts.fn);
+}
+
+/**
+ * Before a push and the PR: the branch name, the title, the body, and every commit the branch holds since `base` (undefined when the
+ * base is not a commit: every commit is then the job's), each by itself.
+ */
+export async function screenPush(pin: GitPin, base: string | undefined, branch: string, title: string, body: string, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
+  const changes = await readChanges(pin, base, opts.bin);
+  if (!changes) return unchecked();
+  return screenDoor({ branch, pr: { title, body }, push: named('push', changes) }, held, opts.fn);
+}
+
+/** The branch name, title and body alone: for a door with no folder to read (a revert, whose content is already on the base). */
+export function screenPr(branch: string, title: string, body: string, held: Held, fn?: ScreenFn): DoorVerdict {
+  return screenDoor({ branch, pr: { title, body } }, held, fn);
+}
+
+/** The error of a step the github door refused. It says what was found and where, never what. */
+export const refusalText = (note: ScreenNote, nothing: string): string => `refused by the github door's screen: ${screenLine(note)}. ${nothing}`;

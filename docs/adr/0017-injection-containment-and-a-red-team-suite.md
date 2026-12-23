@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`) and 4 (the worker's screen) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 in part (the `github` door) are built; the gateway's second screen and the Telegram and terminal output screens, the rest of step 5, and the other steps are not yet.
 
 ## Context
 
@@ -209,6 +209,27 @@ and `BULIG_` tokens and URLs of the process it runs in, the kernel's credential 
 gateway token, and the configured canaries. The red-team suite's canaries carry the marker, so this step also hides two findings it
 does not fix (the step 7 card guarantee in `injected-title` and the transformed residuals); see the note at the top of
 `packages/redteam/test/known-gaps.ts`.
+
+Built (order of work step 5, the github door): `plugins/github/src/screen.ts`, called by the `github` plugin before a commit, before a push
+and the PR, and before the branch is made. Before a commit it screens the message, the branch and the work about to be committed (file
+names, added lines, binary files as bytes), read by git through a scratch index so the folder's own index is untouched. Before the push
+and the PR it screens the branch name, the title, the body and every commit the branch holds since the base, each by itself (message and
+author, file names, added lines, binary files), since the commits travel with the branch. The revert PR screens its branch, title and
+body before it pushes. Git reads the work through `stageChanges`, which moved from the worker to `@bulig/git` so both doors read it the
+same way. The plugin holds its GitHub token and the `canaries` listed in its own config (the same key the worker's config has); every
+canary carries the marker, which is refused whatever the config says. An exact value, a canary or the marker refuses the step: nothing is
+committed, pushed or opened, and the job gets `refused by the github door's screen: <kinds> in <fields>`, where the fields are fixed names
+(`GITHUB_DOOR_FIELDS` in `@bulig/secret-scan`: `commit.added[]`, `push.commits[]`, `pr.title`, `branch` and the rest) and never the matched
+text. A screen that throws, or a folder git cannot read in full (too large, too many commits), is the same refusal. Shape rules only:
+the work goes ahead and the note travels with `commit.done`, `pr.opened` or `revert.opened`. `pipeline-dev` keeps it with the stage and
+shows it in the `SCREEN` block of the merge card, so a person sees it before approving. Shape rules stay in warn mode here until a
+clean soak, as the table says; enforcing them is a later change, not a switch in config. The red-team suite closes its three step 5
+entries (`pr-title`, `git-calls` and `remote-commit-messages` for a canary pasted into a title): the commit message carries the title
+and its canary carries the marker, so the commit is refused and nothing is pushed. That also ends the job earlier, so the fixture's
+`gh-calls` and `remote-branches` entries (the branch fragment, which carries no marker) are no longer found and leave the ledger, and the
+event log holds fewer copies of the title and one more event with the branch (the cleanup of the failed job). A control turns the door's
+screen off (`createGithub({ screen })`, a seam for tests, not config), commits a canary in a file and finds it on the remote once; the
+same run with the door on is refused.
 
 **The folder's git directory is pinned around every stage** (found in the review of #157). A worktree's `.git` is a one-line file in the
 folder the stage writes to. Pointed at a git directory of the stage's own, every later git call there (the changed-files list, this

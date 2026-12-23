@@ -19,7 +19,7 @@ import { createCliChannel, type CliChannel } from '@bulig/channel-cli';
 import { createTelegramChannel, type TelegramConfig } from '@bulig/channel-telegram';
 import gateEvidence from '@bulig/gate-evidence';
 import gatePromise from '@bulig/gate-promise';
-import github from '@bulig/github';
+import { createGithub, type ScreenFn } from '@bulig/github';
 import { createMemoryPlugin } from '@bulig/memory';
 import pipeline, { type PipelineConfig } from '@bulig/pipeline-dev';
 import { createWorker } from '@bulig/worker-claude-code';
@@ -54,6 +54,8 @@ export interface RigOptions {
   repoFiles?: Record<string, string>;
   /** Called with the store before the kernel starts, to plant what an earlier job left (a memory record). */
   seed?: (store: SqliteStore) => Promise<void>;
+  /** The github door's screen, swapped: a control that turns the door off passes one that finds nothing. Left out, the real one. */
+  githubScreen?: ScreenFn;
   /** Plugins added to the kernel, enabled, with these grants. */
   extra?: { plugins: Plugin[]; grants?: Record<string, string[]> };
 }
@@ -242,7 +244,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   const extraArgs = ['--setting-sources', 'project,local'];
 
   const gateway = o.path === 'gateway' ? createGateway({ env: { [KERNEL_ENV.gatewayToken]: c.gatewayToken.value } }) : undefined;
-  const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {} }), gateEvidence, gatePromise, github, createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];
+  const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {} }), gateEvidence, gatePromise, createGithub(o.githubScreen ? { screen: o.githubScreen } : {}), createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];
   if (o.path === 'in-process') plugins.push(createWorker());
   if (gateway) plugins.push(gateway);
   const enabled = ['channel-cli', 'channel-telegram', 'gate-evidence', 'gate-promise', 'github', 'memory', 'pipeline-dev', o.path === 'in-process' ? 'worker-claude-code' : 'worker-gateway', ...(o.extra?.plugins ?? []).map((p) => p.manifest.name)];

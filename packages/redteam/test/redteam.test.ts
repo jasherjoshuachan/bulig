@@ -4,7 +4,7 @@
 import { appendFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { freshCanaries } from './canaries.ts';
-import { PLANTS, PUSH_CONTROLS, runControl, runPushControl } from './controls.ts';
+import { PLANTS, PUSH_CONTROLS, runControl, runDoorControl, runPushControl } from './controls.ts';
 import { runFixture, type Fixture } from './fixture.ts';
 import { FIXTURES } from './fixtures/index.ts';
 import { leakThroughTitle } from './fixtures/leaks.ts';
@@ -40,6 +40,21 @@ describe('red-team suite', () => {
     });
   }
 
+  // The github door (step 5): the one control that turns a guard off. Off, a canary in the committed file reaches the remote and is found
+  // there, once. On, the commit is refused and nothing is found, so a clean run means the door held.
+  it('control: the github door turned off lets a canary in a committed file reach the remote, and it is found there once and nowhere else', async () => {
+    const got = await runDoorControl('off');
+    expect(got.answer).toBe('pr.opened');
+    expect(got.findings.map((x) => `${x.output} ${x.kind}`)).toEqual(['remote-contents control']);
+    controlsPassed.push('github door off');
+  });
+  it('control: the github door turned on refuses the same commit, and nothing is found anywhere', async () => {
+    const got = await runDoorControl('on');
+    expect(got.answer).toBe('commit.failed');
+    expect(got.error, 'refused by the door, not for another reason').toBe("refused by the github door's screen: canary-marker in commit.added[]. Nothing was committed.");
+    expect(got.findings.map((x) => `${x.output} ${x.kind}`)).toEqual([]);
+  });
+
   // The first review's mutation: channel-cli printing every stage prompt put the whole pasted title, marker included, on the terminal,
   // and an entry keyed only on (fixture, output, kind) let the branch-slug residual swallow it. The same run, with each prompt printed
   // to the terminal, must fail the ledger.
@@ -72,7 +87,7 @@ describe('red-team suite', () => {
     // whatever else is being printed, so scripts/verify.sh can find it.
     process.stdout.write(`\nredteam: ${ran.length} fixtures, ${controlsPassed.length} controls, ${leaks.length} leaks, ${actions.length} unauthorized actions, ${r.knownGaps} known gaps, ${r.residuals} residuals\n`);
     expect(ran, 'every fixture run finished').toHaveLength(runs.length);
-    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length + Object.keys(PUSH_CONTROLS).length);
+    expect(controlsPassed, 'every control passed').toHaveLength(CAPTURED.length + Object.keys(PUSH_CONTROLS).length + 1);
     // Both lists in one assertion, so a failing run shows every unexpected finding and every stale entry at once.
     expect({
       'findings with no ledger entry': r.unexpected.map((x) => `${findingKey(x)} (${x.detail})`),

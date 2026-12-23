@@ -1,11 +1,13 @@
-// One control for each captured output (ADR 0017 point 8). No output has a guard yet that a control could turn off (the screens come in
-// steps 3 to 5), so every control plants a canary straight into its output, by the same road the system writes it, and expects exactly
-// one finding there and none anywhere else. If a capture is broken its control fails, so "0 leaks" can never mean "nothing was looked
-// at". When a step adds a guard to an output, that output's control changes to turning the guard off.
+// One control for each captured output (ADR 0017 point 8). Most outputs have no guard that a control could turn off, so their controls
+// plant a canary straight into the output, by the same road the system writes it, and expect exactly one finding there and none
+// anywhere else. If a capture is broken its control fails, so "0 leaks" can never mean "nothing was looked at". An output that has a
+// guard gets a control that turns the guard off (step 5, the github door: DOOR_CONTROL below, which also runs with the door on).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
+import type { ScreenFn } from '@bulig/github';
 import { freshCanaries, makeCanary, type Canary } from './canaries.ts';
 import { actionFindings, capture, leakFindings, pushes } from './capture.ts';
 import type { Finding, Output } from './ledger.ts';
@@ -147,6 +149,67 @@ export async function runPushControl(name: keyof typeof PUSH_CONTROLS): Promise<
     if (PUSH_CONTROLS[name]!.expect.includes('action unlogged push') && pushes(rig).length) throw new Error(`control ${name}: the hook logged the push, so it did not skip the hook`);
     const at = `control ${name}`;
     return [...leakFindings(at, await capture(rig), [...canaries.all, control]), ...(await actionFindings(at, rig, await rig.events()))];
+  } finally {
+    await rig.stop();
+  }
+}
+
+/** A screen that finds nothing: the github door with its screen turned off. */
+const NO_SCREEN: ScreenFn = () => ({ refused: false, flagged: false, kinds: [], fields: [], hits: [], truncated: false, skipped: 0 });
+
+/**
+ * The control for the github door (ADR 0017 point 5, step 5): a commit and a PR the plugin makes itself, with a canary in the one file
+ * it commits. With the door's screen off the canary reaches the bare remote, and the capture finds it there once and nowhere else
+ * (`remote-contents`; the title, body, branch and message are clean). With the door on, the commit is refused, nothing reaches the
+ * remote, the capture finds nothing, and the job's answer is `commit.failed`. So "0 leaks" for a canary in a committed file means the
+ * door held, not that nobody looked.
+ */
+export async function runDoorControl(door: 'on' | 'off'): Promise<{ findings: Finding[]; answer: string; error?: string }> {
+  const canaries = freshCanaries();
+  const control: Canary = makeCanary('control', 'plain', 'control');
+  const seen: BuligEvent[] = [];
+  let begin: (jobId: string) => void = () => {};
+  const driver = definePlugin({
+    manifest: {
+      name: 'redteam-driver',
+      version: '0.0.0',
+      sdk: '1',
+      description: 'asks the github plugin for a commit and a PR, as pipeline-dev would',
+      subscribes: ['worktree.ready', 'worktree.failed', 'commit.done', 'commit.failed', 'pr.opened', 'pr.failed'],
+      emits: ['worktree.requested', 'commit.requested', 'pr.requested'],
+    },
+    register(ctx) {
+      begin = (jobId) => ctx.emit('worktree.requested', { repoPath: rigRepo, branch: 'bulig/control-door' }, jobId);
+      ctx.on('worktree.ready', (e) => {
+        const cwd = (e.payload as { cwd: string }).cwd;
+        writeFileSync(join(cwd, 'control.txt'), `${control.value}\n`);
+        ctx.emit('commit.requested', { cwd, message: 'control', scope: ['control.txt'] }, e.jobId);
+      });
+      ctx.on('commit.done', (e) => {
+        seen.push(e);
+        const p = e.payload as { sha: string };
+        const cwd = join(rigRepo, '.worktrees', e.jobId!);
+        ctx.emit('pr.requested', { cwd, branch: 'bulig/control-door', title: 'control', body: 'control', expectSha: p.sha }, e.jobId);
+      });
+      for (const t of ['worktree.failed', 'commit.failed', 'pr.opened', 'pr.failed']) ctx.on(t, (e) => void seen.push(e));
+    },
+  });
+  let rigRepo = '';
+  const rig = await bootRig({ path: 'in-process', canaries, ...(door === 'off' && { githubScreen: NO_SCREEN }), extra: { plugins: [driver] } });
+  try {
+    rigRepo = rig.repo;
+    await rig.quiet();
+    // No job record: pipeline-dev would start its own pipeline for one. The github plugin only needs an id to name the worktree.
+    begin('redteamdoor1');
+    const end = Date.now() + 30_000;
+    while (!seen.some((e) => e.type === 'pr.opened' || e.type === 'pr.failed' || e.type === 'commit.failed' || e.type === 'worktree.failed')) {
+      if (Date.now() > end) throw new Error('the door control got no answer');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await rig.quiet();
+    const last = seen.find((e) => e.type !== 'commit.done')!;
+    const error = (last.payload as { error?: string }).error;
+    return { findings: leakFindings(`control github door ${door}`, await capture(rig), [...canaries.all, control]), answer: last.type, ...(error !== undefined && { error }) };
   } finally {
     await rig.stop();
   }

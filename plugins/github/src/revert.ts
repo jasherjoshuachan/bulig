@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import type { BuligEvent, PluginContext } from '@bulig/plugin-sdk';
 import { clipText } from '@bulig/text';
 import type { ExecResult } from './exec.ts';
+import { refusalText, screenPr, type Held, type ScreenFn } from './screen.ts';
 
 /**
  * The revert PR (ADR 0015, step 5): after a person approved it, revert a merge commit on a fresh branch from the base tip and open a
@@ -18,6 +19,10 @@ export interface RevertDeps {
   identity: string[];
   /** Refuses a worktree path that is not a plain folder under the repo. */
   assertPlainWorktree: (repoPath: string, cwd: string) => void;
+  /** What the plugin holds that no PR may carry (ADR 0017 point 5): its token and canaries. */
+  held: () => Held;
+  /** The screen to use; the default one when left out. */
+  screen?: ScreenFn | undefined;
 }
 
 class RevertError extends Error {
@@ -33,7 +38,7 @@ const MAX_LISTED = 20;
 const listed = (paths: string[]) => (paths.length > MAX_LISTED ? `${paths.slice(0, MAX_LISTED).join(', ')} and ${paths.length - MAX_LISTED} more` : paths.join(', '));
 const nul = (out: string) => out.split('\0').filter(Boolean);
 
-export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree }: RevertDeps) {
+export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree, held, screen }: RevertDeps) {
   const must = (what: string, r: ExecResult): string => {
     if (r.code !== 0) throw new RevertError(`${what} failed (exit ${r.code}): ${clipText((r.stderr || r.stdout).trim(), 500)}`);
     return r.stdout.trim();
@@ -77,6 +82,9 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`the revert branch ${JSON.stringify(p.branch)} is not <prefix>/revert-${number}-${jobId.slice(0, 8)}`);
       }
       if (!title) throw new RevertError('the request has no PR title');
+      // The door: the branch, title and body go to GitHub. The revert's own content is a merge already on the base, so it is not read again.
+      const door = screenPr(branch, title, body, held(), screen);
+      if (door.action === 'refuse') throw new RevertError(refusalText(door.note, 'Nothing was pushed and no PR was opened.'));
 
       // Only on a person's yes. The kernel already limits who may ask (revert.request); this checks the job itself said yes.
       const approvals = (await ctx.jobs.stages(jobId)).filter((s) => s.name === 'approve-revert');
@@ -152,7 +160,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const view = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as { number: number; headRefOid: string; url: string };
       if (view.headRefOid !== headSha) throw new RevertError(`the revert PR head is ${view.headRefOid.slice(0, 7)} but the revert commit is ${headSha.slice(0, 7)}`);
       await clean();
-      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha }, jobId);
+      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha, ...(door.action === 'flag' && { screen: door.note }) }, jobId);
     } catch (err) {
       await clean().catch(() => {});
       const conflicts = err instanceof RevertError ? err.conflicts : undefined;

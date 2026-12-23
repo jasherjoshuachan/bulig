@@ -27,6 +27,25 @@ export const STAGE_RESULT_FIELDS = [
   'changes.commits[]',
 ] as const;
 
+/**
+ * The fields the github door names (ADR 0017 point 5, the github row; order of work step 5), by what is about to leave: the work about to
+ * be committed (`commit.*`), and the branch, the pull request and the commits about to be pushed (`branch`, `pr.*`, `push.*`). Passed to
+ * `screen()` as its `fields` allowlist, so a hit reads as a place.
+ */
+export const GITHUB_DOOR_FIELDS = [
+  'branch',
+  'commit.message',
+  'commit.files[]',
+  'commit.added[]',
+  'commit.binary[]',
+  'pr.title',
+  'pr.body',
+  'push.files[]',
+  'push.added[]',
+  'push.binary[]',
+  'push.commits[]',
+] as const;
+
 /** The most field names one note keeps. Every name the worker door can write fits (each field, each with `.*`, `*` and the root). */
 export const MAX_NOTE_FIELDS = 32;
 
@@ -37,7 +56,7 @@ export interface ScreenNote {
   flagged?: true;
   /** What was found, each once, in SCREEN_KINDS order. On a refusal, only the kinds that refused. */
   kinds: ScreenKind[];
-  /** Where, each once, sorted. Field names from STAGE_RESULT_FIELDS only (or that plus `.*`, or `*`, or the root). */
+  /** Where, each once, sorted. Field names from STAGE_RESULT_FIELDS or GITHUB_DOOR_FIELDS only (or those plus `.*`, or `*`, or the root). */
   fields: string[];
   /** Set when the screen could not look at all (it threw, or the changes could not be read). Always a refusal. */
   unchecked?: true;
@@ -48,7 +67,8 @@ export const UNCHECKED_NOTE: Readonly<ScreenNote> = Object.freeze({ refused: tru
 
 const REFUSING = new Set<ScreenKind>(['known-value', 'canary', 'canary-marker']);
 const KIND_SET = new Set<string>(SCREEN_KINDS);
-const FIELD_SET = new Set<string>([ROOT_FIELD, HIDDEN_FIELD, ...STAGE_RESULT_FIELDS, ...STAGE_RESULT_FIELDS.map((f) => `${f}.*`)]);
+const KNOWN_FIELDS = [...STAGE_RESULT_FIELDS, ...GITHUB_DOOR_FIELDS];
+const FIELD_SET = new Set<string>([ROOT_FIELD, HIDDEN_FIELD, ...KNOWN_FIELDS, ...KNOWN_FIELDS.map((f) => `${f}.*`)]);
 
 const byKind = (a: ScreenKind, b: ScreenKind) => SCREEN_KINDS.indexOf(a) - SCREEN_KINDS.indexOf(b);
 const unchecked = (): ScreenNote => ({ ...UNCHECKED_NOTE });
@@ -79,7 +99,7 @@ export function noteOf(r: ScreenResult): ScreenNote | undefined {
 
 /**
  * A note as another plugin or a remote worker sent it, cleaned: `refused` must be a boolean, kinds are kept only when they are
- * screen kinds, and field names only when the worker door could have written them. A refusal stays a refusal whatever is dropped.
+ * screen kinds, and field names only when a door could have written them (the worker's or the github plugin's). A refusal stays a refusal whatever is dropped.
  * Undefined when it is not a note, or says neither refused nor flagged.
  */
 export function parseScreenNote(v: unknown): ScreenNote | undefined {

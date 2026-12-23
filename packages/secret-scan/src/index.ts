@@ -172,5 +172,5 @@ export function looksLikeCredential(text: string): boolean {
 
 export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, screen } from './screen.ts';
 export type { ScreenEncoding, ScreenHit, ScreenKind, ScreenOptions, ScreenResult } from './screen.ts';
-export { MAX_NOTE_FIELDS, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, noteOf, parseScreenNote, refusalError, screenLine } from './note.ts';
+export { GITHUB_DOOR_FIELDS, MAX_NOTE_FIELDS, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, noteOf, parseScreenNote, refusalError, screenLine } from './note.ts';
 export type { ScreenNote } from './note.ts';

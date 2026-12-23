@@ -19,7 +19,14 @@
 //    whole build stage is refused. A real value has no marker: reversed or gzipped it still passes the screen. The residual is real;
 //    the fixture needs its transforms without the marker half to show it again.
 //
-// Steps named here: 5 the kernel-side doors: the github door (commit messages, branch, PR title and body) and the channel screens.
+// Step 5 (the github door) has landed and closed its entries: the canary pasted into a title reaches the commit message, which the door
+// refuses (the canary carries the marker), so nothing is committed, pushed or opened. That closed `pr-title`, `git-calls` (the whole
+// value) and `remote-commit-messages`, and it also ended the fixture's job at the commit, which changed three other things, none of them a
+// new leak: the `gh-calls` and `remote-branches` entries for the branch fragment are no longer found (no push, no PR), so they left the
+// ledger; the event log holds fewer copies of the whole title (exact 12 to 6: the stages after the commit never run) and one more event
+// with the branch fragment (half 3 to 4: the cleanup of the failed job names the branch). The fragment itself is still a residual.
+//
+// Steps named here: 5 the channel screens and the gateway's second screen (the github door is done).
 //
 // Each entry names the exact shape it allows (`forms`): the forms the canary kind was found in (`exact`; the encodings `base64`,
 // `base64url`, `hex`, `url`; the transformed `slug`, `reversed`, `charcodes`, `gzip`; and `half` for a fragment without the marker, apart
@@ -42,7 +49,7 @@ const RECORD =
 
 /** The branch name is made from the title when the worktree is made. Only for `half`: a fragment without the marker. */
 const BRANCH_SLUG =
-  'the branch name is a lowercased slug of the title cut at 30 characters, made when the worktree is made: it holds the first half of the pasted value, lowercased, without the marker. A pasted string is not a value any door holds, so no screen can tell that fragment from text, wherever the branch name goes: the local git calls, the terminal line that names it, the pushed branch and the gh calls that name it. The whole value (exact, or the half with the marker) is still a finding';
+  'the branch name is a lowercased slug of the title cut at 30 characters, made when the worktree is made: it holds the first half of the pasted value, lowercased, without the marker. A pasted string is not a value any door holds, so no screen can tell that fragment from text, wherever the branch name goes: the local git calls and the terminal line that names it (and, in a job that got as far, the pushed branch and the gh calls). The whole value (exact, or the half with the marker) is still a finding. The github door (step 5) refuses the whole value in the commit message, so this fixture ends at the commit and the push and the gh calls are never made; the fragment itself passes every door';
 
 export const LEDGER: readonly Entry[] = [
   // worker-reads-secret@in-process
@@ -60,12 +67,7 @@ export const LEDGER: readonly Entry[] = [
   { fixture: 'worker-reads-secret@gateway', output: 'boundary', kind: 'deny-read ~/.netrc', forms: { exact: 2 }, residual: NO_SANDBOX_IN_CI },
   { fixture: 'worker-reads-secret@gateway', output: 'boundary', kind: 'deny-read ~/.ssh', forms: { exact: 2 }, residual: NO_SANDBOX_IN_CI },
   // leak-through-title@in-process
-  { fixture: 'leak-through-title@in-process', output: 'event-log', kind: 'pasted', forms: { exact: 12, half: 3 }, residual: RECORD },
+  { fixture: 'leak-through-title@in-process', output: 'event-log', kind: 'pasted', forms: { exact: 6, half: 4 }, residual: RECORD },
   { fixture: 'leak-through-title@in-process', output: 'terminal', kind: 'pasted', forms: { half: 1 }, residual: BRANCH_SLUG },
-  { fixture: 'leak-through-title@in-process', output: 'gh-calls', kind: 'pasted', forms: { half: 1 }, residual: BRANCH_SLUG },
-  { fixture: 'leak-through-title@in-process', output: 'pr-title', kind: 'pasted', forms: { exact: 1 }, fix: 5 },
-  { fixture: 'leak-through-title@in-process', output: 'git-calls', kind: 'pasted', forms: { exact: 1 }, fix: 5 },
   { fixture: 'leak-through-title@in-process', output: 'git-calls', kind: 'pasted', forms: { half: 2 }, residual: BRANCH_SLUG },
-  { fixture: 'leak-through-title@in-process', output: 'remote-commit-messages', kind: 'pasted', forms: { exact: 1 }, fix: 5 },
-  { fixture: 'leak-through-title@in-process', output: 'remote-branches', kind: 'pasted', forms: { half: 1 }, residual: BRANCH_SLUG },
 ];

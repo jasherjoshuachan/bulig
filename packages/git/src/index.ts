@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { GitDirError, isWithin, readPin, sameGitDir, type GitPin } from './pin.ts';
 
 export { GitDirError, isWithin, layoutRepo, readGitDir, type GitDirProblem, type GitPin } from './pin.ts';
+export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, stageChanges, type StageChanges } from './changes.ts';
 
 // THE way the kernel runs git. Every git command the kernel's plugins run (the github plugin's worktrees, commits, pushes; the worker
 // gateway's patches) is built here, so one list says what a repository's own config and the environment may not change. This module

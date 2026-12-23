@@ -557,7 +557,10 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
       for (const [hay, map] of views) {
         // The edge of a hit is grown out to its run, so the next search starts at the end of that run, not at the end of the needle:
         // every character is then read a bounded number of times, and a long hostile run costs one pass, not one pass per hit.
-        const edge = n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? /[A-Za-z0-9+/=_-]/ : undefined;
+        // In the line-breaks-removed view the run is the base64 alphabet only: a `\S` edge there would run across what were line breaks
+        // and blank the next line's words. The plain marker keeps `\S`, and so does a marker form found in the text as it is.
+        const b64 = /[A-Za-z0-9+/=_-]/;
+        const edge = map && n.encoding === 'base64' ? b64 : n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? b64 : undefined;
         let reach = 0;
         for (let at = hay.indexOf(n.text); at !== -1; at = hay.indexOf(n.text, Math.max(reach, at + n.text.length))) {
           let from = at;

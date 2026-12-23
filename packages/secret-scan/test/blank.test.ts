@@ -177,6 +177,22 @@ describe('base64 wrapped at a column is still found (the default of GNU base64 i
     }
   });
 
+  it('a wrapped base64 marker blanks the base64 only: the words on the next line stay', () => {
+    for (const form of ['base64', 'base64url'] as const) {
+      for (let pad = 0; pad < 80; pad++) {
+        const wrapped = wrap(Buffer.from(`${'.'.repeat(pad)}${value}`).toString(form), 76, '\n');
+        const label = `${form} pad ${pad}`;
+        // The next line opens with a character that is not base64, so it cannot be read as the blob's last wrapped line.
+        expect(blankOutput(`mail:\n${wrapped}\n(see below) and more words`, {}).text, label).toBe(`mail:\n${BLANK}\n(see below) and more words`);
+        expect(blankOutput(`mail:\n${wrapped}\n. bye`, {}).text, label).toBe(`mail:\n${BLANK}\n. bye`);
+      }
+    }
+  });
+
+  it('the plain marker still blanks its whole run of non-space characters', () => {
+    expect(blankOutput(`a ghp_${CANARY_MARKER}Qz7.tail-of-it b`, {}).text).toBe(`a ${BLANK} b`);
+  });
+
   it('wrapped base64 inside invalid UTF-8 bytes is found by the byte screen', () => {
     const wrapped = wrap(Buffer.from(`..${value}`).toString('base64'), 76, '\n');
     const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(wrapped), Buffer.from([0xff])]);

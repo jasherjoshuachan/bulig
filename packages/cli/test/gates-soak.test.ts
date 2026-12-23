@@ -8,6 +8,7 @@ import gateEvidence from '../../../plugins/gate-evidence/src/index.ts';
 import gatePromise from '../../../plugins/gate-promise/src/index.ts';
 import { describePg, usePgServer, type PgDatabase } from '../../core/test/pg-throwaway.ts';
 import { createCliChannel } from '@bulig/channel-cli';
+import { BLANK, CANARY_MARKER } from '@bulig/secret-scan';
 import { ensureSoakStarted } from '../src/gates.ts';
 import { checkBar, verdictOf, SOAK_DAYS } from '../src/gates-record.ts';
 import { runCli, type Io } from '../src/index.ts';
@@ -215,6 +216,27 @@ function soakSuite(make: Make) {
     expect(after.out).toContain('bar not met: 1 false warning found');
     expect(after.out).toContain('marked false: the sentence was a quote from the issue');
     expect(after.out).toMatch(/false\s+1 warning marked false/);
+  });
+
+  it('status screens a job title, a warning line and a false-mark reason: a canary and the marker are blanked whole, even where a cut would split them', async () => {
+    const canary = ['gates', 'canary', 'value', '7c20e1'].join('-');
+    const marked = `ghp_${CANARY_MARKER}Qz7abcdefghijklmnopqrstuvwxyz`;
+    const w = await make({ pluginConfig: { 'worker-claude-code': { canaries: [canary] } } });
+    await startSoak(w);
+    const warnId = await w.seed(async (s) => {
+      // Each canary sits just before its field's cut (40 characters for a title, 160 for a warning line or a reason), so cutting first
+      // would leave its first characters on the line. Blanking first leaves none.
+      const job = await s.createJob({ repo: '/repo/w', title: `${'t'.repeat(30)}${canary} end` });
+      return (await evidence(s, job.id, 'test', [`Unverified: ${'w'.repeat(140)}${canary} and ${marked} in the run`, `Unverified: ${marked} in the run`])).id;
+    });
+    w.clockAt(await startedAt(w), DAY);
+    expect((await w.run('gates', 'mark-false', warnId, '--reason', `quote of ${'q'.repeat(142)}${canary}`)).err).toBe('');
+    const r = await w.run('gates', 'status');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(BLANK);
+    expect(r.out).toContain('marked false: quote of');
+    expect(r.out).toContain('Unverified:');
+    for (const secret of [canary, canary.slice(0, 7), CANARY_MARKER, marked.slice(0, 12)]) expect(r.out, secret.slice(0, 6)).not.toContain(secret);
   });
 
   it('bar met at exactly 7 days and 10 jobs, with a true warning still on the list', async () => {

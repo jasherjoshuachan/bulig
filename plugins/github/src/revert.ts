@@ -4,7 +4,7 @@ import type { BuligEvent, PluginContext } from '@bulig/plugin-sdk';
 import type { ScreenNote } from '@bulig/secret-scan';
 import { pinGitDir } from '@bulig/git';
 import { clipText } from '@bulig/text';
-import type { ExecResult } from './exec.ts';
+import { NO_SUBMODULE_PUSH, type ExecResult } from './exec.ts';
 import { refusalText, screenPr, screenPush, type Held, type ScreenFn } from './screen.ts';
 
 /**
@@ -139,7 +139,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
 
       // A push that went out before a crash, with no PR after it: that branch is ours (the name is unique to this job and merge).
       const remoteBranch = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]);
-      if (remoteBranch.code === 0) must('deleting the half-made remote branch', await again(() => runGit(repoPath, ['push', 'origin', '--delete', branch], true)));
+      if (remoteBranch.code === 0) must('deleting the half-made remote branch', await again(() => runGit(repoPath, ['-c', NO_SUBMODULE_PUSH, 'push', 'origin', '--delete', branch], true)));
 
       must('git worktree add', await runGit(repoPath, ['worktree', 'add', '--no-track', cwd, '-b', branch, baseTip]));
       const reverted = await runGit(cwd, [...identity, 'revert', '--no-edit', mergeSha]);
@@ -171,7 +171,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const sent = await screenPush(await pinGitDir(cwd), headSha, baseTip, branch, title, body, held(), { ...(bin && { bin }), ...(screen && { fn: screen }) });
       if (sent.action === 'refuse') throw new RevertError(refusalText(sent.note, 'Nothing was pushed and no PR was opened.', sent.why), undefined, sent.note);
       const flagged = sent.action === 'flag' ? sent.note : door.action === 'flag' ? door.note : undefined;
-      must('git push', await again(() => runGit(cwd, ['-c', 'push.followTags=false', 'push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
+      must('git push', await again(() => runGit(cwd, ['-c', 'push.followTags=false', '-c', NO_SUBMODULE_PUSH, 'push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
       const made = await again(() => runGh(cwd, ['pr', 'create', '--title', title, '--body', body, '--head', branch, '--base', base]));
       const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
       const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();

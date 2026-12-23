@@ -4,7 +4,7 @@ import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '
 import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
 import { readCredential } from '@bulig/credentials';
 import { DROPPED_ENV as GH_DROPPED_ENV, GitDirError, gitConfigEnv, kernelGit, pinGitDir, pinnedConfig, type GitPin } from '@bulig/git';
-import { exec, type ExecResult } from './exec.ts';
+import { exec, NO_SUBMODULE_PUSH, type ExecResult } from './exec.ts';
 import { onDeployRequested } from './deploy.ts';
 import { onRevertRequested } from './revert.ts';
 import { clipText } from '@bulig/text';
@@ -754,7 +754,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
             'Nothing was pushed and no PR was opened.',
           );
           // followTags off: a tag the stage made, with its message, must not ride along if the operator's own config would send tags.
-          must('git push', await again(() => runGit(pin, ['-c', 'push.followTags=false', 'push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
+          must('git push', await again(() => runGit(pin, ['-c', 'push.followTags=false', '-c', NO_SUBMODULE_PUSH, 'push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
           await runGit(pin, ['branch', '--set-upstream-to', `origin/${branch}`, branch]); // for people who use the folder; the push does not depend on it
           const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
           if (cfg.baseBranch) create.push('--base', cfg.baseBranch);
@@ -794,7 +794,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         // Never delete the branch the PR merged into, whatever the worktree says it is on.
         if (branch && branch !== 'HEAD' && branch !== base) {
           await runGit(repoPath, ['branch', '-D', branch]);
-          await runGit(repoPath, ['push', 'origin', '--delete', branch], true); // already gone is fine
+          await runGit(repoPath, ['-c', NO_SUBMODULE_PUSH, 'push', 'origin', '--delete', branch], true); // already gone is fine
         }
         await runGit(repoPath, ['fetch', '--prune'], true);
       };

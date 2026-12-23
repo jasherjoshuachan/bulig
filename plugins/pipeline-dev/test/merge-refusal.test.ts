@@ -12,6 +12,10 @@ import github from '../../github/src/index.ts';
 import pipeline from '../src/index.ts';
 import { fakeWorker, logger, settle } from './harness.ts';
 
+// Each wait covers whole pipeline steps run with real git processes. On a loaded machine (many test runs at once) 15 s was not
+// enough. It stays under the 60 s test timeout, so one slow step still fails with its own name.
+const SLOW = 45_000;
+
 const FAKE_GH = fileURLToPath(new URL('../../github/test/fixtures/fake-gh.mjs', import.meta.url));
 beforeAll(() => chmodSync(FAKE_GH, 0o755));
 
@@ -86,7 +90,7 @@ async function rig(ghConfig: Record<string, unknown> = {}) {
       .filter((d): d is string => typeof d === 'string' && d.startsWith(`ap:${jobId}:${kind}:`));
   // Tap Approve on the nth card of that kind, as the person would.
   const approve = async (jobId: string, kind: 'plan' | 'merge', nth: number) => {
-    await until(() => approveButtons(jobId, kind).length >= nth, `${kind} card ${nth}`, 15000);
+    await until(() => approveButtons(jobId, kind).length >= nth, `${kind} card ${nth}`, SLOW);
     fake.press(CHAT, 1, 'card', approveButtons(jobId, kind)[nth - 1]!);
   };
   return { k, repo, fake, setState, calls, cards, approve, approveButtons };
@@ -102,7 +106,7 @@ describe('checks before the merge card', () => {
     await settle(r.k);
 
     await r.approve(job.id, 'plan', 1);
-    await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', 15000);
+    await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', SLOW);
 
     // The person was never asked to merge, and nothing was merged.
     await new Promise((res) => setTimeout(res, 300));
@@ -123,14 +127,18 @@ describe('checks before the merge card', () => {
     expect(feedback[1]).toContain('- Typecheck & build: https://example.test/runs/9');
     expect(feedback[1]).toContain('CI runs on the pull request merged with the latest base branch');
 
-    // The reason reached Telegram, with the check name and the link.
-    const said = r.fake.texts(CHAT).filter((t) => t.includes('job failed') && t.includes('Typecheck & build'));
+    // The reason reached Telegram, with the check name and the link. The message is sent after the job is marked failed, so wait for
+    // it: a fixed pause loses the race on a busy machine.
+    const failedLine = () => r.fake.texts(CHAT).filter((t) => t.includes('job failed') && t.includes('Typecheck & build'));
+    await until(() => failedLine().length > 0, 'the failure in Telegram', SLOW);
+    await new Promise((res) => setTimeout(res, 300)); // then check nothing else came
+    const said = failedLine();
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('checks still failing after 2 build attempts: checks failing: Typecheck & build');
     expect(said[0]).toContain('https://example.test/runs/9');
 
     // The worktree and branch are gone.
-    await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', 15000);
+    await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', SLOW);
     expect(existsSync(join(r.repo, '.worktrees', job.id))).toBe(false);
     expect(git(r.repo, 'branch', '--list', 'bulig/*')).toBe('');
   });
@@ -146,7 +154,7 @@ describe('checks before the merge card', () => {
 
     await r.approve(job.id, 'plan', 1);
     await r.approve(job.id, 'merge', 1);
-    await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', 15000);
+    await until(async () => (await r.k.jobs.get(job.id))!.status === 'failed', 'the job to fail', SLOW);
 
     await new Promise((res) => setTimeout(res, 300));
     expect(r.cards('merge')).toHaveLength(1);
@@ -155,7 +163,11 @@ describe('checks before the merge card', () => {
     expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused')).toBe(false);
     expect(mergeCalls(r)).toHaveLength(0);
 
-    const said = r.fake.texts(CHAT).filter((t) => t.includes('Typecheck & build') && !t.includes('approval needed'));
+    // Sent after the job is marked failed: wait for it, then check nothing else came.
+    const failedLine = () => r.fake.texts(CHAT).filter((t) => t.includes('Typecheck & build') && !t.includes('approval needed'));
+    await until(() => failedLine().length > 0, 'the failure in Telegram', SLOW);
+    await new Promise((res) => setTimeout(res, 300));
+    const said = failedLine();
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.');
     expect(said[0]).toContain('https://example.test/runs/9');
@@ -164,7 +176,7 @@ describe('checks before the merge card', () => {
     expect(stages.filter((s) => s.name === 'approve-merge')).toHaveLength(1);
     expect(stages.at(-1)).toMatchObject({ name: 'merge', status: 'failed' });
     expect(JSON.stringify(stages.at(-1)!.output)).toContain('checks failing: Typecheck & build');
-    await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', 15000);
+    await until(async () => (await r.k.history(job.id)).some((e) => e.type === 'worktree.cleaned'), 'the cleanup', SLOW);
     expect(existsSync(join(r.repo, '.worktrees', job.id))).toBe(false);
   });
 
@@ -177,7 +189,7 @@ describe('checks before the merge card', () => {
 
     await r.approve(job.id, 'plan', 1);
     await r.approve(job.id, 'merge', 1);
-    await until(async () => (await r.k.jobs.get(job.id))!.status === 'done', 'the job to finish', 15000);
+    await until(async () => (await r.k.jobs.get(job.id))!.status === 'done', 'the job to finish', SLOW);
     expect(r.cards('merge')).toHaveLength(1);
     expect(mergeCalls(r)).toHaveLength(1);
     expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused' || e.type === 'merge.failed' || e.type === 'checks.failed')).toBe(false);

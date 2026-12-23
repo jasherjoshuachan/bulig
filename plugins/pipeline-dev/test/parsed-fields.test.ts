@@ -41,7 +41,7 @@ const EXPECTED: Record<string, Expected> = {
   'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 4, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
   'plugins/gate-promise/src/promises.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: promise patterns built from fixed pieces, not from text' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseScopeBlock': { n: 1, why: 'SCOPE: the one caller' },
-  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the one caller' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the caller that decides (the Telegram progress line is the other caller, display only)' },
   'plugins/gate-evidence/src/index.ts :: call-with-text :: findClaims': { n: 1, why: 'CLAIMS: the evidence gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: findPromises': { n: 1, why: 'CLAIMS: the promise gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: citedJobs': { n: 1, why: 'CLAIMS: the promise gate, judging an id against live jobs' },

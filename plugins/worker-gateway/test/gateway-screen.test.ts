@@ -9,7 +9,7 @@ import { ADAPTERS, addWorktree, bootGateway, makeDriver, makeWorld, post, sleep,
 /**
  * The gateway's screen (ADR 0017 point 5, order of work step 5): the second door, on receipt. The kernel side holds none of the
  * worker's values, so it looks for the canary marker (refuse) and the shape rules (flag). A refusal keeps kinds and places only: no
- * text and no patch. A result that is already a refusal passes through unchanged.
+ * text and no patch. A result that is already a refusal is screened too, and its free text is never kept: the gateway writes it.
  */
 const VALUE = `plain-0123456789abcdef-${CANARY_MARKER}`;
 const JWT = ['eyJhbGciOiJub25lIn0', 'eyJzdWIiOiJ4eXp6eSIsIm5hbWUiOiJBYmMifQ', 'c2lnbmF0dXJlMTIzNDU2'].join('.');
@@ -74,11 +74,13 @@ describe('screenResult: what the gateway finds', () => {
     expect(screenResult(req, (() => 'nope') as never)).toEqual({ refused: true, kinds: [], fields: [], unchecked: true });
   });
 
-  it('does not screen a result that is already a refusal, and it passes through as the worker sent it', () => {
+  it('screens a result that is already a refusal, error text included', () => {
     const refusal = { refused: true as const, kinds: ['known-value' as const], fields: ['result'] };
-    const req = asRequest({ outcome: 'failed', output: { error: 'refused by the worker’s screen: known-value in result. Nothing the stage wrote was sent.', screen: refusal } });
-    expect(screenResult(req, () => { throw new Error('must not run'); })).toBeUndefined();
-    expect(noteFor(req, undefined)).toEqual(refusal);
+    const req = asRequest({ outcome: 'failed', output: { error: `refused: ${VALUE}`, screen: refusal } });
+    expect(screenResult(req)).toEqual({ refused: true, kinds: ['canary-marker'], fields: ['error'] });
+    const clean = asRequest({ outcome: 'failed', output: { error: 'refused by the screen', screen: refusal } });
+    expect(screenResult(clean)).toBeUndefined();
+    expect(noteFor(clean, undefined)).toEqual(refusal);
   });
 
   it('adds its flag to the worker’s, and a refusal stands alone', () => {
@@ -158,13 +160,26 @@ describe('the gateway on receipt of a result', () => {
     expect(r.ended()!.payload).toMatchObject({ result, screen: { refused: false, flagged: true, kinds: ['jwt', 'random-string'], fields: ['changes.added[]', 'result'] } });
   });
 
-  it('carries a worker’s refusal through unchanged, even though the screen would refuse nothing in it', async () => {
-    const r = await start({ hooks: { screen: () => { throw new Error('the screen must not run on a refusal'); } } });
+  it('keeps a worker’s refusal note but writes the refusal text itself, dropping the worker’s free text', async () => {
+    const r = await start({});
     const got = await r.claim('plan', 'readonly');
     const refusal = { refused: true, kinds: ['known-value'], fields: ['result'] };
-    expect((await r.send(got, { outcome: 'failed', output: { error: 'refused by the screen', screen: refusal } })).status).toBe(200);
+    expect((await r.send(got, { outcome: 'failed', output: { error: 'refused by the screen, and also some free words', screen: refusal } })).status).toBe(200);
     await waitFor(() => r.ended() !== undefined);
-    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: 'refused by the screen', screen: refusal, workerId: 'mac' });
+    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError(refusal as never), screen: refusal, workerId: 'mac' });
+    expect(JSON.stringify(r.driver.events)).not.toContain('free words');
+  });
+
+  it('a refusal whose error carries the marker never reaches the event log', async () => {
+    const r = await start({});
+    const got = await r.claim('plan', 'readonly');
+    const refusal = { refused: true, kinds: ['known-value'], fields: ['result'] };
+    expect((await r.send(got, { outcome: 'failed', output: { error: `refused: ${VALUE}`, screen: refusal } })).status).toBe(200);
+    await waitFor(() => r.ended() !== undefined);
+    expect(r.ended()!.type).toBe('stage.failed');
+    expect(r.ended()!.payload).toEqual({ stage: 'plan', error: refusalError({ refused: true, kinds: ['canary-marker'], fields: ['error'] }), screen: { refused: true, kinds: ['canary-marker'], fields: ['error'] }, workerId: 'mac' });
+    expect(JSON.stringify(r.driver.events)).not.toContain(CANARY_MARKER);
+    expect(JSON.stringify(r.driver.events)).not.toContain('plain-0123456789abcdef');
   });
 
   it('passes a clean result and a clean patch as they came: no note, same result, same evidence, the patch applied', async () => {

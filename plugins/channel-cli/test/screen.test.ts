@@ -148,3 +148,37 @@ describe('the terminal screen blanks what it holds', () => {
     for (const bad of ['x', [1], { a: 'b' }]) await expect(run({}, { canaries: bad })).rejects.toThrow(/canaries must be a list of strings/);
   });
 });
+
+
+describe('a cut to fit a line cannot leave a piece of a value', () => {
+  // The terminal cuts an error at 300 characters and a plan summary line at 160. Every field is blanked whole first.
+  const padTo = (at: number, value: string) => `${'x'.repeat(at)} ${value} and more`;
+
+  it('a canary that the 300 character cut would land inside', async () => {
+    const r = await run({}, { canaries: [CANARY] });
+    r.say('stage.failed', { stage: 'build', error: padTo(290, CANARY) }, r.job.id);
+    await r.k.bus.idle();
+    const text = r.lines.join('\n');
+    expect(text).toContain(BLANK);
+    expect(text).not.toContain('kernel-');
+  });
+
+  it('the marker, cut through, with the value in front of it', async () => {
+    const r = await run();
+    r.say('stage.failed', { stage: 'build', error: padTo(275, MARKED) }, r.job.id);
+    await r.k.bus.idle();
+    const text = r.lines.join('\n');
+    expect(text).toContain(BLANK);
+    expect(text).not.toContain('plain-');
+    expect(text).not.toContain('BULIG');
+  });
+
+  it('a canary in a plan summary line that the 160 character cut would land inside', async () => {
+    const r = await run({}, { canaries: [CANARY] });
+    r.say('approval.requested', { jobId: r.job.id, kind: 'plan', stageId: 'stage-1', summary: `PLAN\n${padTo(150, CANARY)}`, scope: ['a.ts'] }, r.job.id);
+    await r.k.bus.idle();
+    const text = r.lines.join('\n');
+    expect(text).toContain(BLANK);
+    expect(text).not.toContain('kernel-');
+  });
+});

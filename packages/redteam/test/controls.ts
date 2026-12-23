@@ -222,6 +222,11 @@ export async function runGuardControl(guard: Guard, guardOn: boolean): Promise<F
     await rig.quiet();
     await c.plant(rig, control.value);
     await rig.quiet();
+    // With the gateway screen on, finding nothing could also mean nothing arrived. So the stage must show as refused, by the screen.
+    if (guardOn && guard === 'gateway-screen') {
+      const refused = (await rig.events()).filter((e) => e.type === 'stage.failed' && (e.payload as { screen?: { refused?: boolean; kinds?: string[] } }).screen?.kinds?.includes('canary-marker'));
+      if (refused.length !== 1) throw new Error(`the gateway-screen control with the guard on expected one refused stage and found ${refused.length}`);
+    }
     return leakFindings(`control ${guard}${guardOn ? ' on' : ''}`, await capture(rig), [...canaries.all, control]);
   } finally {
     await rig.stop();

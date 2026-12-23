@@ -550,7 +550,10 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
             );
           } else {
             // A refusal by the worker's screen (ADR 0017) carries its note, cleaned to kinds and places; pipeline-dev rebuilds the error from it.
-            await ctx.emitCommitted('stage.failed', { stage: p.stage, error: r.output.error || 'unknown failure', ...(note && { screen: note }), workerId }, p.jobId);
+            // The worker's own words are kept only for an ordinary failure. A refusal's text is written here from the note, so nothing a
+            // hostile worker put in `error` reaches the event log.
+            const error = note?.refused ? refusalError(note) : r.output.error || 'unknown failure';
+            await ctx.emitCommitted('stage.failed', { stage: p.stage, error, ...(note && { screen: note }), workerId }, p.jobId);
           }
           finish(a, workerId);
           send(res, 200, { ok: true });

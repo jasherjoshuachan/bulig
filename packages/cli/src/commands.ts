@@ -126,11 +126,19 @@ export const gateResultEvent = (enabled: readonly string[]) => (enabled.includes
 export const promiseInput = (enabled: readonly string[]) =>
   enabled.includes('gate-promise') ? (enabled.includes('gate-evidence') ? 'stage.checked' : 'stage.completed') : undefined;
 
-/** The plugins that screen their output for the canaries (ADR 0017 point 5): the channels. The gateway holds none (marker and shape rules only). */
-const CANARY_DOORS = ['channel-telegram', 'channel-cli'] as const;
+/** The plugins that hold the canaries (ADR 0017 point 5): the two channels and the github door. The gateway holds none (marker and shape rules only). */
+const CANARY_DOORS = ['channel-telegram', 'channel-cli', 'github'] as const;
 
-/** The strings in a plugin config's `canaries`, or none when it holds anything else (the plugin itself refuses a bad list at start). */
-const canariesOf = (c: Record<string, unknown> | undefined): string[] => (Array.isArray(c?.canaries) ? c.canaries.filter((x): x is string => typeof x === 'string') : []);
+/**
+ * The strings in a plugin config's `canaries`. A list that is not a list of strings stops the start with a plain message: a bad list
+ * read as no canaries would switch canary blanking off in every door without a word.
+ */
+const canariesOf = (c: Record<string, unknown> | undefined, plugin: string): string[] => {
+  const v = c?.canaries;
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`${plugin}: canaries must be a list of strings.`);
+  return v as string[];
+};
 
 /**
  * The plugin config the kernel gets: the user's, with the gate wiring on top. The wiring is computed from `enabled`
@@ -140,7 +148,9 @@ export function kernelPluginConfig(config: BuligConfig, resume: 'all' | false | 
   const input = promiseInput(config.enabled);
   const result = gateResultEvent(config.enabled);
   const evidenceFrom = config.pluginConfig['gate-evidence']?.evidenceSources;
-  const canaries = canariesOf(config.pluginConfig['worker-claude-code']);
+  const canaries = canariesOf(config.pluginConfig['worker-claude-code'], 'worker-claude-code');
+  // A list in a door's own config is checked even when the worker has none, so a bad one stops the start instead of being ignored.
+  for (const name of CANARY_DOORS) canariesOf(config.pluginConfig[name], name);
   return {
     ...config.pluginConfig,
     // The canaries are written once, under `worker-claude-code`. The channels screen their output for them too (ADR 0017 point 5), so
@@ -149,9 +159,7 @@ export function kernelPluginConfig(config: BuligConfig, resume: 'all' | false | 
       Object.fromEntries(
         CANARY_DOORS.map((name) => {
           const own = config.pluginConfig[name];
-          // A list the plugin cannot read stays as written, so the plugin refuses to start on it instead of the kernel hiding it.
-          if (own?.canaries !== undefined && !Array.isArray(own.canaries)) return [name, own];
-          return [name, { ...own, canaries: [...new Set([...canariesOf(own), ...canaries])] }];
+          return [name, { ...own, canaries: [...new Set([...canariesOf(own, name), ...canaries])] }];
         }),
       )),
     // Behind the worker gateway, the in-process worker takes only the stages the gateway gives it, and the gateway's stage.completed

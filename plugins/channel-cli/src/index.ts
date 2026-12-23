@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
-import { UNCHECKED_TEXT, blankOutput, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
@@ -178,20 +178,31 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       // ADR 0017 point 5, the output door: the kernel's canaries (from the `canaries` of the worker-claude-code config, which `bulig`
       // copies here) and the canary marker. A hit is blanked in place and the line still prints. This side holds no token of its own.
       const heldHere: BlankOptions = { canaries: (canaries as string[] | undefined) ?? [] };
+      /** One text with every hit blanked, not yet cut. A failing screen holds the text back whole. */
+      const blankWhole = (text: string): BlankResult => {
+        try {
+          return (opts.screen || blankOutput)(text, heldHere);
+        } catch {
+          return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
+        }
+      };
       const show = (e: BuligEvent) => {
         if (opts.onlyJob && e.jobId !== opts.onlyJob) return;
-        const lines = format(e) ?? [];
+        // Every field is blanked whole, before format() cuts any of them to fit a line: a cut inside a value would leave a piece of
+        // it that no rule can find. The finished lines are screened again below.
+        let warned: BlankResult | undefined;
+        const pre = opts.screen === false ? e : { ...e, payload: mapStrings(e.payload, (t) => {
+          const r = blankWhole(t);
+          if (r.blanked) warned = r;
+          return r.text;
+        }) };
+        const lines = format(pre) ?? [];
+        if (warned) c.log.warn((warned as BlankResult).unchecked ? 'channel-cli: the screen could not check an output field, so it was held back whole' : 'channel-cli: blanked a held value in the output');
         if (lines.length === 0) return;
         if (opts.screen === false) return void lines.forEach((l) => write(l));
         // The lines are screened as one text, so a value that runs over a line break is still found. A text with no hit is written
         // exactly as it was, line for line.
-        let r: BlankResult;
-        try {
-          r = (opts.screen ?? blankOutput)(lines.join('\n'), heldHere);
-        } catch {
-          // A screen that fails cannot say the text is clean, so the lines are held back whole and the person is told so.
-          r = { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
-        }
+        const r = blankWhole(lines.join('\n'));
         if (!r.blanked) return void lines.forEach((l) => write(l));
         c.log.warn(r.unchecked ? 'channel-cli: the screen could not check an output line, so it was held back whole' : 'channel-cli: blanked a held value in the output');
         for (const l of r.text.split('\n')) write(l);

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
-import { UNCHECKED_TEXT, blankOutput, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
@@ -507,8 +507,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // ADR 0017 point 5, the output door: what this side holds is the bot token, the kernel's canaries and the canary marker. A hit is
       // blanked in place, so the message still goes out and the person sees that something was held back. Never logged: only that it was.
       const heldHere: BlankOptions = { known: [token], canaries: (canaries as string[] | undefined) ?? [] };
-      const shown = (text: string): string => {
-        if (options.screen === false) return clip(text);
+      /** The text with every hit blanked, not yet cut. */
+      const blankText = (text: string): string => {
+        if (options.screen === false) return text;
         let r: BlankResult;
         try {
           r = (options.screen ?? blankOutput)(text, heldHere);
@@ -517,8 +518,12 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           r = { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
         }
         if (r.blanked) ctx.log.warn(r.unchecked ? 'channel-telegram: the screen could not check an outgoing message, so it was held back whole' : 'channel-telegram: blanked a held value in an outgoing message');
-        return clip(r.text);
+        return r.text;
       };
+      /** Every string of a payload blanked whole, before any field is cut to fit a line (a cut inside a value would leave a piece). */
+      const blankAll = <T,>(v: T): T => mapStrings(v, blankText);
+      /** The last screen, on the finished message, then the cut to fit. */
+      const shown = (text: string): string => clip(blankText(text));
 
       const sleep = options.sleep ?? defaultSleep;
       const base = {
@@ -578,14 +583,14 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (!wait) return;
           clearTimeout(wait.timer);
           memoryWaits.delete(p.ref as string);
-          say([wait.chat], memoryReply(e.type, p, wait.asked));
+          say([wait.chat], memoryReply(e.type, blankAll(p), wait.asked));
         });
       }
 
       // A monitor check changed state (ADR 0016 point 7): one short line to every allowed chat. Believed only from the monitor plugin.
       ctx.on(MONITOR_EVENT, (e) => {
         if (e.source !== MONITOR_PLUGIN) return;
-        const line = monitorLine(e.payload);
+        const line = monitorLine(blankAll(e.payload));
         if (line) say(allowed, line);
         else ctx.log.warn('channel-telegram: a monitor.changed event did not have the shape the monitor gives it, so it was not posted');
       });
@@ -594,7 +599,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         ctx.on(pattern, (e) => {
           if (e.type === 'kernel.started') return queueResend();
           if (e.type === 'approval.requested') return askForApproval(e);
-          const line = progressLine(e);
+          const line = progressLine({ ...e, payload: blankAll(e.payload) });
           if (line) sayJob(e.jobId, line);
         });
       }
@@ -632,7 +637,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
        * Send an approval card to every chat it is meant for. True only if every chat got the card with its buttons. A chat
        * that did not is logged, and the card is sent again later (see resendCards), to every chat.
        */
-      async function deliverCard(jobId: string, p: Record<string, unknown>): Promise<boolean> {
+      async function deliverCard(jobId: string, raw: Record<string, unknown>): Promise<boolean> {
+        const p = blankAll(raw);
         const kind = String(p.kind);
         const stageId = String(p.stageId);
         const head = [`[${short(jobId)}] approval needed: ${kind}`];
@@ -679,7 +685,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             all = false;
             ctx.log.warn(`channel-telegram: scope list did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
             await api
-              .call('sendMessage', { chat_id, text: `[${short(jobId)}] approval needed: ${kind}, but the list of files could not be sent, so there are no buttons yet. It will be sent again.` })
+              .call('sendMessage', { chat_id, text: shown(`[${short(jobId)}] approval needed: ${kind}, but the list of files could not be sent, so there are no buttons yet. It will be sent again.`) })
               .catch(() => undefined);
             continue;
           }
@@ -891,7 +897,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const waiting = await waitingFor(job);
         const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(job.title, 200), job.repo];
         if (waiting) lines.push(`Waiting for your ${waiting}.`);
-        const eyes = eyesOutcome(await ctx.jobs.stages(job.id));
+        const eyes = eyesOutcome(blankAll(await ctx.jobs.stages(job.id)));
         if (eyes) lines.push(eyes);
         say([chat], lines.join('\n'));
         // A person who cannot find the card gets it again here, with buttons for the stage that is open now.

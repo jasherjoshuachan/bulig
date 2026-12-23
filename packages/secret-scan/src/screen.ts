@@ -536,3 +536,17 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
     return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
   }
 }
+
+/**
+ * `value` with `fn` applied to every string in it: strings, arrays and plain objects, to a bounded depth (anything deeper or of
+ * another kind is left as it is). Keys are kept. For an output door that cuts fields to fit (a line of 300 characters): the door
+ * blanks every field whole first, with this, so a cut can never land inside a value and leave a piece of it.
+ */
+export function mapStrings<T>(value: T, fn: (text: string) => string, depth = 0): T {
+  if (typeof value === 'string') return fn(value) as T;
+  if (depth >= 24 || typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) return value.map((x) => mapStrings(x, fn, depth + 1)) as T;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, fn, depth + 1)])) as T;
+}

@@ -112,3 +112,34 @@ describe('the Telegram screen blanks what it holds', () => {
     }
   });
 });
+
+
+describe('a cut to fit a line cannot leave a piece of a value', () => {
+  // The failure line cuts the error at 300 characters. Every field is blanked whole first, so a cut never lands inside a value.
+  const padTo = (at: number, value: string) => `${'x'.repeat(at)} ${value} and more`;
+
+  it('a known value (the bot token) that the cut would land inside', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
+    b.d.ctx.emit('stage.failed', { stage: 'build', error: padTo(290, fake.token) }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('FAILED')), 'the failure line');
+    const text = fake.texts(CHAT).find((t) => t.includes('FAILED'))!;
+    expect(text).toContain(BLANK);
+    expect(text).not.toContain(fake.token.slice(0, 8));
+  });
+
+  it('a canary from the config that the cut would land inside', async () => {
+    const r = await failedStage({ canaries: [CANARY] }, padTo(290, CANARY));
+    expect(r.text).toContain(BLANK);
+    expect(r.text).not.toContain('kernel-');
+  });
+
+  it('the marker, cut through, with the value in front of it', async () => {
+    // The marker starts 23 characters into the value, so a cut 10 characters further on would have split it.
+    const r = await failedStage({}, padTo(275, MARKED));
+    expect(r.text).toContain(BLANK);
+    expect(r.text).not.toContain('plain-');
+    expect(r.text).not.toContain('BULIG');
+  });
+});

@@ -5,7 +5,8 @@
  *  - the canary marker: the stage fails closed and only a refusal note is kept (kinds and places, no text, no patch);
  *  - only a shape rule: the result goes on, with a flag the next card shows, merged with any flag the worker sent;
  *  - a screen that throws: a refusal, since nothing can then say the result is clean.
- * A result that is already a refusal is not screened again: it holds no text and no patch (the wire schema sees to that).
+ * A result that is already a refusal is screened too: the wire schema keeps its result, evidence and patch out, but not its free-text
+ * `error`. The error is then never kept: the gateway writes the refusal text itself from the note (kinds and places only).
  *
  * The patch is read two ways. Its added lines get both rule sets, as the worker's screen reads them. The patch as bytes gets the
  * refusing rules only: its headers hold long paths and its binary parts hold long runs, which the shape rules would flag every time.
@@ -17,7 +18,6 @@ import type { ResultRequest } from './protocol.ts';
 
 /** The note for what this door found, or undefined when it found nothing. A refusal when the screen could not look. */
 export function screenResult(r: ResultRequest, fn: ScreenFn = defaultScreen): ScreenNote | undefined {
-  if (r.output.screen?.refused) return undefined; // already a refusal: nothing in it to screen, and it must pass unchanged
   try {
     const { result, error, sessionId, evidence, repoFacts } = r.output;
     const fields = [...GATEWAY_RESULT_FIELDS];

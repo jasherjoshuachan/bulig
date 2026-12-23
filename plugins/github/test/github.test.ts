@@ -3158,6 +3158,88 @@ describe('the github door', () => {
       expect(git(h.origin, 'cat-file', '-p', `refs/heads/${branch}:a.txt`)).not.toContain(CANARY);
     });
 
+    // A revert that needs a real 3-way merge of a.txt: the merge changed line 1, and a later commit on the base changed line 7. Git
+    // then reads the blobs (it does not for a revert that applies cleanly on the merge itself), so a replace ref on one is read.
+    const LINES = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7'];
+    const aTxt = (over: Record<number, string> = {}) => LINES.map((l, i) => over[i] ?? l).join('\n') + '\n';
+    const commitA = (h: H, text: string, message: string) => {
+      writeFileSync(join(h.repo, 'a.txt'), text);
+      git(h.repo, 'add', '-A');
+      git(h.repo, 'commit', '-m', message);
+      git(h.repo, 'push', 'origin', 'main');
+    };
+    const approved = async (h: H) => {
+      const st = await h.k.jobs.startStage(h.job.id, 'approve-revert');
+      await h.k.jobs.finishStage(st.id, 'passed', { approvedBy: 'test' });
+    };
+    /** Sets a.txt up, merges a change to line 1 (#7), then a change to line 7 on top. Returns the merge sha and the blob before it. */
+    const threeWay = async (h: H, before = aTxt()) => {
+      commitA(h, before, 'Lines');
+      commitA(h, before.replace('l1', 'L1'), 'Change line 1 (#7)');
+      const sha = git(h.repo, 'rev-parse', 'HEAD');
+      commitA(h, before.replace('l1', 'L1').replace('l7', 'L7'), 'Change line 7');
+      await approved(h);
+      return { sha, blob: git(h.repo, 'rev-parse', `${sha}^:a.txt`) };
+    };
+    const revertBranch = (h: H) => `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+
+    it('reads real objects in a revert that needs a 3-way merge, though a stage planted a replace ref on a blob it reads', async () => {
+      const h = await start();
+      const { sha, blob } = await threeWay(h);
+      // With replace refs on, git reads the blob before the merge as one with the canary on line 4 and writes that line into the revert.
+      const bad = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: h.repo, input: aTxt({ 3: `l4 ${CANARY}` }), encoding: 'utf8' }).trim();
+      git(h.repo, 'replace', '-f', blob, bad);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
+      // Line 1 is back, line 7 keeps the later change, and nothing else moved.
+      expect(git(h.origin, '--no-replace-objects', 'show', `refs/heads/${revertBranch(h)}:a.txt`)).toBe(aTxt({ 6: 'L7' }).trim());
+      expect(git(h.origin, '--no-replace-objects', 'cat-file', '-p', `refs/heads/${revertBranch(h)}:a.txt`)).not.toContain(CANARY);
+    });
+
+    it('refuses a revert that restores the canary from real objects: the objects the push sends are screened', async () => {
+      const h = await start();
+      // The canary is on line 4 before the merge; the merge removed it, so the revert puts it back. No replace ref is involved.
+      commitA(h, aTxt({ 3: `l4 ${CANARY}` }), 'Lines');
+      commitA(h, aTxt(), 'Drop the canary line (#7)');
+      const sha = git(h.repo, 'rev-parse', 'HEAD');
+      commitA(h, aTxt({ 6: 'L7' }), 'Change line 7');
+      await approved(h);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['canary']);
+      noValue(out, CANARY);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('puts -c push.recurseSubmodules=no on every push: the revert, the half-made branch delete, the PR push and the cleanup delete', async () => {
+      const wrapRoot = mkdtempSync(join(tmpdir(), 'bulig-wrap-'));
+      dirs.push(wrapRoot);
+      const log = join(wrapRoot, 'git-calls.log');
+      const bin = join(wrapRoot, 'git-wrapper.sh');
+      writeFileSync(bin, `#!/bin/sh\necho "$*" >> "${log}"\nexec git "$@"\n`);
+      chmodSync(bin, 0o755);
+      const pushes = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []).filter((c) => / push /.test(c));
+      const h = await start({ gitBin: bin, allowNoChecks: true });
+      // The PR push, then the cleanup delete after the merge.
+      const pr = await openPr(h, 'bulig/sub-1');
+      h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+      await h.waitFor('pr.merged');
+      // The half-made branch delete and the revert push: the branch is already on origin when the revert starts.
+      const sha = await merged(h);
+      git(h.repo, 'push', 'origin', `${sha}:refs/heads/${revertBranch(h)}`);
+      ask(h, sha);
+      expect((await answered(h, ['revert.opened', 'revert.failed'])).type).toBe('revert.opened');
+      const all = pushes();
+      expect(all.some((c) => c.includes('--delete bulig/sub-1'))).toBe(true);
+      expect(all.some((c) => c.includes(`--delete ${revertBranch(h)}`))).toBe(true);
+      expect(all.some((c) => c.includes(`:refs/heads/bulig/sub-1`))).toBe(true);
+      expect(all.some((c) => c.includes(`:refs/heads/${revertBranch(h)}`))).toBe(true);
+      for (const c of all) expect(c, c).toContain('-c push.recurseSubmodules=no');
+    });
+
     it('refuses a title that holds the token, before any git or gh call', async () => {
       const h = await start();
       const sha = await merged(h);

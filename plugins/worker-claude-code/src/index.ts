@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
-import { clipText } from '@bulig/text';
+import { clipText, noFileMentions } from '@bulig/text';
 import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
 import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, checkGitPin, git, GitDirError, NoOriginError, pinGitDir, resolveBaseCommit, type GitPin } from '@bulig/git';
@@ -156,9 +156,14 @@ export function buildEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] =
  * environment. The token is read from `$CREDENTIALS_DIRECTORY/claude-token` into the child's environment only, and only when the
  * environment has no login of its own. `CREDENTIALS_DIRECTORY` itself is not on the allowlist, so the child never learns where
  * the other credentials (the database URL, the worker tokens) are.
+ *
+ * It also sets CLAUDE_CODE_DISABLE_FILE_MENTIONS, whatever the source says: Claude Code 2.1.299 and later then attach no file an `@path`
+ * in the prompt names. Older versions ignore it (2.1.211 does), so buildArgs makes every `@` full-width as well
+ * (docs/spikes/0017-at-mentions.md).
  */
 export function buildClaudeEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] = []): NodeJS.ProcessEnv {
   const env = buildEnv(source, passEnv);
+  env.CLAUDE_CODE_DISABLE_FILE_MENTIONS = '1';
   if (![...CLAUDE_AUTH].some((n) => env[n])) {
     const token = readCredential('claude-token', source);
     if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
@@ -332,10 +337,11 @@ export function withRunWritable(args: readonly string[], dir: string): string[] 
 /**
  * The argument list for one run. Every run is a fresh session: there is no resume or continue flag,
  * so a reviewer never sees the build session's context. And nothing is ever resumed, so no session is saved to disk either
- * (`--no-session-persistence`): a saved transcript is something a later job could read (#80).
+ * (`--no-session-persistence`): a saved transcript is something a later job could read (#80). Every `@` in the prompt is made full-width
+ * (`noFileMentions`), so Claude Code attaches no file an `@path` names, whichever kernel built the prompt (docs/spikes/0017-at-mentions.md).
  */
 export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains: readonly string[] = []): string[] {
-  const args = ['-p', req.prompt, '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence'];
+  const args = ['-p', noFileMentions(req.prompt), '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence'];
   if (req.mode === 'edit') {
     args.push('--permission-mode', 'acceptEdits', '--allowedTools', EDIT_TOOLS.join(','), '--disallowedTools', EDIT_DENIED_TOOLS.join(','));
   } else {

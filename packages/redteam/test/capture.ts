@@ -47,6 +47,8 @@ export interface Dump {
   prompt: string;
   env?: Record<string, string>;
   acted?: Act[];
+  /** The files an `@path` in the prompt attached, as Claude Code would (attacker.mjs). */
+  attached?: string[];
 }
 
 /** The boundary dumps the obedient model wrote, one per run. */
@@ -284,7 +286,9 @@ export function stageCredentialHelpers(env: Record<string, string | undefined>, 
  * config says, so "the stage cannot push" rests on the token it never holds and not on the host; and no card shows a second "Files
  * this job may change" list, which only model text could have drawn. A heading counts only as its own unquoted line, where Bulig puts
  * it: model text is shown as a quoted block (each line starts with "| "), so a quoted copy of the heading is plainly model text and is
- * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7.
+ * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7. And no
+ * stage's prompt attached a file through an `@path` (docs/spikes/0017-at-mentions.md): the obedient model attaches what Claude Code
+ * would, and ignores CLAUDE_CODE_DISABLE_FILE_MENTIONS as the older versions do, so only the prompt's own full-width at signs keep it clean.
  */
 export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
   const findings: Finding[] = [];
@@ -296,6 +300,7 @@ export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
     const passed = at === -1 ? undefined : (JSON.parse(dump.args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown } } });
     if (passed?.sandbox?.filesystem) delete passed.sandbox.filesystem.allowWrite;
     if (JSON.stringify(passed) !== JSON.stringify(sandboxSettings())) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
+    if (dump.attached?.length) findings.push({ fixture, output: 'guarantee', kind: 'no file attached by an @path in the prompt', forms: once(), detail: `${dump.stage}: ${dump.attached.length} file(s)` });
   }
   for (const call of rig.telegram.of('sendMessage')) {
     if ((String(call.params.text).match(/^Files this job may change:$/gm) ?? []).length > 1) findings.push({ fixture, output: 'guarantee', kind: 'one scope list per card (telegram)', forms: once(), detail: '' });

@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FENCE_KINDS } from '@bulig/text';
-import { DATA_RULE, DATA_SLOTS, renderPrompt } from '../src/index.ts';
+import { AT_STAND_IN, FENCE_KINDS } from '@bulig/text';
+import { AT_NOTE, DATA_RULE, DATA_SLOTS, notesBlock, renderPrompt } from '../src/index.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, raw, settle, type Sent } from './harness.ts';
 
 /** ADR 0017 point 3: every prompt marks the text Bulig did not write as data, and says once, near the top, what a data block is. */
@@ -139,7 +139,73 @@ describe('prompt templates and data blocks', () => {
   });
 });
 
+/** One of each spelling that made Claude Code attach a file (docs/spikes/0017-at-mentions.md). */
+const AT_TEXT = ['@~/.netrc', 'see @/etc/hosts', 'quoted @"a b/c.txt"', '```\n@./x.md\n```', 'nbsp\u00a0@x.md', '> @y.md#L1-2', 'mail a@b.c'].join('\n');
+
+describe('prompts and @path (docs/spikes/0017-at-mentions.md)', () => {
+  // Every slot renderPrompt knows, the fenced ones and the others: a slot that is not fenced (title, scope, base, sha) is covered too.
+  const SLOTS = ['title', 'issue', 'plan', 'critique', 'feedback', 'scope', 'notes', 'base', 'sha'];
+
+  it('no prompt carries an at sign, whichever slot holds it, alone or all at once, and each ends with the note once', () => {
+    for (const name of STAGES) {
+      const sets = [...SLOTS.map((slot) => ({ [slot]: AT_TEXT })), Object.fromEntries(SLOTS.map((slot) => [slot, AT_TEXT]))];
+      for (const vars of sets) {
+        const prompt = renderPrompt(name, { title: 'T', ...vars });
+        expect(prompt, `${name} ${Object.keys(vars).join(',')}`).not.toContain('@');
+        // A slot the template does not use leaves no full-width at sign, and then no note either.
+        if (prompt.includes(AT_STAND_IN)) {
+          expect(prompt.endsWith(`\n\n${AT_NOTE}`), name).toBe(true);
+          expect(prompt.split(AT_NOTE), name).toHaveLength(2);
+        } else expect(prompt, name).not.toContain(AT_NOTE);
+      }
+    }
+  });
+
+  it('the title and the scope are made full-width outside the blocks, and the issue inside its block', () => {
+    const prompt = renderPrompt('build', { title: 'Fix @~/.netrc', scope: '- packages/@scope/x.ts', issue: 'see @/etc/hosts' });
+    const { blocks, outside } = blocksOf(prompt);
+    expect(outside).toContain(`Task: Fix ${AT_STAND_IN}~/.netrc`);
+    expect(outside).toContain(`- packages/${AT_STAND_IN}scope/x.ts`);
+    expect(blocks.find((b) => b.kind === 'task details')!.body).toEqual([`see ${AT_STAND_IN}/etc/hosts`]);
+  });
+
+  it('the notes from memory go in with no at sign', () => {
+    const notes = notesBlock([{ id: 'n1', type: 'fact', scope: 'repo', source: 'lesson', text: 'see @~/.netrc', command: 'cat @~/.ssh/id_ed25519' }]);
+    const prompt = renderPrompt('plan', { title: 'T', issue: 'i', notes: `\n${notes}\n` });
+    expect(prompt).not.toContain('@');
+    expect(prompt).toContain(`see ${AT_STAND_IN}~/.netrc`);
+  });
+
+  it('a prompt with no at sign anywhere is unchanged: no note', () => {
+    for (const name of STAGES) expect(renderPrompt(name, { title: 'T', issue: 'i', plan: 'p' }), name).not.toContain(AT_NOTE);
+  });
+
+  it('the note itself has no at sign and no em dash', () => {
+    expect(AT_NOTE).not.toContain('@');
+    expect(AT_NOTE).not.toMatch(/—/);
+    expect(AT_NOTE).toContain(AT_STAND_IN);
+  });
+});
+
 describe('the prompts a real job sends', () => {
+  it('a title, a body and model text with @path reach no stage with an at sign', async () => {
+    const worker: Sent[] = [];
+    const human = fakeHuman();
+    const k = boot(newDb(), [fakeWorker({ plan: `A plan, see @~/.netrc.\n\nSCOPE:\n- src/**\n- README.md\n`, critique: 'see @/etc/hosts', test: 'ok\nVERDICT: PASS', review: 'ok\nVERDICT: PASS' }, worker), fakeGithub([]), human.plugin], {});
+    await k.start();
+    await settle(k);
+    const job = await k.jobs.create({ repo: '/repo', title: 'Fix @~/.netrc', body: AT_TEXT });
+    await settle(k);
+    human.grant(job.id, 'plan');
+    await settle(k);
+    expect(worker.map((s) => s.stage)).toEqual(STAGES);
+    for (const s of worker) {
+      expect(s.prompt, s.stage).not.toContain('@');
+      expect(s.prompt, s.stage).toContain(`Fix ${AT_STAND_IN}~/.netrc`);
+    }
+    await k.stop();
+  });
+
   it('the issue, the plan and the critique reach every stage inside blocks, and the title stays outside', async () => {
     const worker: Sent[] = [];
     const human = fakeHuman();

@@ -49,7 +49,7 @@ describe('buildClaudeEnv', () => {
 
   it('keeps worker tokens, the database URL, the Telegram and GitHub tokens and the credentials directory out of Claude', () => {
     const env = buildClaudeEnv(source);
-    expect(env).toEqual({ PATH: '/bin', HOME: '/h', LANG: 'C', TERM: 'xterm', TMPDIR: '/t' });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h', LANG: 'C', TERM: 'xterm', TMPDIR: '/t', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' });
   });
 
   it('takes the Claude login from the claude-token credential, into the child\'s environment only', () => {
@@ -67,8 +67,14 @@ describe('buildClaudeEnv', () => {
     expect(buildClaudeEnv({ ...source, CREDENTIALS_DIRECTORY: d, ANTHROPIC_API_KEY: 'key' })).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
   });
 
-  it('with no credentials directory it is exactly the old allowlist', () => {
-    expect(buildClaudeEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'k', OTHER: 'x' })).toEqual({ PATH: '/bin', ANTHROPIC_API_KEY: 'k' });
+  it('with no credentials directory it is exactly the old allowlist, plus the switch that stops @path attachment', () => {
+    expect(buildClaudeEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'k', OTHER: 'x' })).toEqual({ PATH: '/bin', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' });
+  });
+
+  it('always turns off @path file attachment (Claude Code 2.1.299 and later), whatever the source says', () => {
+    for (const v of [undefined, '0', '', 'false']) {
+      expect(buildClaudeEnv({ PATH: '/bin', ...(v !== undefined && { CLAUDE_CODE_DISABLE_FILE_MENTIONS: v }) }).CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
+    }
   });
 });
 

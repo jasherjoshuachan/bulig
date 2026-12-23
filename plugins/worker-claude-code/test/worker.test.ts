@@ -142,6 +142,15 @@ const req = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('buildArgs', () => {
+  it('passes the prompt with every at sign full-width, so Claude Code attaches no file an @path names (docs/spikes/0017-at-mentions.md)', () => {
+    const prompt = 'Task: see @~/.netrc\n@/etc/hosts\nquoted @"a b.txt" and a@b.c';
+    for (const mode of ['readonly', 'edit'] as const) {
+      const args = buildArgs({ stage: 's', prompt, model: 'm', mode, cwd: '/x' });
+      expect(args[1]).toBe(prompt.replaceAll('@', '\uff20'));
+      expect(args[1]).not.toContain('@');
+    }
+  });
+
   it('saves no session to disk, in either mode: nothing is ever resumed, and a saved transcript is readable by a later job (#80)', () => {
     for (const mode of ['readonly', 'edit'] as const) {
       expect(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })).toContain('--no-session-persistence');

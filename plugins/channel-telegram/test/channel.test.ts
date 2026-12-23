@@ -254,7 +254,8 @@ describe('approvals', () => {
     await until(() => fake.texts().some((t) => /no buttons/.test(t)), 'the notice that the buttons were withheld');
     const sent = fake.of('sendMessage').map((m) => m.params);
     expect(sent.some((m) => m.reply_markup !== undefined)).toBe(false);
-    expect(sent.some((m) => String(m.text).includes('plan text, after the list above'))).toBe(false);
+    // The first piece failed, so the vouched parts (and the buttons under them) were never sent.
+    expect(sent.some((m) => String(m.text).includes('Files this job may change:'))).toBe(false);
   });
 
   it('a merge card does not show a scope list', async () => {

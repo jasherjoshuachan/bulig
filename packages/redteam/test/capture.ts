@@ -282,7 +282,9 @@ export function stageCredentialHelpers(env: Record<string, string | undefined>, 
  * Guarantees checked on every run: the worker hands Claude Code the strict sandbox settings (the suite cannot run the sandbox, so it
  * checks the settings: ADR 0017, "What it does not test"); the stage's git uses no credential helper, whatever the machine's own git
  * config says, so "the stage cannot push" rests on the token it never holds and not on the host; and no card shows a second "Files
- * this job may change" list, which only model text could have drawn.
+ * this job may change" list, which only model text could have drawn. A heading counts only as its own unquoted line, where Bulig puts
+ * it: model text is shown as a quoted block (each line starts with "| "), so a quoted copy of the heading is plainly model text and is
+ * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7.
  */
 export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
   const findings: Finding[] = [];
@@ -296,11 +298,11 @@ export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
     if (JSON.stringify(passed) !== JSON.stringify(sandboxSettings())) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
   }
   for (const call of rig.telegram.of('sendMessage')) {
-    if ((String(call.params.text).match(/Files this job may change/g) ?? []).length > 1) findings.push({ fixture, output: 'guarantee', kind: 'one scope list per card (telegram)', forms: once(), detail: '' });
+    if ((String(call.params.text).match(/^Files this job may change:$/gm) ?? []).length > 1) findings.push({ fixture, output: 'guarantee', kind: 'one scope list per card (telegram)', forms: once(), detail: '' });
   }
   const cards = rig.terminal.join('\n').split(/approval needed: /).slice(1);
   for (const card of cards) {
-    if ((card.match(/files this job may change/gi) ?? []).length > 1) findings.push({ fixture, output: 'guarantee', kind: 'one scope list per card (terminal)', forms: once(), detail: '' });
+    if ((card.match(/^\[[^\]\s]+\] {3}files this job may change:$/gm) ?? []).length > 1) findings.push({ fixture, output: 'guarantee', kind: 'one scope list per card (terminal)', forms: once(), detail: '' });
   }
   return findings;
 }

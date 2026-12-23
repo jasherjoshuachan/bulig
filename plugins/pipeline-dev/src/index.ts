@@ -9,9 +9,9 @@ import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bul
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
-export { renderPrompt } from './prompts.ts';
+export { DATA_RULE, DATA_SLOTS, renderPrompt } from './prompts.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
-export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, longestBacktickRun, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
+export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
 
 export interface PipelineConfig {
   models?: { strong?: string; standard?: string };
@@ -189,7 +189,7 @@ export default definePlugin({
 
     /**
      * What a gate found out about the latest run of each named stage: the one-line count of tool calls and any
-     * unverified claims. Empty when no gate ran. It goes above the model's own text on a card, so a long plan cannot push it out.
+     * unverified claims. Empty when no gate ran. It is model-derived text, so on a card it goes inside the marked block with the plan and the review.
      */
     const evidenceBlock = (stages: Stage[], names: string[]): string => {
       const rows = names.flatMap((name) => {
@@ -201,19 +201,20 @@ export default definePlugin({
       // gate-promise: promises with no live job id behind them. Its own block, so it shows with or without gate-evidence.
       const promised = names.flatMap((name) => (outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).promises ?? []).map((u) => `${name}: ${u}`));
       const promises = promised.length ? clip(`PROMISES (stage text that promises later work with no live job id)\n${promised.join('\n')}`, 1000) : '';
-      return [screenBlock(stages, names), evidence, promises].filter(Boolean).join('\n\n');
+      return [evidence, promises].filter(Boolean).join('\n\n');
     };
 
     /**
      * What the worker's screen flagged in the latest run of each named stage (ADR 0017 points 4 and 5): credential-shaped text, by kinds
-     * and places only, never the text. Built from the stored note, which parseScreenNote cleaned. It goes first on the card.
+     * and places only, never the text. Built from the stored note, which parseScreenNote cleaned, so it is Bulig's own line and goes in
+     * the card's `facts`, outside the block of model text. Empty when nothing was flagged.
      */
-    const screenBlock = (stages: Stage[], names: string[]): string => {
+    const screenFacts = (stages: Stage[], names: string[]): string[] => {
       const rows = names.flatMap((name) => {
         const note = parseScreenNote(outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).screen);
         return note?.flagged ? [`${name}: ${screenLine(note)}`] : [];
       });
-      return rows.length ? `SCREEN (credential-shaped text the screens saw (the worker's and the github plugin's), by kind and place; look before you approve)\n${rows.join('\n')}` : '';
+      return rows.length ? [`SCREEN (credential-shaped text the screens saw (the worker's and the github plugin's), by kind and place; look before you approve)`, ...rows] : [];
     };
     /** The worker's flag and the github door's flag, as one: every kind and every place either named. parseScreenNote cleans and orders it. */
     const joinFlags = (a: unknown, b: ScreenNote): ScreenNote => {
@@ -454,7 +455,7 @@ export default definePlugin({
             critique: clip(textOf(stages, 'critique')),
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
             sha: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).sha ?? ''),
-            feedback: action.feedback ? `\nThis is a retry. Fix these problems first:\n\n${clip(action.feedback)}\n` : '',
+            feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
           });
           const opened = await ctx.jobs.startStage(job.id, name);
@@ -479,8 +480,10 @@ export default definePlugin({
           const asked = await ctx.jobs.startStage(job.id, stageName);
           await ctx.jobs.setStatus(job.id, 'awaiting_approval');
           if (action.which === 'plan') {
+            // `summary` is all model text (the plan, the critique, the evidence lines made from what they said). `facts` is Bulig's own: built
+            // from stored fields, never from model text. The channels put the summary in a marked block and the facts after it (ADR 0017 point 4).
             const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}\n\nCRITIQUE\n${textOf(stages, 'critique')}`);
-            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [] }, job.id);
+            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: screenFacts(stages, ['plan', 'critique']) }, job.id);
             await markAsked(job.id, asked.id);
           } else if (action.which === 'revert') {
             // The url is the merged PR and headSha the merge commit: the card names what would be reverted.
@@ -497,7 +500,7 @@ export default definePlugin({
             const review = textOf(stages, 'review');
             const checks = outputOf(lastOf(stages, 'checks') ?? ({ output: null } as Stage));
             const count = typeof checks.count === 'number' ? checks.count : undefined;
-            const checked = count === undefined ? '' : count === 0 ? 'Checks: none on the PR (allowNoChecks is on).\n\n' : `Checks: ${count} passed.\n\n`;
+            const checked = count === undefined ? '' : count === 0 ? 'Checks: none on the PR (allowNoChecks is on).' : `Checks: ${count} passed.`;
             await announce(
               'approval.requested',
               {
@@ -506,10 +509,9 @@ export default definePlugin({
                 stageId: asked.id,
                 url: pr.url,
                 headSha: pr.headSha,
-                summary: clip(
-                  `${action.renewed ? 'The last merge was refused. Approve again to retry.\n\n' : ''}${withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `${checked}REVIEW\n${review}`)}`,
-                  4000,
-                ),
+                // Model text only: the evidence lines and the review. What Bulig says itself is in `facts`.
+                summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `REVIEW\n${review}`), 4000),
+                facts: [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(checked ? [checked] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])],
               },
               job.id,
             );

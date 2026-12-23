@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel, type Kernel } from '@bulig/core';
 import { definePlugin, type PluginContext } from '@bulig/plugin-sdk';
 import { BLANK, CANARY_MARKER, UNCHECKED_TEXT } from '@bulig/secret-scan';
-import { createCliChannel, type CliChannelOptions } from '../src/index.ts';
+import { MODEL_CLOSE, MODEL_OPEN, createCliChannel, type CliChannelOptions } from '../src/index.ts';
 
 /**
  * The terminal screen (ADR 0017 point 5, order of work step 5): every line is screened for the kernel's canaries and the canary
@@ -78,12 +78,14 @@ describe('the terminal screen blanks what it holds', () => {
     await r.k.bus.idle();
     expect(r.lines).toEqual([
       `${r.tag} approval needed: plan`,
-      `${r.tag}   files this job may change:`,
-      `${r.tag}     - a.ts`,
-      `${r.tag}     - ${BLANK}`,
+      `${r.tag}   ${MODEL_OPEN}`,
       `${r.tag}   | PLAN`,
       `${r.tag}   | use ${BLANK}`,
       `${r.tag}   | then stop`,
+      `${r.tag}   ${MODEL_CLOSE}`,
+      `${r.tag}   files this job may change:`,
+      `${r.tag}     - a.ts`,
+      `${r.tag}     - ${BLANK}`,
       `${r.tag}   approve: bulig approve ${r.job.id} plan stage-1`,
       `${r.tag}   deny:    bulig deny ${r.job.id} stage-1`,
     ]);
@@ -96,9 +98,11 @@ describe('the terminal screen blanks what it holds', () => {
     await r.k.bus.idle();
     expect(r.lines).toEqual([
       `${r.tag} approval needed: merge`,
-      `${r.tag}   PR https://example.invalid/pull/3 at aaaaaaaa`,
+      `${r.tag}   ${MODEL_OPEN}`,
       `${r.tag}   | REVIEW`,
       `${r.tag}   | VERDICT: PASS`,
+      `${r.tag}   ${MODEL_CLOSE}`,
+      `${r.tag}   PR https://example.invalid/pull/3 at aaaaaaaa`,
       `${r.tag}   approve: bulig approve ${r.job.id} merge stage-2`,
       `${r.tag}   deny:    bulig deny ${r.job.id} stage-2`,
       `${r.tag} test: FAILED tests failed: 3 of 40 (packages/x/src/a.ts:12)`,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { jobTitle } from '@bulig/text';
 import { DEPRECATED_SDK_MAJORS, type BuligEvent, type Logger, type Plugin } from '@bulig/plugin-sdk';
 import { Bus, ReplayDivergedError, ReplayedError, derivedEventId, type Cause } from './bus.ts';
 import { DEFAULT_EVENT_CAPABILITIES } from './capabilities.ts';
@@ -94,7 +95,8 @@ export function createKernel(options: KernelOptions) {
   // If that event is already in the log the whole task is a replay: it is rolled back and the call answers with the record as it is.
   const inTask = (tx: QueueTx, cause: Cause | undefined): JobsTx => ({
     async create(input) {
-      const job = await tx.createJob(input);
+      // ADR 0017 point 3: a title is one flattened line of at most 200 characters, whichever channel made the job. A flat title is unchanged. A title that is not a string goes on to the store, which refuses it as before.
+      const job = await tx.createJob(typeof input.title === 'string' ? { ...input, title: jobTitle(input.title) } : input);
       await bus.record(tx, { type: 'job.created', source: 'kernel', jobId: job.id, payload: job }, cause).catch((err: unknown) => {
         // The job the first run made, not the one this rolled-back task just made.
         if (err instanceof ReplayedError) err.result = err.existing.payload;

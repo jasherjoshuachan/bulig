@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BLANK, CANARY_MARKER, UNCHECKED_TEXT } from '@bulig/secret-scan';
 import { until } from './fake-telegram.ts';
 import { boot, CHAT, startFake } from './harness.ts';
+import { MODEL_CLOSE, MODEL_OPEN, VOUCHED_HEAD } from '../src/card.ts';
 
 /**
  * The Telegram screen (ADR 0017 point 5, order of work step 5): every outgoing message is screened for the bot token, the kernel's
@@ -59,7 +60,22 @@ describe('the Telegram screen blanks what it holds', () => {
     await until(() => fake.of('sendMessage').some((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`)), 'the card');
     const card = fake.of('sendMessage').find((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`))!;
     const text = String(card.params.text);
-    expect(text).toBe([`[${w.id.slice(0, 8)}] approval needed: plan`, '', 'Files this job may change:', '- src/a.ts', `- docs/${BLANK}.md`, '', `PLAN\nUse key ${BLANK} for the test\nDo the thing`].join('\n'));
+    expect(text).toBe(
+      [
+        `[${w.id.slice(0, 8)}] approval needed: plan`,
+        '',
+        MODEL_OPEN,
+        '| PLAN',
+        `| Use key ${BLANK} for the test`,
+        '| Do the thing',
+        MODEL_CLOSE,
+        '',
+        VOUCHED_HEAD,
+        'Files this job may change:',
+        '- src/a.ts',
+        `- docs/${BLANK}.md`,
+      ].join('\n'),
+    );
     expect(JSON.stringify(card.params.reply_markup)).toContain(`ap:${w.id}:plan:`);
   });
 
@@ -154,8 +170,8 @@ describe('a cut to fit a line cannot leave a piece of a value', () => {
 });
 
 describe('a job title is blanked whole, then cut', () => {
-  // /status cuts a title to 80 characters in the list and 200 on one job. A title is written by a person, or (the github door)
-  // by an issue, so a value can sit across the cut. Blanking first means no piece of it is left.
+  // /status cuts a title to 80 characters in the list. A title is written by a person, or (the github door) by an issue, so a value
+  // can sit across the cut. Blanking first means no piece of it is left. The 200 cut is the kernel's, and drops the word it lands in.
   const repo = '/r';
 
   it('in the /status list, at the 80 character cut', async () => {
@@ -172,14 +188,16 @@ describe('a job title is blanked whole, then cut', () => {
   });
 
   it('on one job, at the 200 character cut', async () => {
-    for (const at of [150, 180, 190, 192, 196]) {
+    // The kernel cuts a title to 200 characters when the job is made (ADR 0017 point 3) and drops the word the cut lands in, so a value
+    // across the cut is left out whole; a value inside the kept 200 characters is blanked whole by the screen.
+    for (const at of [100, 150, 164, 180, 190, 192, 196]) {
       const fake = await startFake();
       const b = await boot(fake, { canaries: [CANARY] });
       const job = await b.d.ctx.jobs.create({ repo, title: `${'x'.repeat(at)} ${CANARY} and the rest` });
       fake.say(CHAT, `/status ${job.id.slice(0, 8)}`);
       await until(() => fake.texts(CHAT).length === 1, 'job status');
       const text = fake.texts(CHAT)[0]!;
-      expect(text, `cut ${at}`).not.toContain('kernel-');
+      for (const piece of ['kernel-', 'plain-0', 'BULIG', 'canary-wi']) expect(text, `${piece} ${at}`).not.toContain(piece);
     }
   });
 });

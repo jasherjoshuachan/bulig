@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) and 7 (`fenceData` in every prompt, model text quoted on the cards) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
 
 ## Context
 
@@ -134,6 +134,13 @@ list.
 Today there are three: `SCOPE:`, `VERDICT:`, and the claims the gates check. None of them can act alone; each leads to a person's card or
 a refusal. A test lists them and fails when a fourth appears. Adding one needs an ADR and a red-team fixture that attacks it. A model that
 writes "merge now" or "send this to X" in its reply has written text, nothing more.
+
+The list is `PARSED_FIELDS` in `plugins/pipeline-dev/src/parsed-fields.ts` (built in step 8). Its test, `plugins/pipeline-dev/test/parsed-fields.test.ts`,
+scans the source of every package and plugin for marker regexes (any word and a colon, in any spelling), regexes built at run time, calls,
+methods and comparisons on a stage's text, and `JSON.parse`. It requires what it finds to equal an exact list: each file, kind and marker or
+callee, with how many times it appears. A new read, a second one in a file that already has one, or one that went away fails the test, and
+nothing is allowed by file alone. It is a tripwire for the patterns in use, not a proof: a parser that first copies the text under another
+name is a review matter, and the list says what the review looks for.
 
 ### 3. Mark untrusted text as data at every model boundary
 

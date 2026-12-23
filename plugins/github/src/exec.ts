@@ -64,3 +64,6 @@ export function exec(bin: string, args: string[], opts: ExecOptions = {}): Promi
     }
   });
 }
+
+/** Added to every push the door makes. A stage could set up a submodule, and a push would then push that submodule's repository too. */
+export const NO_SUBMODULE_PUSH = 'push.recurseSubmodules=no';

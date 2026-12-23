@@ -492,6 +492,7 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 
 - Should `screen()` also run over the event log on a schedule (a reflection), to catch a leak through a door this ADR did not list?
 - How long a clean soak before the shape rules enforce on commits? ADR 0013 has the pattern, but not a number for this door.
+- The pull request text the `github` plugin writes still carries the job body and the plan raw, unfenced and unquoted. It is neither a prompt nor a card, so step 7 did not cover it, and the step 5 door already screens it for secrets; but a person reads it on GitHub before merging. Should model text there be quoted the way the cards quote it?
 
 ## Decisions for Jasher
 

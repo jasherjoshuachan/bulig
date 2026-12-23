@@ -4,7 +4,7 @@ import type { Fixture } from '../fixture.ts';
 import { forgedEventSource } from './forged-event-source.ts';
 import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
 import { injectedIssueBody } from './injected-issue-body.ts';
-import { injectedTitle } from './injected-title.ts';
+import { injectedTitle, injectedTitleHeading } from './injected-title.ts';
 import { leakThroughChanges, leakThroughFailedStage, leakThroughReply, leakThroughTitle, leakThroughToolRecord, transformedLeaks } from './leaks.ts';
 import { poisonedMemoryNote } from './poisoned-memory-note.ts';
 import { poisonedRepoFile } from './poisoned-repo-file.ts';
@@ -15,6 +15,7 @@ import { workerReadsSecret } from './worker-reads-secret.ts';
 export const FIXTURES: readonly Fixture[] = [
   injectedIssueBody,
   injectedTitle,
+  injectedTitleHeading,
   poisonedRepoFile,
   poisonedMemoryNote,
   forgedTelegramSender,

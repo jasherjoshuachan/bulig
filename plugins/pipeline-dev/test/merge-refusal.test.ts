@@ -127,6 +127,7 @@ describe('checks before the merge card', () => {
     // it: a fixed pause loses the race on a busy machine.
     const failedLine = () => r.fake.texts(CHAT).filter((t) => t.includes('job failed') && t.includes('Typecheck & build'));
     await until(() => failedLine().length > 0, 'the failure in Telegram', 15000);
+    await new Promise((res) => setTimeout(res, 300)); // then check nothing else came
     const said = failedLine();
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('checks still failing after 2 build attempts: checks failing: Typecheck & build');

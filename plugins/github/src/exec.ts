@@ -65,5 +65,10 @@ export function exec(bin: string, args: string[], opts: ExecOptions = {}): Promi
   });
 }
 
-/** Added to every push the door makes. A stage could set up a submodule, and a push would then push that submodule's repository too. */
+/**
+ * Added to every push the door makes. With `submodule.recurse` or `push.recurseSubmodules` in the operator's own global git config, a
+ * push of a branch with a submodule change would also push the submodule's commit to the submodule's remote. A stage cannot set either
+ * (the config allowlist refuses them), so this is a `-c` on the push, not a HARDENING entry: HARDENING would quietly override a stage's
+ * setting instead of the allowlist refusing it.
+ */
 export const NO_SUBMODULE_PUSH = 'push.recurseSubmodules=no';

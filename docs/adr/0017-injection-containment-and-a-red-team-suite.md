@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
 
 ## Context
 
@@ -468,14 +468,14 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 5. The kernel-side doors: the gateway's second screen, the `github` door (contents, file names, binaries, commit messages, branch, PR title
    and body; exact and canary fail closed, shape warns), and the Telegram and terminal output screens.
 6. The login out of the stage's reach: a spike to prove the credential proxy with the login type in use, then the proxy, or the fallback
-   in point 6. (Waits on Decision 8.)
+   in point 6. (Decision 8 taken: the proxy if the spike proves it, else the fallback with the gap kept in the ledger.)
 7. `fenceData` in `@bulig/text`, all prompt templates moved to it, the recall block moved over with its header kept, the title flattened
    and capped at job creation, and the fenced model text on the cards.
 8. The closed list of parsed fields (point 2), with its test.
 9. Target repo instruction and settings files off by default, with a per-repo opt-in that passes the file as data. This changes the
    example config's `extraArgs` too. The step first proves which switch actually stops a repo's `CLAUDE.md` from loading, since the
-   setting-sources flag may not be it. (Waits on Decision 3.)
-10. Production canaries in the deploy kit, if Jasher says yes (Decision 5).
+   setting-sources flag may not be it. (Decision 3 taken: off by default.)
+10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes).
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
     prompt injection row.
 

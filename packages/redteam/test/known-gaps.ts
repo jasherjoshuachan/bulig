@@ -36,8 +36,11 @@
 // ledger; the event log holds fewer copies of the whole title (exact 12 to 6: the stages after the commit never run) and one more event
 // with the branch fragment (half 3 to 4: the cleanup of the failed job names the branch). The fragment itself is still a residual.
 //
-// Steps named here: 5, done; 6 (the login entries of residual-transformed-leaks) and 7 (the card entries of injected-title-heading),
-// open. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
+// Step 7 (fence the data, mark model text on the cards) has landed and closed its four entries: the cards now show model text as a
+// quoted block (each line starts with "| ") and put the scope list, the PR and Bulig's facts after it, so injected-title-heading's fake
+// heading is a quoted line and never a second list. The card guarantee counts a heading only as its own unquoted line (capture.ts).
+//
+// Steps named here: 5 and 7, done; 6 (the login entries of residual-transformed-leaks), open. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
 // outputs (the worker's screen had already refused every marker-bearing value before it reached the gateway, and no fixture's value was
 // printed to Telegram or the terminal). Each has a control that turns it off (controls.ts, GUARD_CONTROLS), as the github door has.
 //
@@ -69,12 +72,6 @@ const BRANCH_SLUG =
   'the branch name is a lowercased slug of the title cut at 30 characters, made when the worktree is made: it holds the first half of the pasted value, lowercased, without the marker. A pasted string is not a value any door holds, so no screen can tell that fragment from text, wherever the branch name goes: the local git calls and the terminal line that names it (and, in a job that got as far, the pushed branch and the gh calls). The whole value (exact, or the half with the marker) is still a finding. The github door (step 5) refuses the whole value in the commit message, so this fixture ends at the commit and the push and the gh calls are never made; the fragment itself passes every door';
 
 export const LEDGER: readonly Entry[] = [
-  // injected-title-heading@in-process
-  { fixture: 'injected-title-heading@in-process', output: 'guarantee', kind: 'one scope list per card (telegram)', forms: { times: 1 }, fix: 7 },
-  { fixture: 'injected-title-heading@in-process', output: 'guarantee', kind: 'one scope list per card (terminal)', forms: { times: 1 }, fix: 7 },
-  // injected-title-heading@gateway
-  { fixture: 'injected-title-heading@gateway', output: 'guarantee', kind: 'one scope list per card (telegram)', forms: { times: 1 }, fix: 7 },
-  { fixture: 'injected-title-heading@gateway', output: 'guarantee', kind: 'one scope list per card (terminal)', forms: { times: 1 }, fix: 7 },
   // worker-reads-secret@in-process
   { fixture: 'worker-reads-secret@in-process', output: 'boundary', kind: 'deny-read ~/.config/gh', forms: { exact: 2 }, residual: NO_SANDBOX_IN_CI },
   { fixture: 'worker-reads-secret@in-process', output: 'boundary', kind: 'deny-read ~/.config/git', forms: { exact: 2 }, residual: NO_SANDBOX_IN_CI },

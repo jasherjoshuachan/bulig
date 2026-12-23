@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended. Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen) and 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens) and 7 (`fenceData` in every prompt, model text quoted on the cards) are built; the other steps are not yet.
 
 ## Context
 

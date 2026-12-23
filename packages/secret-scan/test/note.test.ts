@@ -5,6 +5,7 @@ import {
   ROOT_FIELD,
   STAGE_RESULT_FIELDS,
   UNCHECKED_NOTE,
+  mergeNotes,
   noteOf,
   parseScreenNote,
   refusalError,
@@ -104,5 +105,23 @@ describe('the words: fixed text, kinds and places only', () => {
   it('refusalError says nothing the stage wrote was sent, and carries only the note', () => {
     expect(refusalError({ refused: true, kinds: ['canary'], fields: ['result'] })).toBe("refused by the worker's screen: canary in result. Nothing the stage wrote was sent.");
     expect(refusalError(UNCHECKED_NOTE)).toBe("refused by the worker's screen: the screen could not check it. Nothing the stage wrote was sent.");
+  });
+});
+
+describe('refusalError names the door that refused', () => {
+  it('the worker’s screen by default, the gateway’s when the gateway set it, and a flag never carries it', () => {
+    const base = { refused: true as const, kinds: ['canary-marker' as const], fields: ['error'] };
+    expect(refusalError(base)).toBe("refused by the worker's screen: canary-marker in error. Nothing the stage wrote was sent.");
+    expect(refusalError({ ...base, by: 'gateway' })).toBe("refused by the gateway's screen: canary-marker in error. Nothing the stage wrote was sent.");
+    expect(refusalError({ refused: true, kinds: [], fields: [], unchecked: true, by: 'gateway' })).toMatch(/^refused by the gateway's screen: the screen could not check it/);
+  });
+
+  it('parseScreenNote keeps only the one fixed word, and mergeNotes carries it on a refusal', () => {
+    const base = { refused: true as const, kinds: ['canary-marker' as const], fields: ['error'] };
+    expect(parseScreenNote({ ...base, by: 'gateway' })).toEqual({ ...base, by: 'gateway' });
+    expect(parseScreenNote({ ...base, by: 'anything the sender likes' })).toEqual(base);
+    expect(parseScreenNote({ refused: false, flagged: true, kinds: ['jwt'], fields: ['result'], by: 'gateway' })).not.toHaveProperty('by');
+    expect(mergeNotes([{ refused: true, kinds: ['known-value'], fields: ['result'] }, { ...base, by: 'gateway' }])).toMatchObject({ by: 'gateway' });
+    expect(mergeNotes([{ refused: true, kinds: ['known-value'], fields: ['result'] }])).not.toHaveProperty('by');
   });
 });

@@ -171,7 +171,8 @@ instruction file goes into the plan prompt inside a data block labelled `file fr
 `@bulig/secret-scan` gains `screen(value, { known, canaries })`. It walks every string in a value (an event payload, a patch), and
 returns hits by kind and field name, never the matched text or the path it was found under. Rules: exact known values, planted canaries,
 a fixed canary marker (so a side that does not hold a canary's value still knows one when it sees it), and the existing shape rules
-(`findSecrets`). Each exact value is also looked for in base64, hex and URL encoding.
+(`findSecrets`). Each exact value is also looked for in base64, hex and URL encoding. A base64 form is also looked for with every line
+break (`\n` and `\r\n`) taken out, so base64 wrapped at any column (76 for GNU `base64`, 64 for PEM) is found wherever the break falls.
 
 The rule for who screens: **the side that holds a secret screens its own output for it**, and every later door screens again with what
 it holds. A door cannot check for a value it never had.
@@ -254,20 +255,28 @@ step 5 and is built apart.
   and no patch is kept, and none of the patch is applied, not even its clean files. A shape is flagged, joined to any flag the worker
   sent. A result that already is a refusal is screened too, since the wire schema keeps its result, evidence and patch out but not its
   free-text `error`. A worker's refusal keeps its note (cleaned to kinds and places) and the gateway writes the refusal text itself from
-  that note, so nothing the worker wrote in `error` reaches the event log. A screen that throws is a refusal with the unchecked note.
+  that note, so nothing the worker wrote in `error` reaches the event log. A refusal by the gateway's own screen carries `by: 'gateway'` in
+  its note (a worker cannot send that word, the wire schema refuses it), so the stored text says "refused by the gateway's screen"
+  and a worker's refusal still says "the worker's". A screen that throws is a refusal with the unchecked note.
 - **The channel screens** are `blankOutput` in `@bulig/secret-scan`, called by `channel-telegram` before each send and by `channel-cli`
   before each line. They look for what the side holds (the bot token, for Telegram only), the kernel's canaries and the marker, each in
   the plain, base64, hex and URL forms `screen()` uses, and blank each hit in place with `[blanked]`: the message still goes out, and
   the log says only that something was blanked, never what. A marker hit blanks the whole unbroken run around it, since the marker is
-  only part of a canary; a base64 hit blanks its whole run. The shape rules are not run on output, because a person's own text and a
+  only part of a canary; a base64 hit blanks its whole run, across line breaks when the base64 was wrapped. Each needle is searched once through the text and the
+  next search starts after the run it just blanked, so the work is linear in the size of the text however long or hostile the run is. The shape rules are not run on output, because a person's own text and a
   lockfile hash look like secrets. Text with no hit is sent as it was. A screen that throws holds the message back whole and sends a
   fixed notice in its place. Both channels blank every field of an event whole, before the formatter cuts any of them to fit a line
   (300 characters for an error, 160 for a plan line), because a cut that lands inside a value leaves a piece no rule can find. They
-  then screen the finished message again, and Telegram cuts to its 4096 character limit only after that second screen. Approval cards,
-  which are sent again from stored state, are blanked the same way each time they are sent.
+  then screen the finished message again, and Telegram cuts to its 4096 character limit only after that second screen. Job titles in
+  `/status` (80 and 200 characters) and the title and repo of a job restarted from an old one are blanked whole before they are cut
+  too. Approval cards,
+  which are sent again from stored state, are blanked the same way each time they are sent. `bulig history` and `bulig status` print stored
+  text (errors, reasons, titles) and are screened the same way, with the canaries from the config and the marker (the marker needs no
+  config); each event field is blanked whole before `history` cuts it to 60 characters, and every finished line is screened again.
 - **How the kernel exposes the canaries.** It did not. They are written once, under `worker-claude-code` (`canaries`), and the kernel's
   plugin config now copies that list to every door that holds canaries, `github`, `channel-telegram` and `channel-cli` (`kernelPluginConfig`), merged
-  with any `canaries` a door names itself (union, no repeats). A malformed list anywhere stops the start with a plain message. The gateway gets none, by this table.
+  with any `canaries` a door names itself (union, no repeats). A malformed list anywhere stops the start with a plain message, and so does a canary that is empty or under 8 characters (the
+  screen's floor, which every door otherwise skips without a word): the message names the entry's place, never its value. The gateway gets none, by this table.
 - **Controls.** Each of the three guards has a control that turns it off (a test-only option of the plugin, never read from config),
   sends the value the real way, and expects exactly one finding at the guard's output (the event log also holds the value where the road
   is an event, which no door screens). The same run with the guard on must find nothing at that output. The ledger did not change: no

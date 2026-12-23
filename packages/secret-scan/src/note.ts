@@ -44,6 +44,11 @@ export interface ScreenNote {
   fields: string[];
   /** Set when the screen could not look at all (it threw, or the changes could not be read). Always a refusal. */
   unchecked?: true;
+  /**
+   * The door that refused, when it is not the worker's: only the gateway sets it, on its own refusal, so the stored text names the right
+   * door. The wire schema does not take it from a worker, so a worker cannot name a door. A flag never carries it.
+   */
+  by?: 'gateway';
 }
 
 /** The note for a screen that could not look. A door treats that as a refusal: it cannot say the output is clean. */
@@ -100,9 +105,10 @@ export function mergeNotes(notes: readonly (ScreenNote | undefined)[]): ScreenNo
   if (all.length === 0) return undefined;
   const refusals = all.filter((n) => n.refused);
   const used = refusals.length ? refusals : all;
+  const by = refusals.some((n) => n.by === 'gateway') ? ({ by: 'gateway' } as const) : {};
   const kinds = [...new Set(used.flatMap((n) => n.kinds))].sort(byKind);
   const fields = [...new Set(used.flatMap((n) => n.fields))].sort().slice(0, MAX_NOTE_FIELDS);
-  if (refusals.length) return refusals.some((n) => n.unchecked) ? unchecked() : { refused: true, kinds, fields };
+  if (refusals.length) return refusals.some((n) => n.unchecked) ? { ...unchecked(), ...by } : { refused: true, kinds, fields, ...by };
   return { refused: false, flagged: true, kinds, fields };
 }
 
@@ -117,7 +123,10 @@ export function parseScreenNote(v: unknown): ScreenNote | undefined {
   if (typeof o.refused !== 'boolean') return undefined;
   const kinds = [...new Set((Array.isArray(o.kinds) ? o.kinds : []).filter((k): k is ScreenKind => typeof k === 'string' && KIND_SET.has(k)))].sort(byKind);
   const fields = [...new Set((Array.isArray(o.fields) ? o.fields : []).filter((f): f is string => typeof f === 'string' && FIELD_SET.has(f)))].sort().slice(0, MAX_NOTE_FIELDS);
-  if (o.refused) return o.unchecked === true ? unchecked() : { refused: true, kinds: kinds.filter((k) => REFUSING.has(k)), fields };
+  if (o.refused) {
+    const by = o.by === 'gateway' ? ({ by: 'gateway' } as const) : {};
+    return o.unchecked === true ? { ...unchecked(), ...by } : { refused: true, kinds: kinds.filter((k) => REFUSING.has(k)), fields, ...by };
+  }
   if (o.flagged === true) return { refused: false, flagged: true, kinds, fields };
   return undefined;
 }
@@ -129,7 +138,7 @@ export function screenLine(note: ScreenNote): string {
   return note.fields.length ? `${kinds} in ${note.fields.join(', ')}` : kinds;
 }
 
-/** The `error` of a stage the worker's screen refused. It says what was found and where, never what. */
+/** The `error` of a stage a screen refused. It names the door (the worker's, or the gateway's) and says what was found and where, never what. */
 export function refusalError(note: ScreenNote): string {
-  return `refused by the worker's screen: ${screenLine(note)}. Nothing the stage wrote was sent.`;
+  return `refused by the ${note.by === 'gateway' ? "gateway's" : "worker's"} screen: ${screenLine(note)}. Nothing the stage wrote was sent.`;
 }

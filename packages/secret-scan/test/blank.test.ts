@@ -98,6 +98,106 @@ describe('blankOutput: the output door blanks hits in place', () => {
   });
 });
 
+describe('blankOutput: a long hostile run costs one pass, not one pass per hit', () => {
+  const held = { known: [TOKEN], canaries: [CANARY] };
+  // Measured before the fix (this machine, Node 22): 176 KB of marker text took about 27 s, 176 KB of base64 about 19 s. After: well under a second.
+  // The bound is generous (a loaded CI box) and still far below the old time, so the old behaviour fails it.
+  const BOUND_MS = 8000;
+
+  it('a run of back-to-back markers', () => {
+    const text = CANARY_MARKER.repeat(Math.ceil(176_000 / CANARY_MARKER.length));
+    const started = Date.now();
+    const r = blankOutput(text, held);
+    const took = Date.now() - started;
+    expect(r.text).toBe(BLANK);
+    expect(took).toBeLessThan(BOUND_MS);
+  });
+
+  it('a long base64 run of back-to-back markers', () => {
+    const text = Buffer.from(CANARY_MARKER.repeat(Math.ceil(130_000 / CANARY_MARKER.length))).toString('base64');
+    const started = Date.now();
+    const r = blankOutput(text, held);
+    expect(r.blanked).toBe(true);
+    expect(r.text).toBe(BLANK);
+    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+  });
+
+  it('the same run, but every hit separated by a space (many spans)', () => {
+    const text = `${CANARY_MARKER}z `.repeat(30_000);
+    const started = Date.now();
+    const r = blankOutput(text, held);
+    expect(r.text).toBe(`${BLANK} `.repeat(30_000));
+    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+  });
+
+  it('a plain value repeated, and a value that overlaps itself', () => {
+    const text = CANARY.repeat(50_000);
+    const started = Date.now();
+    expect(blankOutput(text, held).text).toBe(BLANK.repeat(50_000));
+    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+  });
+});
+
+describe('base64 wrapped at a column is still found (the default of GNU base64 is 76, PEM is 64)', () => {
+  const value = `ghp_${CANARY_MARKER}Qz7abcdefghijklmnopqrstuvwxyz0123456789`;
+  const wrap = (s: string, width: number, eol: string) => s.replace(new RegExp(`(.{${width}})(?=.)`, 'g'), `$1${eol}`);
+  const flat = (s: string) => s.replace(/\s/g, '');
+
+  for (const width of [64, 76]) {
+    for (const eol of ['\n', '\r\n']) {
+      it(`width ${width}, ${JSON.stringify(eol)}: every alignment is refused by screen() and blanked whole by blankOutput`, () => {
+        for (const form of ['base64', 'base64url'] as const) {
+          for (let pad = 0; pad < 3 * width; pad++) {
+            // The value sits after `pad` bytes, so the break falls at every offset inside it, at every base64 alignment.
+            const enc = Buffer.from(`${'p'.repeat(pad)}${value} tail`).toString(form);
+            const wrapped = wrap(enc, width, eol);
+            if (pad >= 3 && !wrapped.includes(eol)) continue;
+            const label = `${form} pad ${pad}`;
+            expect(screen(wrapped, {}).refused, label).toBe(true);
+            expect(screen({ a: [wrapped] }, {}).refused, label).toBe(true);
+            const r = blankOutput(wrapped, {});
+            expect(r.blanked, label).toBe(true);
+            expect(flat(r.text), label).toBe(BLANK);
+          }
+        }
+      });
+    }
+  }
+
+  it('a held value and a canary wrapped at 76 are found too, with text around them', () => {
+    for (const v of [TOKEN, CANARY]) {
+      for (let pad = 0; pad < 80; pad++) {
+        const wrapped = wrap(Buffer.from(`${'.'.repeat(pad)}${v}`).toString('base64'), 76, '\n');
+        const opts = { known: [TOKEN], canaries: [CANARY] };
+        // A line after the blob that starts with base64 characters could be its last wrapped line, so the run takes those characters
+        // (a blank costs a character, a leak costs the secret). The text after the first space is kept.
+        expect(screen(`mail:\n${wrapped}\n. bye`, opts).refused, `${v.slice(0, 5)} ${pad}`).toBe(true);
+        expect(blankOutput(`mail:\n${wrapped}\n. bye`, opts).text, `${v.slice(0, 5)} ${pad}`).toBe(`mail:\n${BLANK}\n. bye`);
+      }
+    }
+  });
+
+  it('wrapped base64 inside invalid UTF-8 bytes is found by the byte screen', () => {
+    const wrapped = wrap(Buffer.from(`..${value}`).toString('base64'), 76, '\n');
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(wrapped), Buffer.from([0xff])]);
+    expect(screen(bytes, {}).refused).toBe(true);
+  });
+
+  it('text with line breaks and no base64 of a value is left alone, and stays the same string', () => {
+    const text = 'line one\r\nline two\n' + 'A'.repeat(76) + '\n' + 'B'.repeat(76);
+    expect(blankOutput(text, { known: [TOKEN] })).toEqual({ text, blanked: false, unchecked: false });
+    expect(screen(text, { known: [TOKEN] }).refused).toBe(false);
+  });
+
+  it('is linear on a long wrapped run', () => {
+    const text = wrap(Buffer.from(`${'q'.repeat(400_000)}${value}`).toString('base64'), 76, '\n');
+    const started = Date.now();
+    expect(blankOutput(text, {}).blanked).toBe(true);
+    expect(screen(text, {}).refused).toBe(true);
+    expect(Date.now() - started).toBeLessThan(8000);
+  });
+});
+
 describe('notes: refusals only, and several notes as one', () => {
   const canary = `x ${CANARY_MARKER} y`;
   const shape = 'sk-' + 'ant-api03-' + 'A'.repeat(40);

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { MIN_SCREEN_CHARS } from '@bulig/secret-scan';
 import { z } from 'zod';
 
 /** The two checks that sit between the worker and the pipeline. Both are on by default, in `warn` mode. */
@@ -59,6 +60,23 @@ export interface BuligConfig {
 }
 
 export class ConfigError extends Error {}
+
+/**
+ * The strings in a plugin config's `canaries`. A list that is not a list of strings, or holds a value too short for the screen to look
+ * for (under MIN_SCREEN_CHARS), stops the start with a plain message: a bad list read as no canaries, or a canary every door skips,
+ * would switch canary blanking off without a word. The message names the entry's place, never its value.
+ */
+export const canariesOf = (c: Record<string, unknown> | undefined, plugin: string): string[] => {
+  const v = c?.canaries;
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new ConfigError(`${plugin}: canaries must be a list of strings.`);
+  // A value under the screen's floor is skipped by every door, so it would protect nothing and say nothing. Say it here, by place only.
+  const short = v.findIndex((x) => [...x].length < MIN_SCREEN_CHARS);
+  if (short !== -1) {
+    throw new ConfigError(`${plugin}: canaries entry ${short + 1} is empty or shorter than ${MIN_SCREEN_CHARS} characters, which no screen looks for. Use a longer value.`);
+  }
+  return v as string[];
+};
 
 export const defaultDbPath = (home: string) => join(home, '.bulig', 'bulig.sqlite');
 

@@ -231,6 +231,19 @@ event log holds fewer copies of the title and one more event with the branch (th
 screen off (`createGithub({ screen })`, a seam for tests, not config), commits a canary in a file and finds it on the remote once; the
 same run with the door on is refused.
 
+What is pushed is what was screened. Before a push the door checks that `refs/heads/<branch>` is the reviewed commit, and refuses if it is
+not, so a stage that committed on the branch and then detached HEAD at a clean commit cannot send the branch with its own commits. It then
+runs `git fetch origin` through the pin and only then reads the base, so a stage that rewrote `refs/remotes/origin/*` cannot empty the range
+it looks at. The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`), so what leaves is the reviewed commit and its
+ancestry, which the range covers. The revert push does the same (the branch must be at the commit it just read, and that commit is what is
+pushed). The worker's own
+screen (`start..HEAD`) read the same ancestry at the end of the stage, so in the in-process path the commits that travel are a subset of
+what the worker and each later door screened. On the gateway path the client's `collectChanges` is a working-tree diff against `HEAD`,
+sent as a patch that the kernel applies to its own job folder, so the worker's own commits never travel and the kernel-side door reads the
+kernel's folder. With no base branch found, a range of more than 100 commits is refused and the refusal says that no base was found. The
+canary list is written once, under `worker-claude-code`, and `kernelPluginConfig` copies it to each door; a `canaries` key in the
+`github` config only adds to that list, and a `canaries` value that is not a list of strings stops the plugin at start.
+
 **The folder's git directory is pinned around every stage** (found in the review of #157). A worktree's `.git` is a one-line file in the
 folder the stage writes to. Pointed at a git directory of the stage's own, every later git call there (the changed-files list, this
 screen, the patch, the github plugin's commit and push, gh) would run that directory's clean filter, textconv, fsmonitor or hooks outside

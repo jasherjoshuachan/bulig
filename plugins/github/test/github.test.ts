@@ -635,7 +635,7 @@ describe('pr.requested', () => {
     git(cwd, 'remote', 'set-url', 'origin', join(h.root, 'missing.git'));
     h.fire('pr.requested', { cwd, branch: 'bulig/x-3', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD') });
     const failed = await h.waitFor('pr.failed');
-    expect((failed.payload as { error: string }).error).toMatch(/git push failed/);
+    expect((failed.payload as { error: string }).error).toMatch(/git fetch failed/); // the base is read after a fetch, so a dead remote stops it there, before any push
   });
 });
 
@@ -2732,6 +2732,10 @@ describe('the github door', () => {
       noValue(out, SHAPE);
     });
 
+    it('refuses to start when canaries is not a list of strings', async () => {
+      for (const bad of ['abcdefgh', 12, ['ok', 3], {}]) await expect(setup({ canaries: bad })).rejects.toThrow(/canaries must be a list of strings/);
+    });
+
     it('sends no note when nothing is found', async () => {
       const h = await start();
       const cwd = await worktree(h);
@@ -2788,6 +2792,7 @@ describe('the github door', () => {
       it(`refuses a branch name with ${held} (at the PR, and before the worktree is made)`, async () => {
         const h = await start();
         const r = await ready(h);
+        git(r.cwd, 'branch', `bulig/${value}`, r.sha); // the branch exists at the reviewed commit, so only the name is wrong
         open(h, r, { branch: `bulig/${value}` });
         const out = await answered(h, ['pr.opened', 'pr.failed']);
         expect(out.type).toBe('pr.failed');
@@ -2858,6 +2863,65 @@ describe('the github door', () => {
       expect(out.payload).not.toHaveProperty('screen');
     });
 
+    const stageCommit = (cwd: string, file: string, text: string) => {
+      writeFileSync(join(cwd, file), text);
+      git(cwd, 'add', file);
+      git(cwd, '-c', 'user.name=Stage', '-c', 'user.email=stage@example.com', 'commit', '-q', '-m', 'stage');
+      return git(cwd, 'rev-parse', 'HEAD');
+    };
+
+    it('refuses when the branch is not at the reviewed commit: a stage committed the token on it, then detached HEAD at the clean commit', async () => {
+      const h = await start();
+      const r = await ready(h);
+      stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'checkout', '-q', '--detach', r.sha); // HEAD is the reviewed commit again; the branch is not
+      open(h, r);
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/the branch is at [0-9a-f]{7} but the reviewed commit is /);
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(h.origin && git(h.origin, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('refs/heads/main');
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('reads the base after a fetch: a stage that moved refs/remotes/origin/main onto its own commit does not empty the range', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const tip = stageCommit(r.cwd, 'own.txt', `${TOKEN}\n`);
+      git(r.cwd, 'update-ref', 'refs/remotes/origin/main', tip);
+      git(r.cwd, 'update-ref', 'refs/remotes/origin/HEAD', tip);
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['known-value']);
+      noValue(out, TOKEN);
+      expect(pushed(h)).toEqual([]);
+      expect(createdPr(h)).toBe(false);
+    });
+
+    it('pushes the reviewed commit itself, and the branch is at it on the remote', async () => {
+      const h = await start();
+      const r = await ready(h);
+      open(h, r);
+      expect((await answered(h, ['pr.opened', 'pr.failed'])).type).toBe('pr.opened');
+      expect(git(h.origin, 'rev-parse', `refs/heads/${r.branch}`)).toBe(r.sha);
+    });
+
+    it('says why when the range is too long to read and there is no base to start from', async () => {
+      const { screenPush } = await import('../src/screen.ts');
+      const dir = mkdtempSync(join(tmpdir(), 'bulig-many-'));
+      dirs.push(dir);
+      git(dir, 'init', '-q', '-b', 'main');
+      const tree = git(dir, 'hash-object', '-t', 'tree', '-w', '--stdin'.replace('--stdin', '/dev/null'));
+      let parent = '';
+      for (let i = 0; i < 101; i++) parent = git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `c${i}`);
+      git(dir, 'update-ref', 'refs/heads/main', parent);
+      const verdict = await screenPush(await pinGitDir(dir), undefined, 'bulig/x', 't', 'b', { known: [], canaries: [] });
+      expect(verdict).toMatchObject({ action: 'refuse', note: { unchecked: true } });
+      expect((verdict as { why?: string }).why).toBe('the stage made more than 100 commits, too many to screen; no base branch was found, so every commit on the branch was counted');
+    });
+
     it('screens the whole branch, not only the last commit, after the base was merged in', async () => {
       const h = await start();
       const r = await ready(h);
@@ -2901,6 +2965,15 @@ describe('the github door', () => {
       noValue(out, TOKEN);
       expect(h.calls()).toHaveLength(0);
       expect(pushed(h)).toEqual([]);
+    });
+
+    it('carries the note on revert.failed, as commit.failed and pr.failed do', async () => {
+      const h = await start();
+      const sha = await merged(h);
+      ask(h, sha, { body: `see ${CANARY}` });
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type).toBe('revert.failed');
+      expect((out.payload as { screen: unknown }).screen).toEqual({ refused: true, kinds: ['canary'], fields: ['pr.body'] });
     });
 
     it('warns on a shape-only body and still opens the PR, with the note', async () => {

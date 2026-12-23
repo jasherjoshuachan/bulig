@@ -12,13 +12,13 @@
  * commit by itself, its message and author included, since the commits travel with the branch). Read by git from the folder, never from
  * what a stage said.
  */
-import { stageChanges, type GitPin, type StageChanges } from '@bulig/git';
+import { ChangesError, stageChanges, type GitPin, type StageChanges } from '@bulig/git';
 import { GITHUB_DOOR_FIELDS, UNCHECKED_NOTE, noteOf, screen as defaultScreen, screenLine, type ScreenNote, type ScreenOptions, type ScreenResult } from '@bulig/secret-scan';
 
 export type ScreenFn = (value: unknown, opts?: ScreenOptions) => ScreenResult;
 
 /** What the door found: nothing, only shape-only hits (a note the card shows), or a refusal. */
-export type DoorVerdict = { action: 'send'; note?: undefined } | { action: 'flag'; note: ScreenNote } | { action: 'refuse'; note: ScreenNote };
+export type DoorVerdict = { action: 'send'; note?: undefined } | { action: 'flag'; note: ScreenNote } | { action: 'refuse'; note: ScreenNote; why?: string };
 
 /** What the plugin holds that no stage may carry out: its token, and the canaries its config lists. */
 export interface Held {
@@ -42,14 +42,21 @@ export function screenDoor(value: Record<string, unknown>, held: Held, fn: Scree
   return note.refused ? { action: 'refuse', note } : { action: 'flag', note };
 }
 
-/** `changes` of a folder, under the door's field names for `where`. A folder git cannot read in full is a refusal (undefined). */
-async function readChanges(dir: GitPin, start: string | undefined, bin: string | undefined): Promise<StageChanges | undefined> {
+/**
+ * What git read from a folder, or why it could not. Too large and too many commits are fixed texts that name no path; any other git
+ * failure is not repeated (its message can hold a file name), and is only a refusal.
+ */
+async function readChanges(dir: GitPin, start: string | undefined, bin: string | undefined): Promise<{ changes: StageChanges } | { why: string | undefined }> {
   try {
-    return await stageChanges(dir, start, bin ? { bin } : {});
-  } catch {
-    return undefined; // too large, too many commits, or a git that failed: none of it can be shown clean
+    return { changes: await stageChanges(dir, start, bin ? { bin } : {}) };
+  } catch (err) {
+    const size = err instanceof ChangesError && /too many to screen|too large to screen/.test(err.message) ? err.message : undefined;
+    const hint = size && start === undefined ? `${size}; no base branch was found, so every commit on the branch was counted` : size;
+    return { why: hint };
   }
 }
+
+const cannotLook = (why: string | undefined): DoorVerdict => ({ ...unchecked(), ...(why && { why }) });
 
 const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, added: c.added, binary: c.binary, ...(where === 'push' && { commits: c.commits }) });
 
@@ -58,8 +65,9 @@ const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, 
  * files left out), read through a scratch index so the folder's own index is untouched.
  */
 export async function screenCommit(pin: GitPin, head: string | undefined, message: string, branch: string | undefined, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
-  const changes = await readChanges(pin, head, opts.bin);
-  if (!changes) return unchecked();
+  const read = await readChanges(pin, head, opts.bin);
+  if (!('changes' in read)) return cannotLook(read.why);
+  const changes = read.changes;
   return screenDoor({ commit: { message, ...named('commit', changes) }, ...(branch !== undefined && { branch }) }, held, opts.fn);
 }
 
@@ -68,8 +76,9 @@ export async function screenCommit(pin: GitPin, head: string | undefined, messag
  * base is not a commit: every commit is then the job's), each by itself.
  */
 export async function screenPush(pin: GitPin, base: string | undefined, branch: string, title: string, body: string, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
-  const changes = await readChanges(pin, base, opts.bin);
-  if (!changes) return unchecked();
+  const read = await readChanges(pin, base, opts.bin);
+  if (!('changes' in read)) return cannotLook(read.why);
+  const changes = read.changes;
   return screenDoor({ branch, pr: { title, body }, push: named('push', changes) }, held, opts.fn);
 }
 
@@ -79,4 +88,4 @@ export function screenPr(branch: string, title: string, body: string, held: Held
 }
 
 /** The error of a step the github door refused. It says what was found and where, never what. */
-export const refusalText = (note: ScreenNote, nothing: string): string => `refused by the github door's screen: ${screenLine(note)}. ${nothing}`;
+export const refusalText = (note: ScreenNote, nothing: string, why?: string): string => `refused by the github door's screen: ${screenLine(note)}${why ? ` (${why})` : ''}. ${nothing}`;

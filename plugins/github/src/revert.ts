@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BuligEvent, PluginContext } from '@bulig/plugin-sdk';
+import type { ScreenNote } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import type { ExecResult } from './exec.ts';
 import { refusalText, screenPr, type Held, type ScreenFn } from './screen.ts';
@@ -26,7 +27,7 @@ export interface RevertDeps {
 }
 
 class RevertError extends Error {
-  constructor(message: string, readonly conflicts?: string[]) {
+  constructor(message: string, readonly conflicts?: string[], readonly screen?: ScreenNote) {
     super(message);
   }
 }
@@ -84,7 +85,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       if (!title) throw new RevertError('the request has no PR title');
       // The door: the branch, title and body go to GitHub. The revert's own content is a merge already on the base, so it is not read again.
       const door = screenPr(branch, title, body, held(), screen);
-      if (door.action === 'refuse') throw new RevertError(refusalText(door.note, 'Nothing was pushed and no PR was opened.'));
+      if (door.action === 'refuse') throw new RevertError(refusalText(door.note, 'Nothing was pushed and no PR was opened.'), undefined, door.note);
 
       // Only on a person's yes. The kernel already limits who may ask (revert.request); this checks the job itself said yes.
       const approvals = (await ctx.jobs.stages(jobId)).filter((s) => s.name === 'approve-revert');
@@ -152,7 +153,10 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`the revert changes ${listed(b)} but the merge changed ${listed(a)}, so it was not pushed`);
       }
       const headSha = must('git rev-parse', await runGit(cwd, ['rev-parse', 'HEAD']));
-      must('git push', await again(() => runGit(cwd, ['push', 'origin', `${branch}:refs/heads/${branch}`], true)));
+      // The commit pushed is the one just read, and the branch must be at it, so nothing else rides along.
+      const tip = must('git rev-parse', await runGit(cwd, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]));
+      if (tip !== headSha) throw new RevertError(`the revert branch is at ${tip.slice(0, 7)} but HEAD is ${headSha.slice(0, 7)}, so nothing was pushed`);
+      must('git push', await again(() => runGit(cwd, ['push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
       const made = await again(() => runGh(cwd, ['pr', 'create', '--title', title, '--body', body, '--head', branch, '--base', base]));
       const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
       const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
@@ -164,7 +168,8 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
     } catch (err) {
       await clean().catch(() => {});
       const conflicts = err instanceof RevertError ? err.conflicts : undefined;
-      ctx.emit('revert.failed', { error: err instanceof Error ? err.message : String(err), ...(conflicts && { conflicts }) }, event.jobId);
+      const screened = err instanceof RevertError ? err.screen : undefined;
+      ctx.emit('revert.failed', { error: err instanceof Error ? err.message : String(err), ...(conflicts && { conflicts }), ...(screened && { screen: screened }) }, event.jobId);
     }
   };
 }

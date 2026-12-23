@@ -324,6 +324,10 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       ctx.require('git.push');
       ctx.require('gh.pr');
       const cfg = ctx.config as GithubConfig;
+      // A string would be read one character at a time and a number not at all: the door would look for nothing and say nothing.
+      if (cfg.canaries !== undefined && (!Array.isArray(cfg.canaries) || cfg.canaries.some((c) => typeof c !== 'string'))) {
+        throw new Error('github: canaries must be a list of strings (the canary values this side planted)');
+      }
       const gh = cfg.ghBin ?? 'gh';
       const git = cfg.gitBin ?? 'git';
 
@@ -441,7 +445,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       const held = () => ({ known: [tokenFromConfig()].filter((v): v is string => typeof v === 'string' && v !== ''), canaries: cfg.canaries ?? [] });
       /** A refusal stops the step with an error that names kinds and places only; a flag (shape rules only) is handed back for the card. */
       const door = (verdict: DoorVerdict, nothing: string): ScreenNote | undefined => {
-        if (verdict.action === 'refuse') throw Object.assign(new StepError(refusalText(verdict.note, nothing)), { screen: verdict.note });
+        if (verdict.action === 'refuse') throw Object.assign(new StepError(refusalText(verdict.note, nothing, verdict.why)), { screen: verdict.note });
         return verdict.action === 'flag' ? verdict.note : undefined;
       };
 
@@ -705,13 +709,22 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           }
           const dirty = must('git status', await runGit(pin, ['status', '--porcelain']));
           if (dirty) throw new StepError('the worktree has changes that were never committed or reviewed, so no PR was opened');
+          // What is pushed is the reviewed commit and nothing else, so the branch ref must be that commit: a stage that committed on the
+          // branch and then moved HEAD elsewhere (a detached HEAD at a clean commit) leaves the branch holding commits nobody screened.
+          const tip = await runGit(pin, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+          if (tip.code !== 0 || tip.stdout.trim() !== reviewed) {
+            throw new StepError(`the branch ${tip.code === 0 ? `is at ${short(tip.stdout.trim())}` : 'does not exist here'} but the reviewed commit is ${short(reviewed)}, so nothing was pushed and no PR was opened`);
+          }
+          // The base is read after a fetch, so a ref the stage rewrote under refs/remotes/ cannot shrink the range the door looks at.
+          if (await hasOrigin(pin)) must('git fetch', await again(() => runGit(pin, ['fetch', 'origin'], true)));
           // The door, before the push: the branch name, the title, the body, and every commit the branch holds since the base, each by itself.
           const base = await baseOf(pin);
           const screenNote = door(
             await screenPush(pin, base === EMPTY_TREE ? undefined : base, branch, title, typeof body === 'string' ? body : '', held(), { bin: git, ...(deps.screen && { fn: deps.screen }) }),
             'Nothing was pushed and no PR was opened.',
           );
-          must('git push', await again(() => runGit(pin, ['push', '-u', 'origin', branch], true)));
+          must('git push', await again(() => runGit(pin, ['push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
+          await runGit(pin, ['branch', '--set-upstream-to', `origin/${branch}`, branch]); // for people who use the folder; the push does not depend on it
           const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
           if (cfg.baseBranch) create.push('--base', cfg.baseBranch);
           const made = await again(() => runGh(pin, create));

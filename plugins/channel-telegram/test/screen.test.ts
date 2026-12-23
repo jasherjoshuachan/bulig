@@ -170,8 +170,8 @@ describe('a cut to fit a line cannot leave a piece of a value', () => {
 });
 
 describe('a job title is blanked whole, then cut', () => {
-  // /status cuts a title to 80 characters in the list and 200 on one job. A title is written by a person, or (the github door)
-  // by an issue, so a value can sit across the cut. Blanking first means no piece of it is left.
+  // /status cuts a title to 80 characters in the list. A title is written by a person, or (the github door) by an issue, so a value
+  // can sit across the cut. Blanking first means no piece of it is left. The 200 cut is the kernel's, and drops the word it lands in.
   const repo = '/r';
 
   it('in the /status list, at the 80 character cut', async () => {
@@ -187,17 +187,17 @@ describe('a job title is blanked whole, then cut', () => {
     }
   });
 
-  it('on one job, a value inside the 200 characters the kernel keeps is blanked whole', async () => {
-    // The kernel cuts a title to 200 characters when the job is made (ADR 0017 point 3), so the channel's own 200 cut no longer lands
-    // anywhere. A value that sits wholly inside the kept 200 characters is still blanked whole.
-    for (const at of [100, 150, 160, 164]) {
+  it('on one job, at the 200 character cut', async () => {
+    // The kernel cuts a title to 200 characters when the job is made (ADR 0017 point 3) and drops the word the cut lands in, so a value
+    // across the cut is left out whole; a value inside the kept 200 characters is blanked whole by the screen.
+    for (const at of [100, 150, 164, 180, 190, 192, 196]) {
       const fake = await startFake();
       const b = await boot(fake, { canaries: [CANARY] });
       const job = await b.d.ctx.jobs.create({ repo, title: `${'x'.repeat(at)} ${CANARY} and the rest` });
       fake.say(CHAT, `/status ${job.id.slice(0, 8)}`);
       await until(() => fake.texts(CHAT).length === 1, 'job status');
       const text = fake.texts(CHAT)[0]!;
-      expect(text, `cut ${at}`).not.toContain('kernel-');
+      for (const piece of ['kernel-', 'plain-0', 'BULIG', 'canary-wi']) expect(text, `${piece} ${at}`).not.toContain(piece);
     }
   });
 });

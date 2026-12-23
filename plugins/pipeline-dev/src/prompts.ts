@@ -29,7 +29,9 @@ const RETRY_INTRO = 'This is a retry. Fix these problems first:';
 /**
  * Fill {{name}} slots in a prompt file. Unknown slots become empty text. The data slots (issue, plan, critique and the retry
  * feedback) are fenced here, each with an id made fresh for this prompt. `notes` is already a block (see notesBlock) and goes in as
- * given; every other slot is Bulig's own text.
+ * given. `scope` is not fenced: its entries come from the plan (a model wrote them), one parsed line each, but the person approved
+ * that exact list on the card and the stage is held to it, so it is the stage's rule rather than data. Step 8 of ADR 0017 (the
+ * closed list of parsed fields) narrows what an entry may hold. The other slots (title, base, sha, the data rule) are Bulig's own text.
  */
 export function renderPrompt(name: string, vars: Record<string, string>): string {
   const raw = readFileSync(fileURLToPath(new URL(`${name}.md`, dir)), 'utf8');

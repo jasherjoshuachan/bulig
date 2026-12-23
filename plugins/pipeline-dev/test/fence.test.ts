@@ -93,7 +93,7 @@ describe('prompt templates and data blocks', () => {
         expect(holder[0]!.kind, `${name}: ${text}`).toBe(kind);
         expect(outside.join('\n'), `${name}: ${text}`).not.toContain(text);
       }
-      // The title and the scope are Bulig's own words: outside every block.
+      // The title (flattened by the kernel) and the scope (the list the person approved) stay outside every block.
       expect(outside.join('\n')).toContain('The title');
       expect(blocks.flatMap((b) => b.body).join('\n')).not.toContain('The title');
     }

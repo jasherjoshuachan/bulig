@@ -46,10 +46,14 @@ export function storableJson(value: unknown): string | undefined {
   return json.replace(/(?<!\\)((?:\\\\)*)\\u(?:d[89a-f][0-9a-f]{2}|0000)/g, '$1\\ufffd');
 }
 
-/** Control characters and the invisible ones that can hide or reorder text: C0 and C1, the Arabic letter mark, zero width, direction marks and isolates, the BOM. */
-const CONTROL = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
+/**
+ * Control characters and the invisible ones that can hide or reorder text: C0 and C1, the Arabic letter mark, zero width, direction marks
+ * and isolates, the BOM; and the blank fillers that draw nothing but take up width (soft hyphen, the Hangul fillers, the Braille blank),
+ * which could pad a quoted line so a phone wraps a fake heading to the start of a row.
+ */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿\u00ad\u115f\u1160\u2800\u3164\uffa0]+/g;
 /** The same set without tab and line feed, which a multi-line text keeps. */
-const CONTROL_KEEP_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u0084\u0086-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
+const CONTROL_KEEP_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u0084\u0086-\u009f؜​-‏‪-‮⁠⁦-⁩﻿\u00ad\u115f\u1160\u2800\u3164\uffa0]+/g;
 
 /**
  * One line of at most `n` characters, no control or invisible characters. Cut first, so a 1 MB string costs no more than its
@@ -60,8 +64,31 @@ export const flatLine = (s: string, n: number): string => clipText(s, n).replace
 /** The longest a job title may be, in characters (ADR 0017 point 3). */
 export const MAX_TITLE_CHARS = 200;
 
-/** A job title as the kernel stores it: one flattened line of at most MAX_TITLE_CHARS characters. Flattening a flat title changes nothing. */
-export const jobTitle = (s: string): string => flatLine(s, MAX_TITLE_CHARS);
+/** How much of a title jobTitle reads at most, so a 1 MB title costs no more than this. */
+const TITLE_READ_CHARS = 4096;
+/** The title kept when the cut leaves no whole word: the title was one run of characters with no space in its first 200. */
+export const TITLE_CUT = '(title cut: no space in its first 200 characters)';
+/** A character flatLine turns into a space: whitespace, or a control or invisible one. */
+const breaksWord = (c: string | undefined): boolean => c !== undefined && (/\s/.test(c) || new RegExp(CONTROL.source).test(c));
+
+/**
+ * A job title as the kernel stores it: one flattened line of at most MAX_TITLE_CHARS characters. Flattening a flat title changes nothing.
+ * When the title is longer, the cut never splits a word: the word the cut lands in is dropped whole. A secret pasted into a title
+ * (or an issue's title, through the github door) has no spaces, so it is kept whole, where the screens can blank it, or left out
+ * whole; a prefix of it, which no screen can tell from text, is never stored (ADR 0017 point 3).
+ */
+export function jobTitle(s: string): string {
+  const raw = clipText(s, TITLE_READ_CHARS);
+  const flat = flatLine(raw, raw.length);
+  const rawCut = raw.length < s.length;
+  if (flat.length <= MAX_TITLE_CHARS && !rawCut) return flat;
+  // Is the cut on a word boundary? Past 200 flat characters: the next flat character is a space. Inside them (the raw read stopped and
+  // flattening shrank the rest): the last character read, or the first one not read, breaks a word.
+  const head = flat.length > MAX_TITLE_CHARS ? clipText(flat, MAX_TITLE_CHARS) : flat;
+  const onBoundary = flat.length > MAX_TITLE_CHARS ? flat[head.length] === ' ' : breaksWord(raw[raw.length - 1]) || breaksWord(s[raw.length]);
+  const kept = onBoundary ? head.trimEnd() : head.replace(/\S*$/, '').trimEnd();
+  return kept || TITLE_CUT;
+}
 
 /** What a data block can hold. The label is written into the block's start and end lines. */
 export const FENCE_KINDS = ['task details', 'plan from an earlier stage', 'review', 'notes from past jobs', 'file from the repo'] as const;

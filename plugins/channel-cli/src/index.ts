@@ -1,4 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
+import { UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
@@ -8,6 +9,11 @@ export interface CliChannelOptions {
   write?: (line: string) => void;
   /** Print only events that belong to this job. */
   onlyJob?: string;
+  /**
+   * The screen run on every line before it is written (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that
+   * throws), or `false` for none. For tests and the red-team control only, never read from config.
+   */
+  screen?: false | ((text: string, opts: BlankOptions) => BlankResult);
 }
 
 export interface CliChannel {
@@ -165,9 +171,41 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       // approval.grant is optional: without it the channel only prints, and grant and deny refuse. A server can then leave
       // approvals to the chat channel's buttons alone.
       ctx = c;
+      const canaries = c.config.canaries as unknown;
+      if (canaries !== undefined && (!Array.isArray(canaries) || !canaries.every((x) => typeof x === 'string'))) {
+        throw new Error('channel-cli: canaries must be a list of strings.');
+      }
+      // ADR 0017 point 5, the output door: the kernel's canaries (from the `canaries` of the worker-claude-code config, which `bulig`
+      // copies here) and the canary marker. A hit is blanked in place and the line still prints. This side holds no token of its own.
+      const heldHere: BlankOptions = { canaries: (canaries as string[] | undefined) ?? [] };
+      /** One text with every hit blanked, not yet cut. A failing screen holds the text back whole. */
+      const blankWhole = (text: string): BlankResult => {
+        try {
+          return (opts.screen || blankOutput)(text, heldHere);
+        } catch {
+          return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
+        }
+      };
       const show = (e: BuligEvent) => {
         if (opts.onlyJob && e.jobId !== opts.onlyJob) return;
-        for (const l of format(e) ?? []) write(l);
+        // Every field is blanked whole, before format() cuts any of them to fit a line: a cut inside a value would leave a piece of
+        // it that no rule can find. The finished lines are screened again below.
+        let warned: BlankResult | undefined;
+        const pre = opts.screen === false ? e : { ...e, payload: mapStrings(e.payload, (t) => {
+          const r = blankWhole(t);
+          if (r.blanked) warned = r;
+          return r.text;
+        }) };
+        const lines = format(pre) ?? [];
+        if (warned) c.log.warn((warned as BlankResult).unchecked ? 'channel-cli: the screen could not check an output field, so it was held back whole' : 'channel-cli: blanked a held value in the output');
+        if (lines.length === 0) return;
+        if (opts.screen === false) return void lines.forEach((l) => write(l));
+        // The lines are screened as one text, so a value that runs over a line break is still found. A text with no hit is written
+        // exactly as it was, line for line.
+        const r = blankWhole(lines.join('\n'));
+        if (!r.blanked) return void lines.forEach((l) => write(l));
+        c.log.warn(r.unchecked ? 'channel-cli: the screen could not check an output line, so it was held back whole' : 'channel-cli: blanked a held value in the output');
+        for (const l of r.text.split('\n')) write(l);
       };
       for (const pattern of [
         'approval.requested',

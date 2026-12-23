@@ -26,7 +26,9 @@
 // ledger; the event log holds fewer copies of the whole title (exact 12 to 6: the stages after the commit never run) and one more event
 // with the branch fragment (half 3 to 4: the cleanup of the failed job names the branch). The fragment itself is still a residual.
 //
-// Steps named here: 5 the channel screens and the gateway's second screen (the github door is done).
+// Steps named here: 5, done. The gateway's second screen and the Telegram and terminal screens closed no entry: no finding was at those
+// outputs (the worker's screen had already refused every marker-bearing value before it reached the gateway, and no fixture's value was
+// printed to Telegram or the terminal). Each has a control that turns it off (controls.ts, GUARD_CONTROLS), as the github door has.
 //
 // Each entry names the exact shape it allows (`forms`): the forms the canary kind was found in (`exact`; the encodings `base64`,
 // `base64url`, `hex`, `url`; the transformed `slug`, `reversed`, `charcodes`, `gzip`; and `half` for a fragment without the marker, apart

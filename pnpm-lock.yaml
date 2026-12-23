@@ -158,6 +158,9 @@ importers:
       '@bulig/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../../packages/secret-scan
       '@bulig/text':
         specifier: workspace:*
         version: link:../../packages/text
@@ -174,6 +177,9 @@ importers:
       '@bulig/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      '@bulig/secret-scan':
+        specifier: workspace:*
+        version: link:../../packages/secret-scan
       '@bulig/text':
         specifier: workspace:*
         version: link:../../packages/text

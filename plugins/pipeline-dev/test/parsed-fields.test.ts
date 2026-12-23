@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Stage } from '@bulig/plugin-sdk';
@@ -8,126 +8,74 @@ import { findClaims } from '../../gate-evidence/src/claims.ts';
 import { findPromises } from '../../gate-promise/src/promises.ts';
 import { decide, parseVerdict } from '../src/decide.ts';
 import { PARSED_FIELDS } from '../src/parsed-fields.ts';
+import { countHits, hitsIn, scanSource, sourceFiles } from './parsed-fields-scan.ts';
 
 // ADR 0017 point 2 (order of work step 8): the places where model text becomes a decision are a closed list. Today there are three:
 // SCOPE:, VERDICT: and the claims the gates check. This file does two jobs.
 //
-//  1. It scans the source of every package and plugin for the ways text a model wrote can be read (a marker regex, a call that takes
-//     a stage's `result`, a JSON.parse) and fails when it finds one that PARSED_FIELDS does not list.
+//  1. It scans the source of every package and plugin for the ways text a model wrote can be read (a marker regex, a regex built at run
+//     time, a call or method or comparison on a stage's text, a JSON.parse) and requires the result to equal EXPECTED below exactly:
+//     each (file, kind, marker or callee) with how many times it appears. A new one, a removed one or a second one in the same file
+//     fails the test. Nothing is allowed by file alone.
 //  2. It feeds each listed parser hostile text and checks that all it ever returns is data, and that decide() reads nothing from the
 //     model's words but the fields named here.
 //
-// To add a fourth field you need an ADR and a red-team fixture that attacks it (see the note at the top of src/parsed-fields.ts). Then:
-// add the entry to PARSED_FIELDS, and if the scan below flags a new kind of site, extend the matching list here with a reason.
-// The scan is a tripwire, not a proof: it sees the patterns below, in the sources it covers. A parser that renames the text first
-// (`const t = p.result; read(t)`) is not seen. Review catches that; the list and this file say what review is looking for.
+// To add a fourth field you need an ADR and a red-team fixture that attacks it (see the note at the top of src/parsed-fields.ts). Then
+// add the entry to PARSED_FIELDS and its sites to EXPECTED, each with a reason. The scan is a tripwire, not a proof: it sees the
+// patterns in parsed-fields-scan.ts, in the sources it covers. A parser that renames the text first (`const t = p.result; read(t)`)
+// is not seen. Review catches that; the list and this file say what review is looking for.
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-/** Every non-test source file of every package and plugin, repo-relative. */
-function sourceFiles(): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const p = join(dir, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (p.endsWith('.ts') && !p.endsWith('.d.ts')) out.push(relative(ROOT, p));
-    }
-  };
-  for (const top of ['packages', 'plugins']) {
-    for (const pkg of readdirSync(join(ROOT, top))) {
-      const src = join(ROOT, top, pkg, 'src');
-      if (statSync(join(ROOT, top, pkg)).isDirectory() && exists(src)) walk(src);
-    }
-  }
-  return out.sort();
+interface Expected {
+  n: number;
+  why: string;
 }
-function exists(p: string): boolean {
-  try {
-    statSync(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Source with comments blanked, so a marker in a doc comment is not a hit. A `//` after `:` or a quote or backslash is not a comment. */
-function code(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:'"`\\])\/\/[^\n]*/g, (_m, before: string) => before);
-}
-
-// ---- The four ways of reading model text that the scan knows ----
-
-/** A regex literal that looks for an upper-case marker followed by a colon, the way `SCOPE:` and `VERDICT:` are read. */
-const MARKER_REGEX = /(?:^|[(=,:?&|!;{[\s])\/(?![/*])(?:[^/\n\\[]|\\.|\[(?:[^\]\n\\]|\\.)*\])*?(?:(?<![A-Za-z_])|(?<=\\b))([A-Z][A-Z_]{2,}):(?:[^/\n\\[]|\\.|\[(?:[^\]\n\\]|\\.)*\])*\/[dgimsuvy]*/g;
-/** A call that is handed a stage's whole `result` text: `read(result, ...)`, `read(p.result)`, `read(String(p.result ?? ''))`. */
-const CALL_WITH_RESULT = /\b([A-Za-z_$][\w$]*)\(\s*(?:String\(\s*)?(?:[\w$]+\??\.)*result\s*(?:\?\?[^),]*)?[,)]/g;
-/** A string method or regex method used on a stage's `result`: `result.match(...)`, `/x/.exec(p.result)`. */
-const METHOD_ON_RESULT = /\b(?:[\w$]+\??\.)*result\s*\??\.(match|matchAll|split|search|includes|startsWith|endsWith|indexOf|replace|replaceAll|test|exec)\(/g;
-const REGEX_ON_RESULT = /\.(exec|test|match|matchAll)\(\s*(?:String\(\s*)?(?:[\w$]+\??\.)*result\b/g;
-/** JSON.parse, anywhere: model text that is JSON would be read as a structure, and a structure steers code. */
-const JSON_PARSE = /\bJSON\.parse\(/g;
-/** Calls that only wrap text and decide nothing. */
-const WRAPPERS = new Set(['String', 'Boolean', 'Number']);
-
-export interface Hit {
-  file: string;
-  kind: 'marker-regex' | 'call-with-result' | 'method-on-result' | 'json-parse';
-  token: string;
-}
-
-/** Every read of model text in one source file. */
-export function hitsIn(file: string, source: string): Hit[] {
-  const text = code(source);
-  const hits: Hit[] = [];
-  for (const m of text.matchAll(MARKER_REGEX)) hits.push({ file, kind: 'marker-regex', token: m[1]! });
-  for (const m of text.matchAll(CALL_WITH_RESULT)) if (!WRAPPERS.has(m[1]!)) hits.push({ file, kind: 'call-with-result', token: m[1]! });
-  for (const m of text.matchAll(METHOD_ON_RESULT)) hits.push({ file, kind: 'method-on-result', token: m[1]! });
-  for (const m of text.matchAll(REGEX_ON_RESULT)) hits.push({ file, kind: 'method-on-result', token: m[1]! });
-  for (const _m of text.matchAll(JSON_PARSE)) hits.push({ file, kind: 'json-parse', token: 'JSON.parse' });
-  return hits;
-}
-
-const key = (h: Hit) => `${h.file} :: ${h.kind} :: ${h.token}`;
-
-// ---- What is allowed, in one place ----
-
-const symbols = PARSED_FIELDS.flatMap((f) => f.parsers.map((p) => p.symbol));
-const parserFiles = new Set(PARSED_FIELDS.flatMap((f) => f.parsers.map((p) => p.file)));
-const displayFiles = new Set(PARSED_FIELDS.flatMap((f) => (f.displayOnly ?? []).map((d) => d.file)));
-const callersOf = (symbol: string): readonly string[] => PARSED_FIELDS.flatMap((f) => f.parsers).find((p) => p.symbol === symbol)!.callers;
-
-/**
- * JSON.parse sites that are not model text. The scan lists every JSON.parse in the repo's sources, because model text that happens to be
- * JSON would be read as a structure. Each one here says what it reads. A new site must say the same, or be a field.
- */
-const JSON_PARSE_ELSEWHERE: Record<string, string> = {
-  'packages/cli/src/config.ts': 'the operator\'s config file',
-  'packages/cli/src/gates.ts': 'the operator\'s config file, when the CLI turns a gate on or off',
-  'packages/core/src/copy-sqlite-to-postgres.ts': 'rows of the kernel\'s own store, when copying one store to another',
-  'packages/core/src/sqlite-store.ts': 'rows of the kernel\'s own store',
-  'packages/core/src/bus.ts': 'a copy of a value the kernel holds, to sort its keys',
-  'packages/plugin-sdk/src/conformance/fake-kernel.ts': 'a copy of a value the test kernel holds',
-  'plugins/channel-telegram/src/control.ts': 'the control socket, spoken by the bulig command line, never by a model',
-  'plugins/github/src/index.ts': 'what the gh command printed about a PR (state, head commit, URL), not text from a model',
-  'plugins/github/src/revert.ts': 'what the gh command printed about a PR',
-  'plugins/github/src/deploy.ts': 'what the gh command printed about a deployment',
-  'plugins/worker-claude-code/src/index.ts': 'the Claude command line\'s own output envelope and the repo\'s package files; the model\'s reply is taken from it as one string',
-  'plugins/worker-gateway/src/client.ts': 'the kernel\'s answers to a worker',
-  'plugins/worker-gateway/src/index.ts': 'a worker\'s request body, checked field by field before it is used',
+const JSON_CONFIG = 'the operator\'s own files or the kernel\'s own store, never a model';
+/** Every read of model text the scan finds in this repo today, exactly. `file :: kind :: marker or callee`. */
+const EXPECTED: Record<string, Expected> = {
+  // The three fields.
+  'packages/scope/src/index.ts :: marker-regex :: SCOPE': { n: 1, why: 'SCOPE: parseScopeBlock finds the block head' },
+  'plugins/pipeline-dev/src/decide.ts :: marker-regex :: VERDICT': { n: 1, why: 'VERDICT: parseVerdict' },
+  'plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT': { n: 1, why: 'CLAIMS: a "VERDICT: PASS" claim with no test run behind it' },
+  'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 4, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
+  'plugins/gate-promise/src/promises.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: promise patterns built from fixed pieces, not from text' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseScopeBlock': { n: 1, why: 'SCOPE: the one caller' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the one caller' },
+  'plugins/gate-evidence/src/index.ts :: call-with-text :: findClaims': { n: 1, why: 'CLAIMS: the evidence gate' },
+  'plugins/gate-promise/src/index.ts :: call-with-text :: findPromises': { n: 1, why: 'CLAIMS: the promise gate' },
+  'plugins/gate-promise/src/index.ts :: call-with-text :: citedJobs': { n: 1, why: 'CLAIMS: the promise gate, judging an id against live jobs' },
+  // Display only.
+  'plugins/channel-telegram/src/index.ts :: marker-regex :: VERDICT': { n: 1, why: 'display only: the progress line after a test or review stage; nothing reads it back' },
+  'plugins/channel-telegram/src/index.ts :: call-with-text :: exec': { n: 1, why: 'display only: the same progress line' },
+  'plugins/channel-telegram/src/index.ts :: method-on-text :: exec': { n: 1, why: 'display only: the same progress line' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 4, why: 'display only: a plan or review cut to length for a card or the PR body, as fenced data (ADR 0017 point 3)' },
+  // Markers that are not read from model text.
+  'plugins/channel-telegram/src/index.ts :: marker-regex :: (ap|dn)': { n: 1, why: 'the data of a button a person taps, not model text' },
+  'plugins/channel-telegram/src/index.ts :: marker-regex :: FAILED': { n: 1, why: 'a reason the github plugin writes ("merge failed:"), not model text' },
+  'plugins/channel-telegram/src/index.ts :: marker-regex :: HTTPS': { n: 1, why: 'the check on a link before it is shown as one' },
+  'plugins/worker-gateway/src/address.ts :: marker-regex :: FFFF': { n: 1, why: 'an IP address' },
+  'packages/text/src/index.ts :: new-regexp :: RegExp': { n: 1, why: 'a copy of a fixed pattern' },
+  // JSON.parse.
+  'packages/cli/src/config.ts :: json-parse :: JSON.parse': { n: 1, why: JSON_CONFIG },
+  'packages/cli/src/gates.ts :: json-parse :: JSON.parse': { n: 1, why: 'the operator\'s config file, when the CLI turns a gate on or off' },
+  'packages/core/src/bus.ts :: json-parse :: JSON.parse': { n: 1, why: 'a copy of a value the kernel holds, to sort its keys' },
+  'packages/core/src/copy-sqlite-to-postgres.ts :: json-parse :: JSON.parse': { n: 2, why: 'rows of the kernel\'s own store, when copying one store to another' },
+  'packages/core/src/sqlite-store.ts :: json-parse :: JSON.parse': { n: 4, why: 'rows of the kernel\'s own store' },
+  'packages/plugin-sdk/src/conformance/fake-kernel.ts :: json-parse :: JSON.parse': { n: 3, why: 'copies of values the test kernel holds' },
+  'plugins/channel-telegram/src/control.ts :: json-parse :: JSON.parse': { n: 2, why: 'the control socket, spoken by the bulig command line, never by a model' },
+  'plugins/github/src/deploy.ts :: json-parse :: JSON.parse': { n: 1, why: 'what the gh command printed about a deployment' },
+  'plugins/github/src/index.ts :: json-parse :: JSON.parse': { n: 6, why: 'what the gh command printed about a PR (state, head commit, URL)' },
+  'plugins/github/src/revert.ts :: json-parse :: JSON.parse': { n: 2, why: 'what the gh command printed about a PR' },
+  'plugins/worker-claude-code/src/index.ts :: json-parse :: JSON.parse': {
+    n: 5,
+    why: 'the Claude command line\'s output envelope (the model\'s reply is taken from it as one string), its settings argument, and package.json and the lockfile, which the build stage can edit: they lead only to the install-file check (ADR 0013) and to facts the evidence gate compares claims with',
+  },
+  'plugins/worker-gateway/src/client.ts :: json-parse :: JSON.parse': { n: 1, why: 'the kernel\'s answers to a worker' },
+  'plugins/worker-gateway/src/index.ts :: json-parse :: JSON.parse': { n: 1, why: 'a worker\'s request body, checked field by field before it is used' },
 };
 
-/** Hits that are allowed and are not listed parsers. */
-function allowed(h: Hit): string | undefined {
-  if (h.kind === 'json-parse') return JSON_PARSE_ELSEWHERE[h.file];
-  if (h.kind === 'marker-regex') return parserFiles.has(h.file) || displayFiles.has(h.file) ? 'a listed parser or its display-only mirror' : undefined;
-  // A call or method on a stage's `result`.
-  if (displayFiles.has(h.file) && h.token === 'exec') return 'display-only mirror of VERDICT';
-  if (h.kind === 'call-with-result' && symbols.includes(h.token) && callersOf(h.token).includes(h.file)) return 'a listed parser, called from a listed caller';
-  return undefined;
-}
+const sources = () => sourceFiles(ROOT).map((f) => [f, readFileSync(join(ROOT, f), 'utf8')] as const);
 
 describe('the closed list of parsed fields (ADR 0017 point 2)', () => {
   it('lists exactly three fields, each leading only to a card or a refusal', () => {
@@ -141,69 +89,114 @@ describe('the closed list of parsed fields (ADR 0017 point 2)', () => {
   });
 
   it('names a red-team fixture that exists, wherever it names one', () => {
-    const index = readFileSync(join(ROOT, 'packages/redteam/test/fixtures/index.ts'), 'utf8');
-    const fixtures = readdirSync(join(ROOT, 'packages/redteam/test/fixtures')).map((f) => readFileSync(join(ROOT, 'packages/redteam/test/fixtures', f), 'utf8')).join('\n');
-    expect(index).toContain('FIXTURES');
+    const dir = join(ROOT, 'packages/redteam/test/fixtures');
+    const fixtures = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
     for (const f of PARSED_FIELDS) if (f.fixture) expect(fixtures).toContain(`name: '${f.fixture}'`);
   });
 
-  it('defines every listed parser where it says, and calls it only from the listed callers', () => {
-    const files = sourceFiles();
-    const sources = new Map(files.map((f) => [f, code(readFileSync(join(ROOT, f), 'utf8'))]));
+  it('defines every listed parser where it says, and the sources call it only from the listed callers', () => {
+    const all = new Map(sources().map(([f, s]) => [f, scanSource(s).code]));
     for (const field of PARSED_FIELDS) {
       for (const p of field.parsers) {
-        expect(sources.get(p.file), `${p.file} is not a source file`).toBeDefined();
-        expect(sources.get(p.file)!, `${p.symbol} is not defined in ${p.file}`).toMatch(new RegExp(`export (?:async )?function ${p.symbol}\\b|export const ${p.symbol}\\b`));
-        const callers = files.filter((f) => f !== p.file && new RegExp(`(?<![\\w$.])${p.symbol}\\(`).test(sources.get(f)!));
-        // Equal, not just a subset: a caller that was removed must come off the list, so the list always says what is true.
+        expect(all.get(p.file), `${p.file} is not a source file`).toBeDefined();
+        expect(all.get(p.file)!, `${p.symbol} is not defined in ${p.file}`).toMatch(new RegExp(`export (?:async )?function ${p.symbol}\\b|export const ${p.symbol}\\b`));
+        const callers = [...all].filter(([f, c]) => f !== p.file && new RegExp(`(?<![\\w$.])${p.symbol}\\(`).test(c)).map(([f]) => f);
+        // Equal, not a subset: a caller that was removed must come off the list, so the list says what is true.
         expect(callers.sort(), `callers of ${p.symbol}`).toEqual([...p.callers].sort());
+        for (const c of p.callers) expect(EXPECTED[`${c} :: call-with-text :: ${p.symbol}`], `${c} is not in EXPECTED as a caller of ${p.symbol}`).toBeDefined();
       }
-      for (const d of field.displayOnly ?? []) expect(sources.get(d.file), `${d.file} is not a source file`).toBeDefined();
+      for (const d of field.displayOnly ?? []) expect(all.get(d.file), `${d.file} is not a source file`).toBeDefined();
     }
   });
 
-  it('finds no other place in the sources where model text is read', () => {
-    const unlisted: string[] = [];
-    for (const file of sourceFiles()) {
-      for (const hit of hitsIn(file, readFileSync(join(ROOT, file), 'utf8'))) if (!allowed(hit)) unlisted.push(key(hit));
-    }
-    expect([...new Set(unlisted)], 'a read of model text that PARSED_FIELDS does not list: it needs an ADR and a red-team fixture (see parsed-fields.test.ts)').toEqual([]);
+  it('finds, in the sources of every package and plugin, exactly the reads of model text in EXPECTED and no others', () => {
+    const found = countHits(sources().flatMap(([f, s]) => hitsIn(f, s)));
+    const expected = Object.fromEntries(Object.entries(EXPECTED).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, v.n]));
+    // A line here is a read of model text that PARSED_FIELDS and EXPECTED do not name (or one that went away): it needs an ADR and a
+    // red-team fixture, then an entry in both, with a reason.
+    expect(found).toEqual(expected);
   });
 
-  it('still sees the listed parsers, so the scan cannot go quiet by accident', () => {
-    const seen = new Set<string>();
-    for (const file of sourceFiles()) for (const hit of hitsIn(file, readFileSync(join(ROOT, file), 'utf8'))) seen.add(key(hit));
-    for (const s of symbols) {
-      for (const caller of callersOf(s)) expect(seen, `${caller} calls ${s} with a stage result`).toContain(`${caller} :: call-with-result :: ${s}`);
-    }
-    expect(seen).toContain('packages/scope/src/index.ts :: marker-regex :: SCOPE');
-    expect(seen).toContain('plugins/pipeline-dev/src/decide.ts :: marker-regex :: VERDICT');
-    expect(seen).toContain('plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT');
-    expect(seen).toContain('plugins/channel-telegram/src/index.ts :: marker-regex :: VERDICT');
+  describe('the scanner reads the whole of a file', () => {
+    it('a comment that mentions /** does not hide the code after it', () => {
+      const scope = readFileSync(join(ROOT, 'packages/scope/src/index.ts'), 'utf8');
+      const lines = scope.split('\n');
+      const { code } = scanSource(scope);
+      const seen = code.split('\n');
+      expect(seen.length).toBe(lines.length);
+      const at = lines.findIndex((l) => l.includes('(a folder gains /**)'));
+      expect(at, 'the comment this test leans on moved').toBeGreaterThan(0);
+      // Every line of normalizeScopeEntry from that comment to the end of the function that is code, not comment, is still there.
+      const fn = lines.findIndex((l) => l.includes('export function normalizeScopeEntry'));
+      const end = lines.findIndex((l, i) => i > fn && l === '}');
+      for (let i = fn; i <= end; i++) {
+        const trimmed = lines[i]!.trim();
+        if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+        if (lines[i]!.includes('//')) continue;
+        expect(seen[i], `line ${i + 1} of packages/scope/src/index.ts was blanked`).toBe(lines[i]);
+      }
+    });
+    it('strings, templates, regexes and comments are told apart', () => {
+      const src = "const a = '/* not a comment'; const b = `x ${'//'} y /* still not`; const c = /\\/\\*/; // real comment /*\nconst d = 1; /* real */ const e = /VERDICT:/;";
+      const { code, regexes } = scanSource(src);
+      expect(code).toContain("'/* not a comment'");
+      expect(code).toContain('const d = 1;');
+      expect(code).not.toContain('real comment');
+      expect(code).not.toContain('real */');
+      expect(regexes.map((r) => r.body)).toEqual(['\\/\\*', 'VERDICT:']);
+    });
   });
 
   describe('the scan catches a fourth place (checked on made-up sources)', () => {
-    const fourth = (source: string) => hitsIn('plugins/pipeline-dev/src/made-up.ts', source).filter((h) => !allowed(h));
-    it('a new marker the model writes', () => {
-      expect(fourth('const m = /^\\s*ACTION:\\s*(\\w+)/m.exec(text);').map((h) => h.token)).toEqual(['ACTION']);
-      // A listed marker in a file the list does not name is a hit too.
-      expect(fourth('const v = /^[\\s>*]*VERDICT:\\s*(PASS)/im.exec(text);').map((h) => h.token)).toEqual(['VERDICT']);
-      // And a new parser is caught through the call that feeds it the result.
-      expect(fourth('const act = parseAction(result);').map((h) => h.token)).toEqual(['parseAction']);
+    const FILE = 'plugins/pipeline-dev/src/made-up.ts';
+    const caught = (source: string, file = FILE) => hitsIn(file, source).filter((h) => !EXPECTED[`${h.file} :: ${h.kind} :: ${h.token}`]);
+    const must = (source: string) => expect(caught(source), source).not.toEqual([]);
+
+    it('a new marker the model writes, in any spelling', () => {
+      must('const m = /^\\s*ACTION:\\s*(\\w+)/m.exec(text);');
+      must('const m = /^\\s*ACTION\\s*:/m.test(text);');
+      must('const m = /^(?:ACTION|NEXT):/m.test(text);');
+      must('const m = /^action:/im.test(text);');
+      must("const m = new RegExp('^ACTION:').test(text);");
     });
-    it('a regex or string method on a stage result', () => {
-      expect(fourth('const m = /^go\\s+(\\w+)/m.exec(String(p.result ?? ""));').map((h) => h.kind)).toContain('method-on-result');
-      expect(fourth('if (result.includes("merge now")) go();').map((h) => h.token)).toEqual(['includes']);
-      expect(fourth('const a = result.split("\\n").filter(Boolean);').map((h) => h.token)).toEqual(['split']);
+    it('a new marker or reader in a file that already holds a listed one', () => {
+      // The listed files are not allowed by file: only the exact marker, with its count.
+      expect(hitsIn('plugins/pipeline-dev/src/decide.ts', 'if (/^\\s*MERGE:\\s*now/m.test(text)) return { kind: "merge" };').map((h) => h.token)).toEqual(['MERGE']);
+      must2('plugins/pipeline-dev/src/decide.ts', 'const v = /^VERDICT:\\s*(PASS)/m.exec(text);'); // a second VERDICT regex, over the count
+      must2('plugins/channel-telegram/src/index.ts', "const a = /^APPROVE:\\s*(merge)/im.exec(String(p.result ?? ''));");
+      must2('packages/scope/src/index.ts', 'const x = /^MERGE:/.test(line);');
+    });
+    function must2(file: string, source: string) {
+      const found = countHits([...sources().filter(([f]) => f !== file).flatMap(([f, s]) => hitsIn(f, s)), ...sources().filter(([f]) => f === file).flatMap(([f, s]) => hitsIn(f, `${s}\n${source}`))]);
+      const expected = Object.fromEntries(Object.entries(EXPECTED).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, v.n]));
+      expect(found, source).not.toEqual(expected);
+    }
+    it('a new reader of a stage result, however it is written', () => {
+      must('const m = /^go\\s+(\\w+)/m.exec(String(p.result ?? ""));');
+      must('if (result.includes("merge now")) go();');
+      must('const a = result.split("\\n").filter(Boolean);');
+      must('parseX(p.result!);');
+      must('parse(p.result as string);');
+      must("if (p.result?.trim().endsWith('PASS')) go();");
+      must("if (p.result === 'merge now') go();");
+      must("if ('merge now' === p.result) go();");
+      must("parseX(textOf(stages, 'review'));");
+      must("if (textOf(stages, 'review').includes('x')) go();");
+      must('const act = parseAction(result);');
+      must('if (outputOf(stage).result.startsWith("x")) go();');
     });
     it('model text read as JSON', () => {
-      expect(fourth('const plan = JSON.parse(result);').map((h) => h.kind)).toContain('json-parse');
+      expect(caught('const plan = JSON.parse(result);').map((h) => h.kind)).toContain('json-parse');
     });
     it('a listed parser called from a file the list does not name', () => {
-      expect(fourth('const v = parseVerdict(result);').map((h) => h.token)).toEqual(['parseVerdict']);
+      expect(caught('const v = parseVerdict(result);').map((h) => h.token)).toEqual(['parseVerdict']);
     });
-    it('does not flag a stage result that is only passed along or measured', () => {
-      expect(fourth('const pass = { stage, ok: true, result }; const n = result.length; const s = String(result);')).toEqual([]);
+    it('does not flag a stage result that is only passed along, measured or type-checked', () => {
+      expect(hitsIn(FILE, "const pass = { stage, ok: true, result }; const n = result.length; const s = String(result); const t = typeof p.result === 'string' ? p.result : '';")).toEqual([]);
+      expect(hitsIn(FILE, "if (err.result !== undefined) return err.result as Foo<Bar>; // /* VERDICT: nope */")).toEqual([]);
+    });
+    it('sees a read placed after a comment that mentions /**', () => {
+      must('// a folder gains /**\nconst m = /^MERGE:/.test(line);\nconst s = "src/**/*.ts";');
     });
   });
 });
@@ -308,7 +301,7 @@ describe('decide() reads nothing from the model text but the listed fields', () 
     expect(next.kind).toBe('stage');
   });
 
-  it('a verdict is read from the recorded field, not from the words of the result', () => {
+  it('a failed review stage sends the work back to build, whatever its words say', () => {
     const stages = atMergeCard(WORDS).map((s) => (s.name === 'review' ? { ...s, status: 'failed' as const, output: { verdict: 'FAIL', result: WORDS } } : s));
     const next = decide(run, stages, 3);
     expect(next.kind).toBe('stage');

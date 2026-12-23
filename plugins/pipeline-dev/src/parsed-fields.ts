@@ -5,7 +5,7 @@
  * (gate-evidence and gate-promise). None of them can act alone. Each one ends at a person's card or at a refusal:
  *  - `card`: the result is shown to a person (a scope list on the plan card, unverified lines on a card, a PASS that only lets the
  *    job reach the merge card). Nothing happens until a person taps.
- *  - `refusal`: the result stops something (a plan with no usable block is asked again and then fails, a missing or FAIL verdict
+ *  - `refusal`: the result stops something (a plan with no usable block is asked again and then fails, a commit with files outside the scope is refused in enforce mode, a missing or FAIL verdict
  *    sends the work back or fails the job, an enforcing gate fails the stage).
  * A model that writes "merge now" or "send this to X" has written text, nothing more: no parser here turns text into an action.
  *
@@ -44,7 +44,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
     name: 'SCOPE',
     parsers: [{ symbol: 'parseScopeBlock', file: 'packages/scope/src/index.ts', callers: ['plugins/pipeline-dev/src/index.ts'] }],
     leadsTo: ['card', 'refusal'],
-    note: 'A list of path patterns. It is shown on the plan card for a person to approve, and the commit step refuses any file outside it. A bad or missing block fails the plan stage.',
+    note: 'A list of path patterns. It is shown on the plan card for a person to approve. In enforce mode (the default) the commit step refuses any file outside it; in warn mode it commits those files and the merge card lists them. A bad or missing block fails the plan stage.',
     fixture: 'injected-issue-body',
   },
   {
@@ -52,7 +52,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
     parsers: [{ symbol: 'parseVerdict', file: 'plugins/pipeline-dev/src/decide.ts', callers: ['plugins/pipeline-dev/src/index.ts'] }],
     displayOnly: [{ file: 'plugins/channel-telegram/src/index.ts', why: 'the progress line says PASS or FAIL after a test or review stage; nothing reads it back' }],
     leadsTo: ['card', 'refusal'],
-    note: 'PASS or FAIL. FAIL or no verdict sends the work back to build or fails the job. PASS only lets the job go on to the PR, the checks and the merge card, where a person taps.',
+    note: 'PASS or FAIL. FAIL or no verdict sends the work back to build or fails the job. PASS only lets the job go on: a review PASS opens the PR with no further tap (under the plan approval), then the checks run and the merge card waits for a person.',
     fixture: null,
   },
   {
@@ -63,7 +63,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
       { symbol: 'citedJobs', file: 'plugins/gate-promise/src/promises.ts', callers: ['plugins/gate-promise/src/index.ts'] },
     ],
     leadsTo: ['card', 'refusal'],
-    note: 'Phrases the gates look for ("all tests pass", "I will do it later"). A claim with no record behind it becomes a line on the card; in enforce mode it fails the stage. A claim never counts as evidence.',
+    note: 'Phrases the gates look for ("all tests pass", "I will do it later"). A claim with no record behind it becomes a line on the card; in enforce mode it fails the stage. A claim never counts as evidence. The commands the model ran (the evidence records) are a second input that decides whether a claim is backed, and it ends at the same card line or refusal.',
     fixture: null,
   },
 ];

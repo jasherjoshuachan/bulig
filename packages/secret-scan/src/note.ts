@@ -44,6 +44,7 @@ export const GITHUB_DOOR_FIELDS = [
   'push.added[]',
   'push.binary[]',
   'push.commits[]',
+  'push.objects[]',
 ] as const;
 
 /** The most field names one note keeps. Every name the worker door can write fits (each field, each with `.*`, `*` and the root). */

@@ -237,13 +237,19 @@ a full commit id names fixed content and is not. So the push door works on commi
 ls-remote origin <fully qualified ref>` (`refs/heads/<baseBranch>`, or the branch `HEAD` points to on the remote, then `refs/heads/main`
 and `refs/heads/master`), its object is fetched by that same name, and its id is checked to be present. Nothing is resolved from a short
 name, which `rev-parse` would otherwise match as `refs/tags/origin/HEAD`, `refs/heads/origin/main` or `refs/origin/HEAD` before
-`refs/remotes/`. The range is `git rev-list <reviewed sha> --not <base sha>`, each commit read by itself with `--no-replace-objects`, and
-HEAD is not read at all after the checks, so a HEAD moved after the fetch changes nothing. The door also refuses when the repository is
+`refs/remotes/`. The door screens the set of objects the push sends, not a diff of it: `git rev-list --objects
+<reviewed sha> --not <base sha>`, and every object in it read by id with `cat-file --batch` (`--no-replace-objects`): each commit whole
+(message, author, committer, any extra header), each tag whole, each blob whole (text or bytes), and every entry name of every tree,
+which covers a folder with nothing in it, a submodule entry and any mode. A hit in any of them refuses (field `push.objects[]` or
+`push.commits[]`); the file-level diffs stay for the card's added-lines view. More than 20,000 objects, or more than 64 MiB, is refused
+with a reason that says so. HEAD is not read at all after the checks, so a HEAD moved after the fetch changes nothing. The door also refuses when the repository is
 shallow, and unless `refs/heads/<branch>` is the reviewed commit (a stage that committed on the branch and detached HEAD at a clean commit
-is refused there). The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`) with `push.followTags` off, so what leaves is
-the reviewed commit and its ancestry, which the range covers, and no tag. The revert PR takes its base the same way (`ls-remote` of the
-qualified branch, the id used for the ancestry check and for the new branch) and pushes the commit it just read from a branch that must
-be at it. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:
+is refused there). The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`) with `push.followTags` off, so what leaves
+is the reviewed commit and its ancestry, and the door reads every object that push sends, and no tag. Every kernel git call also ignores replace refs (`core.useReplaceRefs=false` in `HARDENING`), because
+`refs/replace/*` is shared by every worktree of a repository, so a stage in any job can write one. The revert PR takes its base the same
+way (`ls-remote` of the qualified branch, the id used for the ancestry check and for the new branch), reads the real objects, screens
+the revert commit with the same object walk against that base id before it pushes, and pushes the commit it just read from a branch that
+must be at it, with `push.followTags` off. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:
 `baseOf` (the `base` the reviewer's diff starts from), the worktree start and `sync.requested`. A stage that fakes one of those can
 change what the reviewer sees or what the branch starts from, and cannot change what leaves, which the push door fixes by id. The worker
 screen starts from the commit id of HEAD taken before the stage runs (`stageStart`), and `resolveBaseCommit` (the changed-path list of

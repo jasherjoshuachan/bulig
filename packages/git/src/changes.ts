@@ -20,12 +20,20 @@ export interface StageChanges {
   binary: Buffer[];
   /** The whole text of each commit the stage made (`git cat-file commit`): tree, parents, author, committer and message. */
   commits: Buffer[];
+  /**
+   * Only on a push read (`commitsOnly`): everything else the push sends, read as the objects themselves. Every blob whole, every tag
+   * whole, and every name in every tree (a folder with nothing in it, a submodule entry, any mode). The commits are in `commits`.
+   */
+  objects?: Buffer[];
 }
 
 /** The most commits one stage may make and still be screened. More cannot all be read, so the stage is refused. */
 export const MAX_STAGE_COMMITS = 100;
 /** The most bytes of git output read for one stage's changes. A stage that changed more is refused: it cannot be shown clean. */
 export const MAX_CHANGE_BYTES = 64 * 1024 * 1024;
+
+/** The most objects (commits, trees, blobs, tags) one push may hold and still be screened. */
+export const MAX_PUSH_OBJECTS = 20_000;
 
 /** The changes could not be read in full. The caller refuses. */
 export class ChangesError extends Error {
@@ -116,6 +124,55 @@ async function read(dir: GitPin, args: string[], budget: Budget, env?: NodeJS.Pr
   return r.stdout;
 }
 
+/** The entry names of a raw tree object: `<mode> <name>\0<id bytes>` repeated. `idBytes` is 20 (sha1) or 32 (sha256). */
+function treeNames(raw: Buffer, idBytes: number): Buffer[] {
+  const names: Buffer[] = [];
+  let at = 0;
+  while (at < raw.length) {
+    const space = raw.indexOf(0x20, at);
+    const nul = space === -1 ? -1 : raw.indexOf(0, space + 1);
+    if (space === -1 || nul === -1 || nul + 1 + idBytes > raw.length) throw new ChangesError('a tree in the push is not readable');
+    names.push(raw.subarray(space + 1, nul));
+    at = nul + 1 + idBytes;
+  }
+  return names;
+}
+
+/**
+ * Every object a push of `head` sends that `base` does not hold (`git rev-list --objects <head> --not <base>`, ids only), read as the
+ * objects themselves with `cat-file --batch`: the commits whole, the tags whole, the blobs whole, and every entry name of every tree.
+ * This is what the door screens, so a folder with nothing in it or a submodule entry, which no diff lists, is read too.
+ */
+async function pushObjects(dir: GitPin, head: string, base: string | undefined, budget: Budget, out: StageChanges): Promise<void> {
+  const listed = (await read(dir, ['rev-list', '--objects', '--no-object-names', head, ...(base ? ['--not', base] : [])], budget)).toString('utf8').split('\n').filter(Boolean);
+  if (listed.length > MAX_PUSH_OBJECTS) throw new ChangesError(`the push holds more than ${MAX_PUSH_OBJECTS} objects, too many to screen`);
+  const ids = listed.map((l) => l.trim().split(' ')[0]!);
+  for (const id of ids) if (!SHA.test(id)) throw new ChangesError('git listed something that is not an object id');
+  if (!ids.length) return;
+  const r = await git(dir, ['--no-replace-objects', 'cat-file', '--batch'], { input: Buffer.from(`${ids.join('\n')}\n`), maxOut: Math.max(0, budget.left), ...(budget.bin && { bin: budget.bin }) });
+  if (r.truncated) throw new ChangesError(`the push is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MiB, too large to screen`);
+  if (r.code !== 0) throw new ChangesError(`git cat-file failed: ${gitText(r)}`);
+  budget.left -= r.stdout.length;
+  const buf = r.stdout;
+  const idBytes = ids[0]!.length / 2;
+  const objects: Buffer[] = [];
+  let at = 0;
+  for (const id of ids) {
+    const nl = buf.indexOf(10, at);
+    const header = nl === -1 ? [] : buf.subarray(at, nl).toString('latin1').split(' ');
+    if (header[0] !== id || header.length !== 3) throw new ChangesError('an object in the push is missing or not readable');
+    const size = Number(header[2]);
+    const body = buf.subarray(nl + 1, nl + 1 + size);
+    if (!Number.isInteger(size) || body.length !== size) throw new ChangesError('an object in the push is not readable');
+    at = nl + 1 + size + 1;
+    // A tree whole too: the id of a submodule entry is 20 bytes the stage chooses, and names alone would not show them.
+    if (header[1] === 'tree') objects.push(body, ...treeNames(body, idBytes));
+    else if (header[1] === 'blob' || header[1] === 'tag') objects.push(body);
+    else if (header[1] !== 'commit') throw new ChangesError('an object in the push is of a kind that cannot be read');
+  }
+  out.objects = objects;
+}
+
 const DIFF_FLAGS = ['--no-renames', '--no-textconv', '--no-color', '--ignore-submodules=none'];
 const ZERO = /^0+$/;
 const GITLINK = '160000';
@@ -182,7 +239,10 @@ export async function stageChanges(dir: GitPin, start: string | undefined, opts:
     out.commits.push(await read(dir, ['cat-file', 'commit', id], budget));
     await diffInto(dir, ['diff-tree', id], out, budget);
   }
-  if (opts.commitsOnly) return out;
+  if (opts.commitsOnly) {
+    await pushObjects(dir, tip, start, budget, out);
+    return out;
+  }
   const scratch = await mkdtemp(join(tmpdir(), 'bulig-screen-'));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, 'index') };

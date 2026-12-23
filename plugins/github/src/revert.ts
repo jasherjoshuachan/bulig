@@ -2,9 +2,10 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BuligEvent, PluginContext } from '@bulig/plugin-sdk';
 import type { ScreenNote } from '@bulig/secret-scan';
+import { pinGitDir } from '@bulig/git';
 import { clipText } from '@bulig/text';
 import type { ExecResult } from './exec.ts';
-import { refusalText, screenPr, type Held, type ScreenFn } from './screen.ts';
+import { refusalText, screenPr, screenPush, type Held, type ScreenFn } from './screen.ts';
 
 /**
  * The revert PR (ADR 0015, step 5): after a person approved it, revert a merge commit on a fresh branch from the base tip and open a
@@ -24,6 +25,8 @@ export interface RevertDeps {
   held: () => Held;
   /** The screen to use; the default one when left out. */
   screen?: ScreenFn | undefined;
+  /** The git program, when it is not `git` (the same one the plugin runs). */
+  bin?: string | undefined;
 }
 
 class RevertError extends Error {
@@ -39,7 +42,7 @@ const MAX_LISTED = 20;
 const listed = (paths: string[]) => (paths.length > MAX_LISTED ? `${paths.slice(0, MAX_LISTED).join(', ')} and ${paths.length - MAX_LISTED} more` : paths.join(', '));
 const nul = (out: string) => out.split('\0').filter(Boolean);
 
-export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree, held, screen }: RevertDeps) {
+export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertPlainWorktree, held, screen, bin }: RevertDeps) {
   const must = (what: string, r: ExecResult): string => {
     if (r.code !== 0) throw new RevertError(`${what} failed (exit ${r.code}): ${clipText((r.stderr || r.stdout).trim(), 500)}`);
     return r.stdout.trim();
@@ -83,7 +86,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
         throw new RevertError(`the revert branch ${JSON.stringify(p.branch)} is not <prefix>/revert-${number}-${jobId.slice(0, 8)}`);
       }
       if (!title) throw new RevertError('the request has no PR title');
-      // The door: the branch, title and body go to GitHub. The revert's own content is a merge already on the base, so it is not read again.
+      // The door, first part: the branch, title and body go to GitHub. The content is screened again below, as the objects the push sends.
       const door = screenPr(branch, title, body, held(), screen);
       if (door.action === 'refuse') throw new RevertError(refusalText(door.note, 'Nothing was pushed and no PR was opened.'), undefined, door.note);
 
@@ -162,7 +165,13 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       // The commit pushed is the one just read, and the branch must be at it, so nothing else rides along.
       const tip = must('git rev-parse', await runGit(cwd, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`]));
       if (tip !== headSha) throw new RevertError(`the revert branch is at ${tip.slice(0, 7)} but HEAD is ${headSha.slice(0, 7)}, so nothing was pushed`);
-      must('git push', await again(() => runGit(cwd, ['push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
+      // The door, second part: every object the push sends (the revert commit and what it adds to the base), read by id against the base
+      // tip the remote named. Replace refs are off for every kernel git call (core.useReplaceRefs=false), so the revert was written from
+      // the real objects; this reads what it wrote.
+      const sent = await screenPush(await pinGitDir(cwd), headSha, baseTip, branch, title, body, held(), { ...(bin && { bin }), ...(screen && { fn: screen }) });
+      if (sent.action === 'refuse') throw new RevertError(refusalText(sent.note, 'Nothing was pushed and no PR was opened.', sent.why), undefined, sent.note);
+      const flagged = sent.action === 'flag' ? sent.note : door.action === 'flag' ? door.note : undefined;
+      must('git push', await again(() => runGit(cwd, ['-c', 'push.followTags=false', 'push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
       const made = await again(() => runGh(cwd, ['pr', 'create', '--title', title, '--body', body, '--head', branch, '--base', base]));
       const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
       const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
@@ -170,7 +179,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       const view = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as { number: number; headRefOid: string; url: string };
       if (view.headRefOid !== headSha) throw new RevertError(`the revert PR head is ${view.headRefOid.slice(0, 7)} but the revert commit is ${headSha.slice(0, 7)}`);
       await clean();
-      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha, ...(door.action === 'flag' && { screen: door.note }) }, jobId);
+      ctx.emit('revert.opened', { url: view.url || url, number: view.number, headSha, ...(flagged && { screen: flagged }) }, jobId);
     } catch (err) {
       await clean().catch(() => {});
       const conflicts = err instanceof RevertError ? err.conflicts : undefined;

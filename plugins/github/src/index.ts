@@ -985,7 +985,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       ctx.on('deploy.requested', onDeployRequested({ ctx, runGh, again, nap, waits }));
 
       // After a person approved it: a revert PR for the merge, never merged by Bulig (ADR 0015). Code in revert.ts.
-      ctx.on('revert.requested', onRevertRequested({ ctx, runGit, runGh, again: (call) => again(call), identity: IDENTITY, assertPlainWorktree, held, screen: deps.screen }));
+      ctx.on('revert.requested', onRevertRequested({ ctx, runGit, runGh, again: (call) => again(call), identity: IDENTITY, assertPlainWorktree, held, screen: deps.screen, bin: git }));
 
       ctx.on('merge.requested', async (event: BuligEvent) => {
         // Refused: the merge did not happen but asking again may work without anything changing. Failed: it never

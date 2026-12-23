@@ -58,7 +58,7 @@ async function readChanges(dir: GitPin, start: string | undefined, bin: string |
 
 const cannotLook = (why: string | undefined): DoorVerdict => ({ ...unchecked(), ...(why && { why }) });
 
-const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, added: c.added, binary: c.binary, ...(where === 'push' && { commits: c.commits }) });
+const named = (where: 'commit' | 'push', c: StageChanges) => ({ files: c.files, added: c.added, binary: c.binary, ...(where === 'push' && { commits: c.commits, objects: c.objects ?? [] }) });
 
 /**
  * Before a commit: the message, and the work about to be committed (everything uncommitted in the folder that git would add, ignored

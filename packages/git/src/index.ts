@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { GitDirError, isWithin, readPin, sameGitDir, type GitPin } from './pin.ts';
 
 export { GitDirError, isWithin, layoutRepo, readGitDir, type GitDirProblem, type GitPin } from './pin.ts';
-export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, stageChanges, type StageChanges } from './changes.ts';
+export { ChangesError, MAX_CHANGE_BYTES, MAX_PUSH_OBJECTS, MAX_STAGE_COMMITS, addedLines, stageChanges, type StageChanges } from './changes.ts';
 
 // THE way the kernel runs git. Every git command the kernel's plugins run (the github plugin's worktrees, commits, pushes; the worker
 // gateway's patches) is built here, so one list says what a repository's own config and the environment may not change. This module
@@ -39,6 +39,9 @@ export const HARDENING: readonly string[] = [
   'push.gpgSign=false',
   'log.showSignature=false', // or log runs gpg on every commit it shows
   'protocol.ext.allow=never', // ext:: remotes run commands
+  // refs/replace/ is shared by every worktree of a repository, so a stage in any job can write one. Git would then read a commit, tree or
+  // blob as another one (a revert would write the replacement's text into a real blob). Every kernel call reads the real objects.
+  'core.useReplaceRefs=false',
 ];
 
 /**

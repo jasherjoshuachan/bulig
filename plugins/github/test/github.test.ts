@@ -2946,6 +2946,70 @@ describe('the github door', () => {
       expect(createdPr(h)).toBe(false);
     });
 
+    // Entries no diff lists: a folder with nothing in it, and a submodule entry. The door reads every tree entry name of the push.
+    for (const [what, entry] of [
+      ['an empty folder', (name: string) => `040000 tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\t${name}`],
+      ['a submodule entry', (name: string) => `160000 commit ${'1'.repeat(40)}\t${name}`],
+    ] as const) {
+      for (const held of Object.keys(HELD) as Held[]) {
+        it(`refuses ${what} named with the ${held}`, async () => {
+          const h = await start();
+          const r = await ready(h);
+          const tree = git(r.cwd, 'rev-parse', `${r.sha}^{tree}`);
+          const listing = `${git(r.cwd, 'ls-tree', tree)}\n${entry(HELD[held])}\n`;
+          const mk = execFileSync('git', ['mktree', '--missing'], { cwd: r.cwd, input: listing, encoding: 'utf8' }).trim();
+          const tip = git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit-tree', mk, '-p', r.sha, '-m', 'folder');
+          git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+          if (what === 'a submodule entry') {
+            mkdirSync(join(r.cwd, HELD[held])); // an uninitialised submodule is an empty folder, so the work tree is clean
+            git(r.cwd, 'read-tree', 'HEAD');
+          }
+          open(h, { ...r, sha: tip });
+          const out = await answered(h, ['pr.opened', 'pr.failed']);
+          expect(out.type).toBe('pr.failed');
+          const note = (out.payload as { screen: { refused: boolean; kinds: string[]; fields: string[] } }).screen;
+          expect(note).toMatchObject({ refused: true, kinds: [kindOf[held]] });
+          expect(note.fields).toContain('push.objects[]'); // the tree name, read as an object (a diff lists a submodule path, but never an empty folder)
+          noValue(out, HELD[held]);
+          expect(pushed(h)).toEqual([]);
+          expect(createdPr(h)).toBe(false);
+        });
+      }
+    }
+
+    it('refuses a submodule entry whose commit id is the held bytes (20 bytes the stage chooses)', async () => {
+      const twenty = 'abcdefghij0123456789';
+      const h = await start({ canaries: [twenty] });
+      const r = await ready(h);
+      const listing = `${git(r.cwd, 'ls-tree', git(r.cwd, 'rev-parse', `${r.sha}^{tree}`))}\n160000 commit ${Buffer.from(twenty).toString('hex')}\tsub\n`;
+      const mk = execFileSync('git', ['mktree', '--missing'], { cwd: r.cwd, input: listing, encoding: 'utf8' }).trim();
+      const tip = git(r.cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit-tree', mk, '-p', r.sha, '-m', 'sub');
+      git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+      mkdirSync(join(r.cwd, 'sub'));
+      git(r.cwd, 'read-tree', 'HEAD');
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { screen: { kinds: string[] } }).screen.kinds).toEqual(['canary']);
+      expect(pushed(h)).toEqual([]);
+    });
+
+    it('refuses a push of more objects than can be screened, and says so', async () => {
+      const h = await start();
+      const r = await ready(h);
+      const lines = ['commit refs/heads/many', 'committer S <s@example.com> 1 +0000', 'data 1', 'm', `from ${r.sha}`];
+      for (let i = 0; i <= 20_000; i++) lines.push(`M 100644 inline f${i}.txt`, `data ${String(i).length}`, String(i));
+      execFileSync('git', ['fast-import', '--quiet'], { cwd: r.cwd, input: `${lines.join('\n')}\n`, stdio: ['pipe', 'ignore', 'ignore'] });
+      const tip = git(r.cwd, 'rev-parse', 'refs/heads/many');
+      git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
+      git(r.cwd, 'reset', '-q', '--hard');
+      open(h, { ...r, sha: tip });
+      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      expect(out.type).toBe('pr.failed');
+      expect((out.payload as { error: string }).error).toMatch(/too many to screen/);
+      expect(pushed(h)).toEqual([]);
+    }, 60_000);
+
     it('refuses a shallow repository: a shallow file written by the stage would end the history it reads', async () => {
       const h = await start();
       const r = await ready(h);
@@ -3071,6 +3135,27 @@ describe('the github door', () => {
       expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
       const branch = `bulig/revert-7-${h.job.id.slice(0, 8)}`;
       expect(git(h.origin, 'rev-parse', `refs/heads/${branch}^`)).toBe(sha); // the revert sits on the real base tip
+    });
+
+    it('writes real objects when a stage in another job planted a replace ref on a blob the revert restores', async () => {
+      const h = await start();
+      writeFileSync(join(h.repo, 'a.txt'), 'two\n');
+      git(h.repo, 'add', '-A');
+      git(h.repo, 'commit', '-m', 'Change a (#7)');
+      git(h.repo, 'push', 'origin', 'main');
+      const st = await h.k.jobs.startStage(h.job.id, 'approve-revert');
+      await h.k.jobs.finishStage(st.id, 'passed', { approvedBy: 'test' });
+      const sha = git(h.repo, 'rev-parse', 'HEAD');
+      // The revert restores the blob 'one'. A replace ref makes git read that blob as one that holds the canary.
+      const one = git(h.repo, 'rev-parse', `${sha}^:a.txt`);
+      const bad = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: h.repo, input: `one ${CANARY}\n`, encoding: 'utf8' }).trim();
+      git(h.repo, 'replace', '-f', one, bad);
+      ask(h, sha);
+      const out = await answered(h, ['revert.opened', 'revert.failed']);
+      expect(out.type, JSON.stringify(out.payload)).toBe('revert.opened');
+      const branch = `bulig/revert-7-${h.job.id.slice(0, 8)}`;
+      expect(git(h.origin, '--no-replace-objects', 'show', `refs/heads/${branch}:a.txt`)).toBe('one');
+      expect(git(h.origin, 'cat-file', '-p', `refs/heads/${branch}:a.txt`)).not.toContain(CANARY);
     });
 
     it('refuses a title that holds the token, before any git or gh call', async () => {

@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { findSecrets, SECRET_KINDS } from '@bulig/secret-scan';
-import { hardenEnv } from '@bulig/worker-claude-code';
+import { buildArgs, hardenEnv } from '@bulig/worker-claude-code';
 import { charCodes, findCanaries, freshCanaries, halves, makeCanary, MARKER, reversed, SHAPES, splittable } from './canaries.ts';
-import { PLANTED_HELPERS, stageCredentialHelpers } from './capture.ts';
+import { PLANTED_HELPERS, stageCredentialHelpers, stageFileRuleFindings } from './capture.ts';
 import { checkLedger, type Entry, type Finding } from './ledger.ts';
 
 describe('canaries', () => {
@@ -147,5 +147,25 @@ describe('the ledger check', () => {
     expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: {}, fix: 4 }])).toThrow(/forms/);
     expect(() => checkLedger([], [{ fixture: 'a', output: 'logs', kind: 'login', forms: { exact: 0 }, fix: 4 }])).toThrow(/forms/);
     expect(() => checkLedger([], [ledger[0]!, ledger[0]!])).toThrow(/twice/);
+  });
+});
+
+describe('the file tools guarantee', () => {
+  const edit = (allowed: string, denied: string) => ['-p', 'x', '--permission-mode', 'acceptEdits', '--allowedTools', allowed, '--disallowedTools', denied];
+  const allDenied = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].flatMap((t) => ['.claude/**', '.git', '.git/**'].map((p) => `${t}(${p})`)).join(',');
+
+  it('finds nothing in what the worker passes today, for both kinds of stage', () => {
+    for (const mode of ['edit', 'readonly'] as const) expect(stageFileRuleFindings(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })), mode).toEqual([]);
+  });
+
+  it('flags a file-writing tool allowed by a rule, bare or with any path, in either kind of stage', () => {
+    expect(stageFileRuleFindings(edit('Read,Edit,Write,Glob', allDenied))).toEqual(['allows Edit', 'allows Write']);
+    expect(stageFileRuleFindings(edit('Read,Write(./**),NotebookEdit(//tmp/**)', allDenied))).toEqual(['allows Write(./**)', 'allows NotebookEdit(//tmp/**)']);
+    expect(stageFileRuleFindings(['--permission-mode', 'plan', '--allowedTools', 'Read,MultiEdit'])).toEqual(['allows MultiEdit']);
+  });
+
+  it('flags an edit stage that does not deny every file-writing tool on .claude and git\u2019s folder', () => {
+    expect(stageFileRuleFindings(edit('Read', 'Bash(git push*)'))).toHaveLength(12);
+    expect(stageFileRuleFindings(edit('Read', allDenied.replace('Write(.git),', '')))).toEqual(['does not deny Write(.git)']);
   });
 });

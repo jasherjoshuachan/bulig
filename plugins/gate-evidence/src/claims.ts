@@ -617,7 +617,10 @@ const isTestSegment = (seg: string): boolean => {
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
-    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) return true;
+    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) {
+      // With playwright only inside a quoted string (`sh -ce "..."`, `echo "..."`) it is not known what runs, so any of these flags refuses it.
+      return shellWords(seg).includes('playwright') || !/\s(?:--list|--help|-h)(?=\s|=|$)/.test(seg);
+    }
     return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x));
   }
   if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return true;

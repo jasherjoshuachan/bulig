@@ -240,12 +240,16 @@ describe('what counts as a test or build command', () => {
       'pytest --collect-only', 'pytest --collectonly', 'pytest --co -q', 'pytest --fixtures', 'pytest --setup-plan', 'python -m pytest --version', 'python3 -m unittest -h',
       'go test -list .', 'go test -n ./...', 'go test -c', 'cargo test --no-run', 'cargo test -- --list', 'node --test --help', 'node --test -v', 'node --test --v8-options', 'npx playwright test "--list"', 'npx playwright test -h a.spec.ts',
       // A command handed to a shell is read as one.
+      'pnpm exec sh -ce "npx playwright test --list a.spec.ts"', 'pnpm exec bash -cl "npx playwright test --list a.spec.ts"', 'pnpm exec sh -c -- "npx playwright test --list a.spec.ts"',
+      'pnpm exec sh -c -e "npx playwright test --list a.spec.ts"', 'pnpm exec echo "npx playwright test --list a"',
       'pnpm exec sh -c "npx playwright test --list a.spec.ts"', 'npm exec -c "playwright test --list a.spec.ts"', 'npm exec --call "playwright test --list a.spec.ts"', 'npm exec --call="playwright test --list a.spec.ts"', 'pnpm exec bash -lc "echo hi; npx playwright test --list | head"',
       `pnpm exec sh -c "sh -c 'npx playwright test --list a.spec.ts'"`, 'pnpm exec sh -c "npx playwright test --list; npx tsc"', 'node --test --test-reporter spec -v', 'node --test -v test/a.mjs', 'node --test 2>&1 -v', 'npx vitest 2>&1 list', 'npx vitest > out.txt list',
     ]) {
       expect(isTestCommand(c), c).toBe(false);
       expect(testRunBacks(c), c).toBe(false);
     }
+    // A listing next to a real run inside one quoted string: not taken as proof, because what ran is not known.
+    expect(testRunBacks('npm exec -c "playwright test --list a && playwright test a"')).toBe(false);
     for (const c of [
       'npm run build -v', 'pnpm build --help', 'npm run build -- --dry-run', 'tsc --version', 'npx tsc -v', 'tsc -p . -v', 'tsc -help', 'tsc --showConfig', 'tsc -showconfig', 'tsc --init', 'tsc --all', 'tsc -p . --listFilesOnly',
       'tsc -b --dry', 'tsc -b -d', 'tsc --build --dry', 'tsc -b --clean', 'eslint --print-config a.js', 'eslint a.js -v', 'eslint --env-info', 'cargo build --help', 'go build -n ./...',
@@ -260,7 +264,7 @@ describe('what counts as a test or build command', () => {
       'npm test --dry-run', 'npm test --list', 'npm test --co', 'npm test --no-run', 'npm test --init', 'npm test -verbose', 'npm test --version=false',
       'npm test -- -v', 'npm run test:db -- -h localhost', 'pnpm test -v', 'pnpm test:db -h localhost', 'yarn test -v', 'pytest -v', 'go test -v ./...', 'cargo test -v', 'python3 -m unittest -v',
       'npm test -- --reporter=list', 'npx playwright test --reporter list', 'npx vitest run list.test.ts', 'npx vitest run list', 'npx vitest -t list', 'npx vitest run -v', 'npx jest --verbose', 'npm test --version; npm test',
-      'pnpm exec sh -c "npx playwright test a.spec.ts"', 'pnpm exec sh -c "npm test && ls -h"', 'npm exec -c "playwright test --list a && playwright test a"', `pnpm exec sh -c "npx vitest run -t 'prints --help'"`,
+      'pnpm exec sh -c "npx playwright test a.spec.ts"', 'pnpm exec sh -c "npm test && ls -h"', `pnpm exec sh -c "npx vitest run -t 'prints --help'"`,
       'node --test test/a.mjs -v', 'node --test test/a.mjs --version', 'node --test test/a.mjs -h', 'node --test --test-reporter spec test/a.mjs -v', 'npm test # prints --help', 'npx vitest --run a list',
       'npx vitest run -t "prints --version and exits"', "npx jest -t 'the --help text'",
     ]) {

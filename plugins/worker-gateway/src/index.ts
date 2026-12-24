@@ -266,7 +266,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
         // The job's status is read too, in case its job.status event has not arrived. A read that fails leaves it to that event.
         const job = await ctx.jobs.get(p.jobId).catch(() => undefined);
         await options.afterPackRead?.(p.key);
-        // No await from here to the reply: a job that ends from now on finds the stage held and closes it (job.status below).
+        // No await on the path from here to the 200: a job that ends from now on finds the stage held and closes it (job.status below).
         const ended = run.ended ?? (job && ENDED.has(job.status) ? job.status : undefined);
         if (ended) {
           ctx.log.warn(`worker-gateway: job ${p.jobId} is ${ended}, so ${p.stage} (${p.key}), packed for worker "${w.workerId}", was thrown away`);

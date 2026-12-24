@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
-import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import { buildCard, chunkLines } from './card.ts';
 
@@ -450,7 +450,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
       subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT],
-      emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested'],
+      emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
 
@@ -493,6 +493,20 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // ADR 0017 point 5, the output door: what this side holds is the bot token, the kernel's canaries and the canary marker. A hit is
       // blanked in place, so the message still goes out and the person sees that something was held back. Never logged: only that it was.
       const heldHere: BlankOptions = { known: [token], canaries: (canaries as string[] | undefined) ?? [] };
+      // A blanked canary is recorded as kinds only, so the watchdog can page (ADR 0017, Decision 5). The same kinds again within ten
+      // minutes are not recorded: one card is screened field by field and sent again.
+      const recorded = new Map<string, number>();
+      const record = (text: string) => {
+        try {
+          const kinds = canaryKindsIn(text, heldHere.canaries);
+          const key = kinds.join(',');
+          if (!key || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
+          ctx.emit('output.screened', { screen: { refused: true, kinds, fields: [] } });
+          recorded.set(key, Date.now());
+        } catch {
+          ctx.log.warn('channel-telegram: a blanked canary could not be recorded');
+        }
+      };
       /** The text with every hit blanked, not yet cut. */
       const blankText = (text: string): string => {
         if (options.screen === false) return text;
@@ -504,6 +518,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           r = { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
         }
         if (r.blanked) ctx.log.warn(r.unchecked ? 'channel-telegram: the screen could not check an outgoing message, so it was held back whole' : 'channel-telegram: blanked a held value in an outgoing message');
+        if (r.blanked && !r.unchecked) record(text);
         return r.text;
       };
       /** Every string of a payload blanked whole, before any field is cut to fit a line (a cut inside a value would leave a piece). */

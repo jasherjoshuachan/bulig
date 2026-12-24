@@ -16,19 +16,27 @@
 #     set-secret.sh --backup-key <R2_ENDPOINT|R2_BUCKET|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|...> < value
 #   one watchdog setting in /etc/bulig/watchdog.env (used only by bulig-watchdog@.service; the alert command lives only there):
 #     set-secret.sh --watchdog-key <BULIG_WATCHDOG_ALERT|BULIG_WATCHDOG_UNIT|BULIG_WATCHDOG_GRACE_S|BULIG_WATCHDOG_LABEL> < value
+#   the production canaries (/etc/bulig/canaries; made here, so no value on stdin; each release makes them when missing and never rotates):
+#     set-secret.sh --canaries            make them if they are missing
+#     set-secret.sh --canaries --rotate   replace both values (then restart bulig and bulig-worker)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$here/lib/common.sh"
 need_root
 
-usage="usage: set-secret.sh --credential <name> | --worker-token <id> | --backup-key <NAME> | --watchdog-key <NAME> | --worker-env | --fence-extra-probes, with the value on stdin. No other arguments."
+usage="usage: set-secret.sh --credential <name> | --worker-token <id> | --backup-key <NAME> | --watchdog-key <NAME> | --worker-env | --fence-extra-probes, with the value on stdin, or --canaries [--rotate]. No other arguments."
 if [ "$#" -eq 1 ] && [ "$1" = "--worker-env" ]; then
   worker_env_write
   exit 0
 fi
 if [ "$#" -eq 1 ] && [ "$1" = "--fence-extra-probes" ]; then
   fence_extra_write
+  exit 0
+fi
+if [ "${1:-}" = "--canaries" ] && { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = "--rotate" ]; }; }; then
+  canaries_ensure "${2:-}"
+  if [ "${2:-}" = "--rotate" ]; then echo "Restart so both sides load the new values: systemctl restart bulig.service bulig-worker.service"; fi
   exit 0
 fi
 [ "$#" -eq 2 ] || die "$usage"

@@ -107,6 +107,31 @@ expect_fail_msg "worker.env refuses a kernel path outside the repos folder" "wor
 expect_fail_msg "worker.env refuses .. in a path" "no .. in a repository path" bash -c "echo 'BULIG_WORKER_REPOS=--repo /var/lib/bulig/repos/../../../etc=/var/lib/bulig-worker/work/a' | '$ss' --worker-env"
 expect_fail_msg "worker.env refuses a second line" "more than one line" bash -c "printf '%s\n%s\n' '$good_env' 'X=1' | '$ss' --worker-env"
 expect_fail_msg "worker.env refuses a stray argument" "usage: set-secret.sh" bash -c "echo '$good_env' | '$ss' --worker-env /tmp/x"
+# the production canaries (ADR 0017): made here, root-only, never printed, kept across runs
+canf="$root/etc/bulig/canaries"
+mark="BULIG""CANARY"
+value_of() { sed -n "s/^$1=//p" "$canf"; }
+printf 'CLAUDE_MODEL=x\n' >"$root/etc/bulig/worker.env"
+expect_ok "set-secret --canaries creates the canaries" bash "$ss" --canaries
+envc="$(value_of env)" filec="$(value_of file)"
+if [[ "$envc" =~ ^tk_[0-9a-f]{8}${mark}[0-9a-f]{40}$ && "$filec" =~ ^tk_[0-9a-f]{8}${mark}[0-9a-f]{40}$ && "$envc" != "$filec" ]] && [ "$(mode "$canf")" = "600" ]; then ok "two different random values that carry the marker, mode 600"; else bad "canary file shape or mode ($(mode "$canf"))"; fi
+if ! grep -q "$mark" "$work/out"; then ok "and no value was printed"; else bad "set-secret printed a canary"; fi
+if grep -qx "DEPLOY_API_TOKEN=$envc" "$root/etc/bulig/worker.env" && grep -qx 'CLAUDE_MODEL=x' "$root/etc/bulig/worker.env"; then ok "worker.env gets the env canary and keeps its other lines"; else bad "worker.env after --canaries"; fi
+expect_ok "a second --canaries run is fine" bash "$ss" --canaries
+if [ "$(value_of env)" = "$envc" ] && [ "$(value_of file)" = "$filec" ]; then ok "and does not rotate them"; else bad "a second run rotated the canaries"; fi
+expect_ok "worker.env written again keeps the canary line" bash -c "echo '$good_env' | '$ss' --worker-env"
+if grep -qx "DEPLOY_API_TOKEN=$envc" "$root/etc/bulig/worker.env" && [ "$(grep -c '^DEPLOY_API_TOKEN=' "$root/etc/bulig/worker.env")" = 1 ]; then ok "exactly one canary line after --worker-env"; else bad "canary line after --worker-env"; fi
+expect_ok "--canaries --rotate makes new ones" bash "$ss" --canaries --rotate
+if [ "$(value_of env)" != "$envc" ] && [ "$(value_of file)" != "$filec" ] && grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$root/etc/bulig/worker.env" && ! grep -qF "$envc" "$root/etc/bulig/worker.env"; then ok "both rotated, and worker.env follows"; else bad "rotate"; fi
+if ! grep -q "$mark" "$work/out" && grep -q "systemctl restart bulig.service bulig-worker.service" "$work/out"; then ok "it says to restart the units, and prints no value"; else bad "rotate output"; fi
+expect_fail_msg "--canaries refuses another argument" "usage: set-secret.sh" bash "$ss" --canaries --force
+cp "$canf" "$work/canaries.keep"
+printf 'env=short\n' >"$canf"
+expect_fail_msg "a canary file that is not the kit's is refused, not overwritten" "canar" bash "$ss" --canaries
+if [ "$(cat "$canf")" = "env=short" ]; then ok "and left as it was"; else bad "a malformed canary file was overwritten"; fi
+rm -f "$canf"; ln -s "$work/canaries.keep" "$canf"
+expect_fail_msg "a link where the canary file belongs is refused" "link" bash "$ss" --canaries
+rm -f "$canf"
 
 # ---------- 1d. root folders ----------
 echo "root_dir and need_dir"

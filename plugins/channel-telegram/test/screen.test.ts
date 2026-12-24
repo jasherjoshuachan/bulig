@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BLANK, CANARY_MARKER, UNCHECKED_TEXT } from '@bulig/secret-scan';
 import { until } from './fake-telegram.ts';
+import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { boot, CHAT, startFake } from './harness.ts';
 import { MODEL_CLOSE, MODEL_OPEN, VOUCHED_HEAD } from '../src/card.ts';
 
@@ -30,6 +31,26 @@ describe('the Telegram screen blanks what it holds', () => {
     await until(() => fake.texts(CHAT).some((t) => t.includes('FAILED')), 'the failure line');
     expect(fake.texts(CHAT).find((t) => t.includes('FAILED'))).toBe(`[${job.id.slice(0, 8)}] build FAILED: the run printed ${BLANK} and stopped`);
     expect(JSON.stringify(fake.calls.filter((c) => c.method !== 'getUpdates'))).not.toContain(fake.token);
+  });
+
+  it('records a blanked canary as kinds only, and a blanked bot token is no canary', async () => {
+    const fake = await startFake();
+    const recorded: BuligEvent[] = [];
+    const collector = definePlugin({
+      manifest: { name: 'collector', version: '0.1.0', sdk: '1', description: 'c', subscribes: ['output.screened'], emits: [] },
+      register(ctx) {
+        ctx.on('output.screened', (e) => void recorded.push(e));
+      },
+    });
+    const b = await boot(fake, { canaries: [CANARY] }, { extra: [collector] });
+    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
+    b.d.ctx.emit('stage.failed', { stage: 'test', error: `printed ${fake.token}` }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('test FAILED')), 'the token line');
+    expect(recorded).toEqual([]);
+    b.d.ctx.emit('stage.failed', { stage: 'build', error: `found ${CANARY} here` }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('build FAILED')), 'the canary line');
+    await until(() => recorded.length > 0, 'the record');
+    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-telegram', { screen: { refused: true, kinds: ['canary'], fields: [] } }]]);
   });
 
   it('a canary from the config, with no marker in it', async () => {

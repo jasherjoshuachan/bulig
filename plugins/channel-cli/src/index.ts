@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
-import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText, flatLine, quoteLines } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
@@ -176,7 +176,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         'worktree.failed',
         'plugin.error',
       ],
-      emits: ['approval.granted', 'approval.denied'],
+      emits: ['approval.granted', 'approval.denied', 'output.screened'],
       needs: ['channel.send:terminal', 'approval.grant'],
     },
     register(c) {
@@ -194,10 +194,26 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       // ADR 0017 point 5, the output door: the kernel's canaries (from the `canaries` of the worker-claude-code config, which `bulig`
       // copies here) and the canary marker. A hit is blanked in place and the line still prints. This side holds no token of its own.
       const heldHere: BlankOptions = { canaries: (canaries as string[] | undefined) ?? [] };
+      // A blanked canary is recorded as kinds only, so the watchdog can page (ADR 0017, Decision 5). The same kinds again within ten
+      // minutes are not recorded: one event is screened field by field, then line by line.
+      const recorded = new Map<string, number>();
+      const record = (text: string) => {
+        try {
+          const kinds = canaryKindsIn(text, heldHere.canaries);
+          const key = kinds.join(',');
+          if (!key || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
+          c.emit('output.screened', { screen: { refused: true, kinds, fields: [] } });
+          recorded.set(key, Date.now());
+        } catch {
+          c.log.warn('channel-cli: a blanked canary could not be recorded');
+        }
+      };
       /** One text with every hit blanked, not yet cut. A failing screen holds the text back whole. */
       const blankWhole = (text: string): BlankResult => {
         try {
-          return (opts.screen || blankOutput)(text, heldHere);
+          const r = (opts.screen || blankOutput)(text, heldHere);
+          if (r.blanked && !r.unchecked) record(text);
+          return r;
         } catch {
           return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
         }

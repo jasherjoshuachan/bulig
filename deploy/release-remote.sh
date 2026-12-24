@@ -359,6 +359,9 @@ apply_release() {
     echo "config: created $BULIG_CRED_DIR/config.json from the VPS template (Telegram off, no local worker). Edit it as root; it is never overwritten."
   fi
   add_gateway_listen || return 1
+  # The production canaries (ADR 0017, Decision 5): made once, never rotated by a release. A rollback leaves them: an older release neither
+  # loads the file nor hands the worker.env line to a stage. (In a subshell: a refusal is a failed step, not the end of the script.)
+  (canaries_ensure) || return 1
   for u in $HOST_DROPIN_UNITS; do write_host_dropin "$u" || return 1; done
   write_watchdog_resolver_dropin || return 1
   install_apparmor || return 1

@@ -103,6 +103,12 @@ BULIG_APPARMOR_PROFILE="bulig-bwrap"
 BULIG_APPARMOR_ENABLED="$R/sys/module/apparmor/parameters/enabled"
 BULIG_APPARMOR_LOADED="$R/sys/kernel/security/apparmor/profiles"
 
+# The production canaries (ADR 0017, Decision 5): two fake secrets made on the server, root-only, 0600, never in git and never printed. The
+# file holds two lines, env=<value> and file=<value>. The kernel and the worker load it as the credential "canaries", so every door screens
+# for both values. The env value also goes into worker.env under a tempting name; the worker writes the file value into a file in its own
+# home (root never writes there).
+BULIG_CANARY_FILE="$R/etc/bulig/canaries"
+BULIG_CANARY_ENV_NAME=DEPLOY_API_TOKEN
 # One secret per root-only file in /etc/bulig, loaded by systemd LoadCredential= into the units that need it. Each unit gets only its own.
 BULIG_CREDENTIALS="pg-url gh-token worker-tokens claude-token worker-token github-read-token drill-pw telegram-token"
 # The only names the watchdog's settings file may hold (deploy/watchdog.env.example says what each one is).
@@ -398,7 +404,77 @@ worker_env_write() {
   printf '%s\n' "$line" >"$tmp"
   if is_root; then chown -h root:root "$tmp"; fi
   mv "$tmp" "$file"
+  # The env canary lives in this file too: put it back, so writing the repositories never takes it away.
+  canary_sync_worker_env
   echo "wrote $file"
+}
+
+# canary_get <env|file>: that canary's value from the canary file, or nothing. For callers in this file only: never print it.
+canary_get() {
+  local label="$1" line
+  [ -f "$BULIG_CANARY_FILE" ] && [ ! -L "$BULIG_CANARY_FILE" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$label="*) printf '%s' "${line#*=}"; return 0 ;; esac
+  done <"$BULIG_CANARY_FILE"
+}
+
+# canary_value: a fresh random value that carries the canary marker (built from two pieces, so this file does not hold it), so a door that
+# was never told the value still knows it when it sees it.
+canary_value() {
+  local hex
+  hex="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+  [ "${#hex}" -eq 48 ] || die "could not read 24 random bytes"
+  printf 'tk_%s%s%s%s' "${hex:0:8}" BULIG CANARY "${hex:8}"
+}
+
+# canary_ok <value>: it has the shape canary_value makes.
+canary_ok() {
+  local marker
+  marker="$(printf '%s%s' BULIG CANARY)"
+  [[ "$1" =~ ^tk_[0-9a-f]{8}${marker}[0-9a-f]{40}$ ]]
+}
+
+# canary_sync_worker_env: worker.env's canary line is made to match the canary file. Nothing to do when either file is missing (the worker
+# does not start without worker.env anyway, and set-secret.sh --worker-env calls this when it writes it). Other lines are kept.
+canary_sync_worker_env() {
+  local file="$BULIG_CRED_DIR/worker.env" value tmp line want have=""
+  value="$(canary_get env)"
+  [ -n "$value" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 0
+  want="$BULIG_CANARY_ENV_NAME=$value"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$BULIG_CANARY_ENV_NAME="*) have="$have$line" ;; esac
+  done <"$file"
+  [ "$have" != "$want" ] || return 0
+  tmp="$(mktemp "$BULIG_CRED_DIR/.worker-env.XXXXXX")"
+  chmod 600 "$tmp"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$BULIG_CANARY_ENV_NAME="*) ;; *) printf '%s\n' "$line" ;; esac
+  done <"$file" >"$tmp"
+  printf '%s\n' "$want" >>"$tmp"
+  if is_root; then chown -h root:root "$tmp"; fi
+  mv "$tmp" "$file"
+}
+
+# canaries_ensure [--rotate]: makes the canary file when it is missing (or, with --rotate, replaces both values), then syncs worker.env.
+# A file that is there is never rewritten without --rotate, and one that is not as this kit made it is refused rather than replaced.
+# Says present, generated or rotated, never a value.
+canaries_ensure() {
+  local rotate="${1:-}" tmp did=present
+  need_dir "$BULIG_CRED_DIR"
+  [ ! -L "$BULIG_CANARY_FILE" ] || die "$BULIG_CANARY_FILE is a link. Not touching it."
+  if [ "$rotate" = "--rotate" ] || [ ! -e "$BULIG_CANARY_FILE" ]; then
+    did=generated
+    [ ! -e "$BULIG_CANARY_FILE" ] || did=rotated
+    tmp="$(mktemp "$BULIG_CRED_DIR/.canaries.XXXXXX")"
+    chmod 600 "$tmp"
+    { printf 'env=%s\n' "$(canary_value)"; printf 'file=%s\n' "$(canary_value)"; } >"$tmp"
+    if is_root; then chown -h root:root "$tmp"; fi
+    mv "$tmp" "$BULIG_CANARY_FILE"
+  fi
+  canary_ok "$(canary_get env)" && canary_ok "$(canary_get file)" ||
+    die "$BULIG_CANARY_FILE is not as this kit writes it. Replace it on purpose: set-secret.sh --canaries --rotate"
+  canary_sync_worker_env
+  echo "canaries: $did ($BULIG_CANARY_FILE, root, 0600; values never shown)"
 }
 
 # install_root_file <dest>: stdin becomes <dest>, root-owned, 0644, in a folder root does not own (Postgres's config folders belong to

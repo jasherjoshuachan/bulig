@@ -2,6 +2,7 @@
 # The watchdog (ADR 0016, point 9). Every 5 minutes, from outside the kernel: is the kernel's unit active, and is its executor lease
 # (ADR 0010) fresh? On a miss it runs the alert command from host config, because the kernel's own channels may be what is down.
 # It REPORTS ONLY: it never starts, stops, restarts or signals anything.
+# It also pages when a door recorded a screen hit on a canary (ADR 0017, Decision 5): see "The canary watch" below.
 #
 # Runs from bulig-watchdog@check.service (bulig-watchdog.timer) as a throwaway user (DynamicUser=yes). Its two credentials:
 #   pg-url        the kernel's own database URL. The lease is read with one SELECT in a read-only session (default_transaction_read_only),
@@ -15,13 +16,22 @@
 # a kernel that restarts on its own is not an outage. If the alert command fails, the state is not moved on, so the next run tries again.
 # The alert command's own output is never printed: it may hold a token or an address.
 # Time: every step that waits on something else has a hard limit (timeout, then SIGKILL KILL_S later), so one run is at most
-#   2 x (SYSTEMCTL_S + KILL_S + PSQL_S + KILL_S) + the grace (at most GRACE_MAX_S) + ALERT_S + KILL_S = 2 x 34 + 110 + 65 = 243 s,
-# which fits the unit's TimeoutStartSec (270 s) with room to spare and ends before the timer's next tick (300 s). deploy/test/watchdog.sh
+#   2 x (SYSTEMCTL_S + KILL_S + PSQL_S + KILL_S) + the grace (at most GRACE_MAX_S) + ALERT_S + KILL_S + SCREEN_SQL_S + KILL_S
+#   = 2 x 34 + 110 + 65 + 12 = 255 s (a run sends at most one alert: the canary alert waits for the next run when this one already sent one),
+# which fits the unit's TimeoutStartSec (285 s) with room to spare and ends before the timer's next tick (300 s). deploy/test/watchdog.sh
 # recomputes this from the numbers below and the unit, and fails if it no longer fits.
+#
+# The canary watch: every door that refuses or blanks a canary records it as an event carrying only kinds and field names (stage.failed,
+# commit.failed, pr.failed, revert.failed, output.screened). The same read-only session reads those events after the last one already looked
+# at; a hit of kind canary or canary-marker sends one alert (BULIG_WATCHDOG_EVENT=canary) that names the door and the kinds, never a value.
+# Debounce: a door that was reported is not reported again for SCREEN_REPEAT_S. The cursor and the reported doors are kept in the
+# StateDirectory; a failed alert moves neither, so the next run tries again. Events younger than 60 s are read again next time, so one that
+# commits late is not skipped.
 #
 # usage: watchdog.sh check | test
 #   check  the check above (what the timer runs). Exit 0 healthy, 1 a miss (reported now or already known), 3 the alert command failed or
 #          the config is unusable.
+#          A canary hit that is reported in this run exits 1; a canary watch that cannot read the events exits 3.
 #   test   sends one TEST alert through the command and changes nothing (systemctl start bulig-watchdog@test.service).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,6 +47,8 @@ unusable() { say "CONFIG $*" >&2; exit 3; }
 # The time limits (seconds). See "Time" above before changing one: the test holds the sum to the unit's TimeoutStartSec.
 SYSTEMCTL_S=10
 PSQL_S=20
+SCREEN_SQL_S=10
+SCREEN_REPEAT_S=21600
 ALERT_S=60
 KILL_S=2
 ALERT_KILL_S=5
@@ -67,8 +79,10 @@ command -v timeout >/dev/null 2>&1 || unusable "no timeout command on PATH (core
 # alert <event> <message>: run the alert command with the message as $1 and on stdin, and BULIG_WATCHDOG_EVENT set (down, recovered or test).
 # Its output is dropped (it may echo a token or an address); only its exit status is reported. At most ALERT_S, then SIGKILL ALERT_KILL_S later
 # (a command that ignores SIGTERM is still stopped; timeout exits 124 or 137 and that is reported as a failed alert).
+alerted=0
 alert() {
   local rc=0
+  alerted=1
   BULIG_WATCHDOG_EVENT="$1" BULIG_WATCHDOG_MESSAGE="$2" timeout -k "$ALERT_KILL_S" "$ALERT_S" /bin/sh -c "$BULIG_WATCHDOG_ALERT" bulig-watchdog "$2" <<<"$2" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then say "sent the $1 alert"; else say "ALERT FAILED: the alert command exited $rc (its output is not shown). The $1 alert was not sent." >&2; fi
   return "$rc"
@@ -106,10 +120,11 @@ read_lease() { # the lease row as holder|generation|live|seconds past expiry, or
 }
 probe() {
   local st row h g live past e
-  problem="" detail=""
+  problem="" detail="" db_ok=1
   st="$(timeout -k "$KILL_S" "$SYSTEMCTL_S" systemctl is-active "$BULIG_WATCHDOG_UNIT" 2>/dev/null || true)"
   [ "$st" = "active" ] || problem="$BULIG_WATCHDOG_UNIT is ${st:-unknown}"
   row="$(read_lease)"
+  case "$row" in ERROR*) db_ok=0 ;; esac
   case "$row" in
     ERROR*"Peer authentication failed"*) e="the database refused the bulig role's password on its socket (peer only), so the lease cannot be read (RUNBOOK, The watchdog)" ;;
     ERROR*) e="cannot read the executor lease: $(cut -c1-160 <<<"${row#ERROR }")" ;;
@@ -128,6 +143,67 @@ probe() {
   esac
   if [ -n "$e" ]; then problem="${problem:+$problem; }$e"; fi
   return 0
+}
+
+# --- the canary watch (see the header). Returns 0: nothing new; 1: a hit, reported now; 3: the events cannot be read, or the alert failed.
+screen_file="$state_dir/screen"
+screen_check() {
+  local cursor=0 next now url_file port pf sql out rc=0 kind a b door kinds last new_hits="" hit_text="" doors="" kept=""
+  now="$(date -u +%s)"
+  if [ -f "$screen_file" ]; then
+    while read -r kind a b; do
+      case "$kind" in
+        cursor) [[ "$a" =~ ^[0-9]{1,18}$ ]] && cursor="$a" ;;
+        door) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^[0-9]+$ ]] && [ $((now - b)) -lt "$SCREEN_REPEAT_S" ] && kept="${kept}door $a $b"$'\n' ;;
+      esac
+    done <"$screen_file"
+  fi
+  sql="SELECT 'C', coalesce(max(seq), 0)::text, '' FROM events WHERE seq > $cursor AND at < clock_timestamp() - interval '60 seconds'
+UNION ALL SELECT 'T', coalesce(max(seq), 0)::text, '' FROM events
+UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->'screen'->>'by' = 'gateway' THEN 'gateway' WHEN source IN ('worker-gateway', 'worker-claude-code') THEN 'worker' ELSE source END, k
+  FROM events, jsonb_array_elements_text(CASE WHEN jsonb_typeof(payload->'screen'->'kinds') = 'array' THEN payload->'screen'->'kinds' ELSE '[]'::jsonb END) AS k
+  WHERE seq > $cursor AND type IN ('stage.failed', 'commit.failed', 'pr.failed', 'revert.failed', 'output.screened') AND k IN ('canary', 'canary-marker')"
+  url_file="$(cred_path pg-url)"
+  if ! pf="$(pg_passfile "$url_file" "$work" 2>/dev/null)"; then say "CANARY WATCH FAILED: the database URL cannot be used, so screen hits are not being watched" >&2; return 3; fi
+  port="$(pg_url_port "$url_file")"
+  out="$(PGPASSFILE="$pf" PGCONNECT_TIMEOUT=5 PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' \
+    timeout -k "$KILL_S" "$SCREEN_SQL_S" "$(pg_bin psql)" -X -q -w -h "$BULIG_PG_HOST" -p "${port:-$BULIG_PG_PORT}" -U bulig -d bulig -tA -F '|' -c "$sql" 2>/dev/null)" || rc=$?
+  rm -f "$pf"
+  if [ "$rc" -ne 0 ]; then say "CANARY WATCH FAILED: the events cannot be read (psql exit $rc), so screen hits are not being watched" >&2; return 3; fi
+  next="$cursor"
+  local top=""
+  while IFS='|' read -r kind a b; do
+    case "$kind" in
+      C) if [[ "$a" =~ ^[0-9]{1,18}$ ]] && [ "$a" -gt "$next" ]; then next="$a"; fi ;;
+      T) [[ "$a" =~ ^[0-9]{1,18}$ ]] && top="$a" ;;
+      # Only fixed words can reach the message: a plugin's name and the two kinds.
+      H) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^canary(-marker)?$ ]] && new_hits="${new_hits}$a $b"$'\n' ;;
+    esac
+  done <<<"$out"
+  # A log that now ends before the cursor was restored or replaced: start over, so nothing new is skipped.
+  if [ -n "$top" ] && [ "$top" -lt "$cursor" ]; then next=0; fi
+  while read -r door; do
+    [ -n "$door" ] || continue
+    case $'\n'"$kept" in *$'\n'"door $door "*) continue ;; esac
+    kinds="$(awk -v d="$door" '$1 == d {print $2}' <<<"$new_hits" | sort -u | paste -sd, -)"
+    hit_text="${hit_text:+$hit_text; }$door ($kinds)"
+    doors="$doors $door"
+  done < <(awk 'NF {print $1}' <<<"$new_hits" | sort -u)
+  if [ -n "$hit_text" ]; then
+    if ! alert canary "$BULIG_WATCHDOG_LABEL watchdog: CANARY HIT. A screen found a planted canary at: $hit_text. Treat it as a real leak: stop the worker, read the event, rotate (RUNBOOK, Canaries)."; then return 3; fi
+    for door in $doors; do kept="${kept}door $door $now"$'\n'; done
+  fi
+  printf 'cursor %s\n%s' "$next" "$kept" >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file"
+  [ -z "$hit_text" ] || { say "CANARY HIT: $hit_text"; return 1; }
+  return 0
+}
+# finish_run <status>: the canary watch, unless this run already sent an alert (one a run, for the time limit) or the database cannot be
+# read (already a miss), then exit with the worse of the two results.
+finish_run() {
+  local rc="$1" s=0
+  if [ "$alerted" -eq 0 ] && [ "$db_ok" -eq 1 ]; then screen_check || s=$?; fi
+  if [ "$s" -eq 3 ]; then rc=3; elif [ "$s" -eq 1 ] && [ "$rc" -eq 0 ]; then rc=1; fi
+  exit "$rc"
 }
 
 probe
@@ -155,12 +231,12 @@ if [ -z "$problem" ]; then
     fi
   fi
   say "ok: $BULIG_WATCHDOG_UNIT is active and the $detail"
-  exit 0
+  finish_run 0
 fi
 
 if [ "$prev" = "down" ]; then
   say "still down since ${since_utc:-unknown} (already reported): $problem"
-  exit 1
+  finish_run 1
 fi
 if alert down "$BULIG_WATCHDOG_LABEL watchdog: DOWN since $now_utc. $problem."; then
   put_state "down $now $now_utc"

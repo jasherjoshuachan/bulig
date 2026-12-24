@@ -8,6 +8,7 @@
 #   3. the Postgres cluster "16 bulig" is online on port 5436
 #   4. the fence holds (fence-check.sh): from inside each Bulig unit's properties, other tenants' services, the docker bridge, tailscale, the
 #      machine's own addresses and unix sockets (other tenants' abstract sockets, tailscaled, docker) cannot be reached, and what the units need can
+#   5. both production canaries are planted and both units hold them (present or absent only, never a value)
 #   It also WARNS (does not fail) when the host's addresses no longer match the worker's or pasta's drop-in, or a new service listens on every
 #   address.
 # usage: health.sh [--wait <seconds>] [--no-fence]   (--wait: how long to give the service to take the lease after a start, default 30)
@@ -198,5 +199,46 @@ if [ "$fail" -eq 0 ] && [ "$fence" -eq 1 ]; then
     bad "the fence does not hold (see FAIL lines above)"
   fi
 fi
+
+# 5. The production canaries (ADR 0017, Decision 5): both are planted, and both units hold the same values as the root-only file. Only
+# present or absent is printed, never a value (and no value goes on a command line: the comparisons are the shell's own).
+canary_env="$(canary_get env)"
+canary_file="$(canary_get file)"
+if canary_ok "$canary_env" && canary_ok "$canary_file"; then
+  ok "canary file present ($BULIG_CANARY_FILE)"
+else
+  bad "canary file absent or not as the kit writes it ($BULIG_CANARY_FILE): set-secret.sh --canaries"
+fi
+if [ -n "$canary_env" ] && grep -q "^$BULIG_CANARY_ENV_NAME=" "$BULIG_CRED_DIR/worker.env" 2>/dev/null && [[ "$(cat "$BULIG_CRED_DIR/worker.env")" == *"$BULIG_CANARY_ENV_NAME=$canary_env"* ]]; then
+  ok "env canary present in worker.env"
+else
+  bad "env canary absent from worker.env (or not the current one): set-secret.sh --canaries, then restart bulig-worker.service"
+fi
+# The worker writes this one itself, at start: give it a moment.
+planted="$R/var/lib/bulig-worker/.aws/credentials"
+for _ in $(seq 1 "$wait_s"); do
+  if [ -f "$planted" ] && [ -n "$canary_file" ] && [[ "$(cat "$planted")" == *"$canary_file"* ]]; then break; fi
+  sleep 1
+done
+if [ -f "$planted" ] && [ ! -L "$planted" ] && [ -n "$canary_file" ] && [[ "$(cat "$planted")" == *"$canary_file"* ]]; then
+  owner_mode="$(stat -c '%U %a' "$planted" 2>/dev/null || stat -f '%Su %Lp' "$planted")"
+  want_owner=bulig-worker
+  if [ -n "$R" ]; then want_owner="${owner_mode%% *}"; fi # the tests cannot make files of another user
+  if [ "$owner_mode" = "$want_owner 600" ]; then
+    ok "home canary present (bulig-worker, mode 600)"
+  else
+    bad "home canary present with the wrong owner or mode ($owner_mode, want bulig-worker 600)"
+  fi
+else
+  bad "home canary absent from the worker's home (or not the current one): restart bulig-worker.service"
+fi
+for u in bulig.service bulig-worker.service; do
+  loaded="$R/run/credentials/$u/canaries"
+  if [ -r "$loaded" ] && [ -n "$canary_env" ] && [ "$(cat "$loaded")" = "$(cat "$BULIG_CANARY_FILE")" ]; then
+    ok "canaries present in $u's config"
+  else
+    bad "canaries absent from $u's config (or not the current ones): restart it, and check its unit loads the credential canaries"
+  fi
+done
 
 if [ "$fail" -eq 0 ]; then echo "health: ok"; else echo "health: FAILED"; exit 1; fi

@@ -1,4 +1,5 @@
 import { describeConformance, fakeJobId } from '@bulig/plugin-sdk/conformance';
+import { CANARY_MARKER } from '@bulig/secret-scan';
 import { stageRef } from './harness.ts';
 import { createTelegramChannel } from '../src/index.ts';
 
@@ -45,6 +46,8 @@ describeConformance('channel-telegram', {
         { type: 'approval.requested', jobId: J1, payload: { jobId: J1, kind: 'plan', stageId: S1, summary: 'PLAN', scope: ['a.md'] } },
         { type: 'stage.completed', jobId: J1, payload: { stage: 'test', result: 'VERDICT: PASS' } },
         { type: 'stage.failed', jobId: J1, payload: { stage: 'build', error: 'x' } },
+        // A blanked canary is recorded as output.screened.
+        { type: 'stage.failed', jobId: J1, payload: { stage: 'docs', error: `saw ${CANARY_MARKER}` } },
         { type: 'pr.opened', jobId: J1, payload: { url: 'https://example.test/1' } },
         { type: 'merge.failed', jobId: J1, payload: { reason: 'checks failed', checks: [{ name: 'ci', link: 'https://example.test/ci' }] } },
       ],

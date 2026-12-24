@@ -320,6 +320,10 @@ if [ -f "$r/etc/bulig/config.json" ] && [ "$(mode "$r/etc/bulig/config.json")" =
 if [ -z "$(find "$r" -name 'config.json' -not -path "$r/etc/bulig/*")" ] && [ -z "$(find "$r" -name '.bulig' -print -quit)" ]; then ok "no config was written anywhere else (no .bulig folder, no second config.json)"; else bad "a config turned up elsewhere: $(find "$r" -name 'config.json' -o -name '.bulig')"; fi
 if user_folders_untouched; then ok "nothing under /var/lib/bulig or /var/lib/bulig-worker was created, changed or deleted"; else bad "a user folder changed: $(find "$r/var/lib/bulig" "$r/var/lib/bulig-worker" -newer "$work/ref-old")"; fi
 if [ -z "$(leftovers)" ]; then ok "no incoming or work folders are left behind"; else bad "left: $(leftovers)"; fi
+canf="$r/etc/bulig/canaries"
+if [ -f "$canf" ] && [ "$(mode "$canf")" = "600" ] && [ "$(grep -cE '^(env|file)=tk_[0-9a-f]{8}' "$canf")" = 2 ]; then ok "the first release makes the production canaries, root-only"; else bad "canary file: $(ls -l "$r/etc/bulig")"; fi
+cp "$canf" "$work/canaries.first"
+if ! grep -q "BULIG""CANARY" "$work/out" && ! grep -q "BULIG""CANARY" "$STUB_LOG/calls"; then ok "and their values are in no release output and no command's arguments"; else bad "a canary value was printed or passed as an argument"; fi
 if grep -q "apparmor: not enabled on this machine" "$work/out" && [ ! -e "$r/etc/apparmor.d/bulig-bwrap" ] && ! grep -q "^apparmor_parser" "$STUB_LOG/calls"; then ok "where AppArmor is not enabled, the profile is skipped with a note (nothing written, apparmor_parser not run)"; else bad "apparmor without AppArmor: $(grep apparmor "$work/out" "$STUB_LOG/calls")"; fi
 build_call="$(grep -- '--unit=bulig-build-' "$STUB_LOG/calls" | head -1)"
 extract_call="$(grep -- '--unit=bulig-extract-' "$STUB_LOG/calls" | head -1)"
@@ -440,6 +444,7 @@ echo "release E (existing config)"
 echo '{"edited":"by hand"}' >"$r/etc/bulig/config.json"
 incE="$(deliver "eeeeeeeeeeee" 0)"
 expect_ok "a second release runs" run_remote "eeeeeeeeeeee" "$incE"
+if cmp -s "$r/etc/bulig/canaries" "$work/canaries.first" && grep -q "^canaries: present" "$work/out"; then ok "later releases (and rollbacks) keep the same canaries"; else bad "the canaries changed across releases"; fi
 if grep -q '"edited"' "$r/etc/bulig/config.json"; then ok "the config edited by hand is kept"; else bad "the config was overwritten"; fi
 if [ "$(cat "$r/etc/bulig/config.json")" = '{"edited":"by hand"}' ] && grep -q "config: WARNING: .* has no pluginConfig.worker-gateway.listen list" "$work/out"; then ok "a config with no listen list is left byte for byte as it was, with a warning that says what to add"; else bad "no-listen config: $(cat "$r/etc/bulig/config.json") $(grep '^config' "$work/out")"; fi
 

@@ -867,7 +867,7 @@ export default definePlugin({
           out.verdict = verdict ?? 'FAIL';
           if (verdict !== 'PASS') {
             status = 'failed';
-            if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a VERDICT line, so it counts as a fail.)`;
+            if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a usable VERDICT line, so it counts as a fail.)`;
           }
         }
         // Until the stage is closed below, a failed read or write here would fail the job and leave the stage running.

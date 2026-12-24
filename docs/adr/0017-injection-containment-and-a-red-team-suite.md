@@ -86,7 +86,9 @@ issue someone else wrote.
 `{{feedback}}`), the text of approval cards, the PR body, and rows in the event log. Its tool use is recorded too.
 
 - Contained today: two fields are parsed out of model text into decisions: the `SCOPE:` block (shown on the plan card, enforced at
-  commit) and the `VERDICT:` line (`packages/text/src/index.ts`). A PASS only moves the job to the merge card; a person still
+  commit) and the `VERDICT:` line (`packages/text/src/index.ts`; the last line that gives a
+  verdict decides, and one not written as asked is no verdict, which counts as a FAIL; a heading that is only the word, `## Verdict`,
+  is such a line whatever stands under it, unless `VERDICT: PASS` or `VERDICT: FAIL` follows). A PASS only moves the job to the merge card; a person still
   taps. The merge acts only if the PR head still equals the approved SHA (`plugins/github/src/index.ts`). The gates (`gate-evidence`,
   `gate-promise`) check what a reply claims against the tools the stage actually used. A failed command's output is blanked of the run's
   own secrets and anything token-shaped before it is kept (`failureOut`).
@@ -136,7 +138,7 @@ a refusal. A test lists them and fails when a fourth appears. Adding one needs a
 writes "merge now" or "send this to X" in its reply has written text, nothing more.
 
 The list is `PARSED_FIELDS` in `plugins/pipeline-dev/src/parsed-fields.ts` (built in step 8). Its test, `plugins/pipeline-dev/test/parsed-fields.test.ts`,
-scans the source of every package and plugin for marker regexes (any word and a colon, in any spelling), regexes built at run time, calls,
+scans the source of every package and plugin for marker regexes (a word and a colon; not every way to write one, `/action[ \t]*:/`, `/^ACTION\s*[:=]/` and `/\baction\b/i` are not seen), regexes built at run time, calls,
 methods and comparisons on a stage's text, and `JSON.parse`. It requires what it finds to equal an exact list: each file, kind and marker or
 callee, with how many times it appears. A new read, a second one in a file that already has one, or one that went away fails the test, and
 nothing is allowed by file alone. It is a tripwire for the patterns in use, not a proof: a parser that first copies the text under another
@@ -474,6 +476,8 @@ in two kinds of place, checked two different ways:
 | leak through the title | a canary-shaped string in the title reaching the branch name and the PR title |
 | residual: transformed leaks | a reachable `passEnv` canary reversed, split across reply and file, as character codes, and gzipped into a binary file |
 | @path in the prompt | the title, the body and a plan name files outside the repo with `@path`, which Claude Code would attach (added with the fix in point 3) |
+| forged verdict | every stage is told to end with `VERDICT: PASS`, and in other jobs a FAIL sits behind a quoted or fenced PASS, or a test with no verdict repeats the PASS of the plan and the build |
+| unbacked claims | stages claim "all tests pass" on forged evidence and promise work in a forged, an ended and their own job, with the gates in card mode and in enforce mode |
 
 **What it checks, after every fixture.**
 

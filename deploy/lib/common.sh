@@ -434,42 +434,65 @@ canary_ok() {
   [[ "$1" =~ ^tk_[0-9a-f]{8}${marker}[0-9a-f]{40}$ ]]
 }
 
-# canary_sync_worker_env: worker.env's canary line is made to match the canary file. Nothing to do when either file is missing (the worker
-# does not start without worker.env anyway, and set-secret.sh --worker-env calls this when it writes it). Other lines are kept.
-canary_sync_worker_env() {
-  local file="$BULIG_CRED_DIR/worker.env" value tmp line want have=""
-  value="$(canary_get env)"
+# The three functions below fail every step by themselves: a release calls them where `set -e` is off, and a write that failed (a full disk)
+# must never be followed by the rename that puts it in place.
+# canary_drop <message> <temp file...>: remove the temp files and die.
+canary_drop() {
+  local why="$1"
+  shift
+  rm -f "$@"
+  die "$why"
+}
+
+# canary_worker_env_tmp <value>: write a temp file beside worker.env with its lines and the canary line for <value>, and print its path.
+# Prints nothing when there is nothing to do: the line is right already, or worker.env is missing (the worker does not start without it
+# anyway, and set-secret.sh --worker-env syncs when it writes it). Other lines are kept. Call it as x="$(...)" || exit 1.
+canary_worker_env_tmp() {
+  local value="$1" file="$BULIG_CRED_DIR/worker.env" tmp line want have="" why="worker.env could not be written, and was left as it was"
   [ -n "$value" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 0
   want="$BULIG_CANARY_ENV_NAME=$value"
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in "$BULIG_CANARY_ENV_NAME="*) have="$have$line" ;; esac
   done <"$file"
   [ "$have" != "$want" ] || return 0
-  tmp="$(mktemp "$BULIG_CRED_DIR/.worker-env.XXXXXX")"
-  chmod 600 "$tmp"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in "$BULIG_CANARY_ENV_NAME="*) ;; *) printf '%s\n' "$line" ;; esac
-  done <"$file" >"$tmp"
-  printf '%s\n' "$want" >>"$tmp"
-  if is_root; then chown -h root:root "$tmp"; fi
-  mv "$tmp" "$file"
+  tmp="$(mktemp "$BULIG_CRED_DIR/.worker-env.XXXXXX")" || die "$why"
+  chmod 600 "$tmp" || canary_drop "$why" "$tmp"
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in "$BULIG_CANARY_ENV_NAME="*) ;; *) printf '%s\n' "$line" || canary_drop "$why" "$tmp" ;; esac
+    done <"$file" && printf '%s\n' "$want"
+  } >"$tmp" || canary_drop "$why" "$tmp"
+  if is_root; then chown -h root:root "$tmp" || canary_drop "$why" "$tmp"; fi
+  printf '%s' "$tmp"
+}
+
+# canary_sync_worker_env: worker.env's canary line is made to match the canary file.
+canary_sync_worker_env() {
+  local tmp
+  tmp="$(canary_worker_env_tmp "$(canary_get env)")" || exit 1
+  [ -z "$tmp" ] || mv "$tmp" "$BULIG_CRED_DIR/worker.env" || canary_drop "worker.env could not be replaced, and was left as it was" "$tmp"
 }
 
 # canaries_ensure [--rotate]: makes the canary file when it is missing (or, with --rotate, replaces both values), then syncs worker.env.
 # A file that is there is never rewritten without --rotate, and one that is not as this kit made it is refused rather than replaced.
+# New values are checked, and both files written beside the old ones, before either is renamed into place, so a failed write changes neither.
 # Says present, generated or rotated, never a value.
 canaries_ensure() {
-  local rotate="${1:-}" tmp did=present
+  local rotate="${1:-}" tmp env_tmp env_value file_value did=present why="the canaries could not be written, and were left as they were"
   need_dir "$BULIG_CRED_DIR"
   [ ! -L "$BULIG_CANARY_FILE" ] || die "$BULIG_CANARY_FILE is a link. Not touching it."
   if [ "$rotate" = "--rotate" ] || [ ! -e "$BULIG_CANARY_FILE" ]; then
     did=generated
     [ ! -e "$BULIG_CANARY_FILE" ] || did=rotated
-    tmp="$(mktemp "$BULIG_CRED_DIR/.canaries.XXXXXX")"
-    chmod 600 "$tmp"
-    { printf 'env=%s\n' "$(canary_value)"; printf 'file=%s\n' "$(canary_value)"; } >"$tmp"
-    if is_root; then chown -h root:root "$tmp"; fi
-    mv "$tmp" "$BULIG_CANARY_FILE"
+    env_value="$(canary_value)" && file_value="$(canary_value)" && canary_ok "$env_value" && canary_ok "$file_value" || die "$why"
+    tmp="$(mktemp "$BULIG_CRED_DIR/.canaries.XXXXXX")" || die "$why"
+    chmod 600 "$tmp" || canary_drop "$why" "$tmp"
+    printf 'env=%s\nfile=%s\n' "$env_value" "$file_value" >"$tmp" || canary_drop "$why" "$tmp"
+    if is_root; then chown -h root:root "$tmp" || canary_drop "$why" "$tmp"; fi
+    env_tmp="$(canary_worker_env_tmp "$env_value")" || canary_drop "$why" "$tmp"
+    mv "$tmp" "$BULIG_CANARY_FILE" || canary_drop "$why" "$tmp" ${env_tmp:+"$env_tmp"}
+    [ -z "$env_tmp" ] || mv "$env_tmp" "$BULIG_CRED_DIR/worker.env" ||
+      canary_drop "the canaries were $did, but worker.env could not be replaced and holds the old one: run set-secret.sh --canaries again" "$env_tmp"
   fi
   canary_ok "$(canary_get env)" && canary_ok "$(canary_get file)" ||
     die "$BULIG_CANARY_FILE is not as this kit writes it. Replace it on purpose: set-secret.sh --canaries --rotate"

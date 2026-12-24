@@ -80,6 +80,12 @@ M = [
     ("under_user_state: does not resolve links", "run.sh", "lib/common.sh", '  if [ -d "$p" ]; then resolved="$(cd -P "$p" && pwd)"; fi\n', ""),
     ("cred_write: writes through a link at /etc/bulig", "setup.sh", "lib/common.sh", '  need_dir "$BULIG_CRED_DIR"\n  value="$(cat)"\n  value="${value%$\'\\n\'}"\n  tmp="$(mktemp "$BULIG_CRED_DIR/.${name}', '  value="$(cat)"\n  value="${value%$\'\\n\'}"\n  tmp="$(mktemp "$BULIG_CRED_DIR/.${name}'),
     # ---- run.sh: secrets ----
+    ("canaries: a failed write is renamed into place", "run.sh", "lib/common.sh", """printf 'env=%s\\nfile=%s\\n' "$env_value" "$file_value" >"$tmp" || canary_drop "$why" "$tmp"\n""", """printf 'env=%s\\nfile=%s\\n' "$env_value" "$file_value" >"$tmp" || true\n"""),
+    ("canaries: a rotation is not checked before it replaces the old values", "run.sh", "lib/common.sh", ' && canary_ok "$env_value" && canary_ok "$file_value" || die "$why"', ' || true'),
+    ("canaries: a worker.env line that cannot be written is dropped", "run.sh", "lib/common.sh", """printf '%s\\n' "$line" || canary_drop "$why" "$tmp" ;; esac""", """printf '%s\\n' "$line" || true ;; esac"""),
+    ("canaries: a worker.env that could not be written is renamed into place", "run.sh", "lib/common.sh", '  } >"$tmp" || canary_drop "$why" "$tmp"\n', '  } >"$tmp" || true\n'),
+    ("canaries: a failed worker.env does not stop the rotation", "run.sh", "lib/common.sh", 'env_tmp="$(canary_worker_env_tmp "$env_value")" || canary_drop "$why" "$tmp"', 'env_tmp="$(canary_worker_env_tmp "$env_value")" || true'),
+    ("canaries: a failed sync passes", "run.sh", "lib/common.sh", 'tmp="$(canary_worker_env_tmp "$(canary_get env)")" || exit 1', 'tmp="$(canary_worker_env_tmp "$(canary_get env)")" || return 0'),
     ("worker token: the vps worker gets no token of its own", "run.sh", "lib/common.sh", '  if [ "$id" = "vps" ]; then printf', '  if false; then printf'),
     ("worker token: other lines are dropped", "run.sh", "lib/common.sh", 'grep -v "^${id}=" "$file" >"$tmp" || true', ': >"$tmp"'),
     ("worker token: a short token is accepted", "run.sh", "lib/common.sh", "{32,128}", "{1,128}"),

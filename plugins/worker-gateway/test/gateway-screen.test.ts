@@ -106,6 +106,7 @@ describe('the gateway on receipt of a result', () => {
       for (const until = Date.now() + 40_000; Date.now() < until; ) {
         const res = await post(boot.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 1 });
         if (res.status === 200) return { stageId: res.json.stageId, attempt: res.json.attempt, generation: res.json.generation };
+        if (res.status !== 204) throw new Error(`claim answered ${res.status}`);
       }
       throw new Error('no stage to claim');
     };

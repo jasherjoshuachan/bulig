@@ -129,7 +129,7 @@ export const FILE_WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 /**
  * Files an edit stage's file tools may never change, inside its folder included: the repository's `.claude` settings, and git's own
  * folder (in a linked worktree, the `.git` file that points at it). Claude Code refuses these itself on every version tried; the rules
- * keep that true if a later version stops. The paths are relative to the stage's folder. Anything outside the folder already needs an
+ * keep that true if a later version stops. The patterns match these names at any depth under the stage's folder. Anything outside the folder already needs an
  * allow rule, and an edit stage has none (EDIT_TOOLS).
  */
 export const EDIT_DENIED_FILES = ['.claude/**', '.git', '.git/**'].flatMap((p) => FILE_WRITE_TOOLS.map((t) => `${t}(${p})`));

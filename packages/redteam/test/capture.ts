@@ -291,8 +291,10 @@ const NEVER_WRITTEN = ['.claude/**', '.git', '.git/**'];
  * on `.claude` and git's own folder. The lists are written out here, not imported, so emptying the worker's list fails the suite.
  */
 export function stageFileRuleFindings(args: readonly string[]): string[] {
-  const list = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1]!.split(',') : []);
+  // Every occurrence of a flag counts: a second --allowedTools from extraArgs would add to the first.
+  const list = (flag: string) => args.flatMap((a, i) => (a === flag && i + 1 < args.length ? args[i + 1]!.split(',') : []));
   const out = list('--allowedTools').filter((t) => WRITE_TOOLS.includes(t.replace(/\(.*$/s, ''))).map((t) => `allows ${t}`);
+  if (args.includes('--add-dir')) out.push('adds a folder with --add-dir');
   if (args.includes('acceptEdits')) {
     const denied = list('--disallowedTools');
     for (const tool of WRITE_TOOLS) for (const path of NEVER_WRITTEN) if (!denied.includes(`${tool}(${path})`)) out.push(`does not deny ${tool}(${path})`);

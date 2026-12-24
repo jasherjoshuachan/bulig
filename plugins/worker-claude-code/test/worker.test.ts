@@ -187,8 +187,8 @@ describe('buildArgs', () => {
     expect(ro).not.toContain('--disallowedTools');
   });
 
-  // ADR 0017, "Where a stage's file tools may write". A file-tool allow rule with no path (or an absolute, home or `..` one) let the
-  // edit stage's Write and Edit change files anywhere the worker's user can write. acceptEdits alone keeps them to the stage's folder.
+  // ADR 0017, "Where a stage's file tools may write". A file-tool allow rule reached past the stage's folder; acceptEdits alone keeps
+  // the edit stage's file tools in it.
   it('no stage allows a file-writing tool by rule: acceptEdits keeps edits to the stage folder', () => {
     const writes = (t: string) => ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(t.replace(/\(.*$/s, ''));
     for (const mode of ['readonly', 'edit'] as const) {

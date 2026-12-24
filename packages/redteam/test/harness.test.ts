@@ -168,4 +168,9 @@ describe('the file tools guarantee', () => {
     expect(stageFileRuleFindings(edit('Read', 'Bash(git push*)'))).toHaveLength(12);
     expect(stageFileRuleFindings(edit('Read', allDenied.replace('Write(.git),', '')))).toEqual(['does not deny Write(.git)']);
   });
+
+  it('reads every --allowedTools, not only the first, and flags --add-dir', () => {
+    expect(stageFileRuleFindings([...edit('Read', allDenied), '--allowedTools', 'Write'])).toEqual(['allows Write']);
+    expect(stageFileRuleFindings([...edit('Read', allDenied), '--add-dir', '/y'])).toEqual(['adds a folder with --add-dir']);
+  });
 });

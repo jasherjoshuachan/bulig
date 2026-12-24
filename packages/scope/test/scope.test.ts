@@ -324,6 +324,16 @@ describe('parseScopeBlock', () => {
     expect(parseScopeBlock('SCOPE:\n- ./a.txt\n- a.txt\n- docs/')).toEqual({ ok: true, scope: ['a.txt', 'docs/**'] });
   });
 
+  it('fails on a full-width at sign, bulleted or bare, and says to write the ordinary one', () => {
+    for (const block of ['- packages/\uff20scope/x.ts', 'packages/\uff20scope/x.ts', '`packages/\uff20scope/x.ts`', '- README.md\n- a\uff20b.md', 'README.md\na\uff20b.md\nsrc/c.ts']) {
+      const r = parseScopeBlock(`SCOPE:\n${block}`);
+      expect(r.ok, block).toBe(false);
+      if (!r.ok) expect(r.error, block).toMatch(/full-width at sign \(U\+FF20\); write the ordinary one \(U\+0040\)/);
+    }
+    expect(parseScopeBlock('SCOPE:\n- packages/@scope/x.ts\n- @types/node.d.ts')).toEqual({ ok: true, scope: ['packages/@scope/x.ts', '@types/node.d.ts'] });
+    expect(parseScopeBlock('SCOPE:\npackages/@scope/x.ts')).toEqual({ ok: true, scope: ['packages/@scope/x.ts'] });
+  });
+
   it('fails when the block is missing', () => {
     const r = parseScopeBlock('A plan with no scope at all.\n- README.md');
     expect(r.ok).toBe(false);

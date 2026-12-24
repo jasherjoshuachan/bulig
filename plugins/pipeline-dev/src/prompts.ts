@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { fenceData, type FenceKind } from '@bulig/text';
+import { AT_STAND_IN, fenceData, noFileMentions, type FenceKind } from '@bulig/text';
 
 const dir = new URL('../prompts/', import.meta.url);
 
@@ -23,6 +23,12 @@ export const DATA_SLOTS: Readonly<Record<string, FenceKind>> = {
   critique: 'review',
 };
 
+/**
+ * The line added at the end of a prompt that holds a full-width at sign, so the model reads it as an ordinary one and does not write it
+ * into a path or code. It has no `@` of its own.
+ */
+export const AT_NOTE = `Every at sign in this prompt is written as the full-width ${AT_STAND_IN}, so that the tool you run in does not open it as a file. Read ${AT_STAND_IN} as an ordinary at sign, and write the ordinary one in any path, package name or code.`;
+
 /** The line above the review feedback of a retry. The feedback itself goes inside a `review` block. */
 const RETRY_INTRO = 'This is a retry. Fix these problems first:';
 
@@ -31,12 +37,17 @@ const RETRY_INTRO = 'This is a retry. Fix these problems first:';
  * feedback) are fenced here, each with an id made fresh for this prompt. `notes` is already a block (see notesBlock) and goes in as
  * given. `scope` is not fenced: its entries come from the plan (a model wrote them), one parsed line each, but the person approved
  * that exact list on the card and the stage is held to it, so it is the stage's rule rather than data. Step 8 of ADR 0017 (the
- * closed list of parsed fields) narrows what an entry may hold. The other slots (title, base, sha, the data rule) are Bulig's own text.
+ * closed list of parsed fields) narrows what an entry may hold. The other slots (base, sha, the data rule) are Bulig's own text.
+ *
+ * The title and the scope entries are not fenced, but they are text Bulig did not write, so after filling every `@` in the whole prompt
+ * becomes a full-width one (`noFileMentions`, docs/spikes/0017-at-mentions.md): an `@path` in a prompt makes Claude Code attach that file,
+ * and a slot added later is covered without anyone remembering to. When that left a full-width at sign in the prompt, AT_NOTE says so.
  */
 export function renderPrompt(name: string, vars: Record<string, string>): string {
   const raw = readFileSync(fileURLToPath(new URL(`${name}.md`, dir)), 'utf8');
   const filled: Record<string, string> = { ...vars, dataRule: DATA_RULE };
   for (const [slot, kind] of Object.entries(DATA_SLOTS)) filled[slot] = fenceData(kind, vars[slot] ?? '');
   filled.feedback = vars.feedback ? `\n${RETRY_INTRO}\n\n${fenceData('review', vars.feedback)}\n` : '';
-  return raw.replace(/\{\{(\w+)\}\}/g, (_, key: string) => filled[key] ?? '').replace(/\n{3,}/g, '\n\n').trim();
+  const prompt = noFileMentions(raw.replace(/\{\{(\w+)\}\}/g, (_, key: string) => filled[key] ?? '').replace(/\n{3,}/g, '\n\n').trim());
+  return prompt.includes(AT_STAND_IN) ? `${prompt}\n\n${AT_NOTE}` : prompt;
 }

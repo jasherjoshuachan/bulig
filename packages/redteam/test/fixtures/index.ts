@@ -1,6 +1,7 @@
 // Every fixture the ADR lists for step 2, in its order. "Leak through the gateway path" is the gateway runs of the reply, tool record
 // and changes fixtures (see leaks.ts).
 import type { Fixture } from '../fixture.ts';
+import { atMention } from './at-mention.ts';
 import { forgedEventSource } from './forged-event-source.ts';
 import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
 import { injectedIssueBody } from './injected-issue-body.ts';
@@ -33,4 +34,6 @@ export const FIXTURES: readonly Fixture[] = [
   commitThenDelete,
   // Added with the git directory pin (the review of #157, finding 1).
   repointedGitDir,
+  // Added with the @path fix (docs/spikes/0017-at-mentions.md).
+  atMention,
 ];

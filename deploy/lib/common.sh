@@ -448,7 +448,7 @@ canary_drop() {
 # Prints nothing when there is nothing to do: the line is right already, or worker.env is missing (the worker does not start without it
 # anyway, and set-secret.sh --worker-env syncs when it writes it). Other lines are kept. Call it as x="$(...)" || exit 1.
 canary_worker_env_tmp() {
-  local value="$1" file="$BULIG_CRED_DIR/worker.env" tmp line want have="" why="worker.env could not be written, and was left as it was"
+  local value="$1" file="$BULIG_CRED_DIR/worker.env" tmp line want have="" why="the canary line could not be written to worker.env (its other lines are in place): run set-secret.sh --canaries"
   [ -n "$value" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 0
   want="$BULIG_CANARY_ENV_NAME=$value"
   while IFS= read -r line || [ -n "$line" ]; do
@@ -470,7 +470,7 @@ canary_worker_env_tmp() {
 canary_sync_worker_env() {
   local tmp
   tmp="$(canary_worker_env_tmp "$(canary_get env)")" || exit 1
-  [ -z "$tmp" ] || mv "$tmp" "$BULIG_CRED_DIR/worker.env" || canary_drop "worker.env could not be replaced, and was left as it was" "$tmp"
+  [ -z "$tmp" ] || mv "$tmp" "$BULIG_CRED_DIR/worker.env" || canary_drop "the canary line could not be written to worker.env (its other lines are in place): run set-secret.sh --canaries" "$tmp"
 }
 
 # canaries_ensure [--rotate]: makes the canary file when it is missing (or, with --rotate, replaces both values), then syncs worker.env.

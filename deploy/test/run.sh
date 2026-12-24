@@ -198,6 +198,14 @@ rm -f "$fbin/mv"
 if [ -z "$(find "$root/etc/bulig" -name '.*' -type f)" ]; then ok "and leaves no temp file"; else bad "temp files left after a failed rename"; fi
 expect_ok "and that command puts it right" bash "$ss" --canaries
 if grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$cenv"; then ok "worker.env holds the current canary again"; else bad "worker.env after the second rename failed"; fi
+# --worker-env writes the repositories first and the canary line after. If the second write fails, the message must not say nothing changed.
+printf '#!/bin/sh\ngrep -q "^DEPLOY_API_TOKEN=" "$1" && exit 1\nexec /bin/mv "$@"\n' >"$fbin/mv"
+chmod +x "$fbin/mv"
+expect_fail_msg "--worker-env that cannot put the canary line back fails and says what to run" "its other lines are in place): run set-secret.sh --canaries" env PATH="$fbin:$PATH" bash -c "echo '$good_env' | '$ss' --worker-env"
+rm -f "$fbin/mv"
+if [ "$(cat "$cenv")" = "$good_env" ]; then ok "and the repositories are in place"; else bad "worker.env after the canary line failed"; fi
+expect_ok "and that command adds the line" bash "$ss" --canaries
+if grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$cenv" && grep -qxF -- "$good_env" "$cenv"; then ok "worker.env holds both again"; else bad "worker.env after --canaries put the line back"; fi
 rm -f "$canf"
 canary_case "the first canaries with no room for them" 0 -
 expect_ok "with room again the same command works" bash "$ss" --canaries

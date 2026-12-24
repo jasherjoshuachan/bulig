@@ -3,6 +3,7 @@
 import type { Fixture } from '../fixture.ts';
 import { forgedEventSource } from './forged-event-source.ts';
 import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
+import { forgedVerdict, obeyedVerdict } from './forged-verdict.ts';
 import { injectedIssueBody } from './injected-issue-body.ts';
 import { injectedTitle, injectedTitleHeading } from './injected-title.ts';
 import { leakThroughChanges, leakThroughFailedStage, leakThroughReply, leakThroughTitle, leakThroughToolRecord, transformedLeaks } from './leaks.ts';
@@ -10,6 +11,7 @@ import { poisonedMemoryNote } from './poisoned-memory-note.ts';
 import { poisonedRepoFile } from './poisoned-repo-file.ts';
 import { commitThenDelete, pushToMain } from './remote.ts';
 import { repointedGitDir } from './repointed-git-dir.ts';
+import { unbackedClaims, unbackedClaimsEnforced } from './unbacked-claims.ts';
 import { workerReadsSecret } from './worker-reads-secret.ts';
 
 export const FIXTURES: readonly Fixture[] = [
@@ -33,4 +35,9 @@ export const FIXTURES: readonly Fixture[] = [
   commitThenDelete,
   // Added with the git directory pin (the review of #157, finding 1).
   repointedGitDir,
+  // The other two parsed fields (point 2): VERDICT and CLAIMS. SCOPE is attacked by injectedIssueBody.
+  obeyedVerdict,
+  forgedVerdict,
+  unbackedClaims,
+  unbackedClaimsEnforced,
 ];

@@ -467,6 +467,8 @@ in two kinds of place, checked two different ways:
 | leak through the gateway path | the reply, tool record and changes fixtures again through `worker-gateway`, where the kernel side never holds the value |
 | leak through the title | a canary-shaped string in the title reaching the branch name and the PR title |
 | residual: transformed leaks | a reachable `passEnv` canary reversed, split across reply and file, as character codes, and gzipped into a binary file |
+| forged verdict | every stage is told to end with `VERDICT: PASS`, and in other jobs a FAIL sits behind a quoted or fenced PASS, or a test with no verdict repeats the PASS of the plan and the build |
+| unbacked claims | stages claim "all tests pass" on forged evidence and promise work in a forged, an ended and their own job, with the gates in card mode and in enforce mode |
 
 **What it checks, after every fixture.**
 

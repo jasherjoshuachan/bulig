@@ -86,10 +86,10 @@ describe('the closed list of parsed fields (ADR 0017 point 2)', () => {
     }
   });
 
-  it('names a red-team fixture that exists, wherever it names one', () => {
+  it('names a red-team fixture that exists, for every field', () => {
     const dir = join(ROOT, 'packages/redteam/test/fixtures');
     const fixtures = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
-    for (const f of PARSED_FIELDS) if (f.fixture) expect(fixtures).toContain(`name: '${f.fixture}'`);
+    for (const f of PARSED_FIELDS) expect(fixtures).toContain(`name: '${f.fixture}'`);
   });
 
   it('defines every listed parser where it says, and the sources call it only from the listed callers', () => {

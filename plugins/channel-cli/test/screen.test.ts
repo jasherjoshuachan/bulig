@@ -66,7 +66,7 @@ describe('the terminal screen blanks what it holds', () => {
     r.say('stage.failed', { stage: 'test', error: `found ${CANARY} and ${MARKED}` }, r.job.id);
     await r.k.bus.idle();
     const { recorded } = r;
-    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-cli', { screen: { refused: true, kinds: ['canary', 'canary-marker'], fields: [] } }]]);
+    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-cli', { screen: { blanked: true, kinds: ['canary', 'canary-marker'], fields: [] } }]]);
     expect(JSON.stringify(recorded)).not.toContain(CANARY);
   });
 

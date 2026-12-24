@@ -501,7 +501,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const kinds = canaryKindsIn(text, heldHere.canaries);
           const key = kinds.join(',');
           if (!key || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
-          ctx.emit('output.screened', { screen: { refused: true, kinds, fields: [] } });
+          ctx.emit('output.screened', { screen: { blanked: true, kinds, fields: [] } });
           recorded.set(key, Date.now());
         } catch {
           ctx.log.warn('channel-telegram: a blanked canary could not be recorded');

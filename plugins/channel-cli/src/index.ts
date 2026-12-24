@@ -202,7 +202,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
           const kinds = canaryKindsIn(text, heldHere.canaries);
           const key = kinds.join(',');
           if (!key || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
-          c.emit('output.screened', { screen: { refused: true, kinds, fields: [] } });
+          c.emit('output.screened', { screen: { blanked: true, kinds, fields: [] } });
           recorded.set(key, Date.now());
         } catch {
           c.log.warn('channel-cli: a blanked canary could not be recorded');

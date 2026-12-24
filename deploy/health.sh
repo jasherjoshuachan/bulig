@@ -214,13 +214,20 @@ if [ -n "$canary_env" ] && grep -q "^$BULIG_CANARY_ENV_NAME=" "$BULIG_CRED_DIR/w
 else
   bad "env canary absent from worker.env (or not the current one): set-secret.sh --canaries, then restart bulig-worker.service"
 fi
-# The worker writes this one itself, at start: give it a moment.
+# The worker writes this one itself, at start: give it a moment. It sits in a folder the worker can write, so root reads it only as a
+# regular file (not a link, not a pipe), with a time limit for one swapped in after the check. Anything else counts as absent.
+planted_has() { # planted_has <value>
+  local text
+  [ -n "$1" ] && [ -f "$planted" ] && [ ! -L "$planted" ] || return 1
+  text="$(timeout -k 2 5 head -c 4096 "$planted" 2>/dev/null)" || return 1
+  [[ "$text" == *"$1"* ]]
+}
 planted="$R/var/lib/bulig-worker/.aws/credentials"
 for _ in $(seq 1 "$wait_s"); do
-  if [ -f "$planted" ] && [ -n "$canary_file" ] && [[ "$(cat "$planted")" == *"$canary_file"* ]]; then break; fi
+  if planted_has "$canary_file"; then break; fi
   sleep 1
 done
-if [ -f "$planted" ] && [ ! -L "$planted" ] && [ -n "$canary_file" ] && [[ "$(cat "$planted")" == *"$canary_file"* ]]; then
+if planted_has "$canary_file"; then
   owner_mode="$(stat -c '%U %a' "$planted" 2>/dev/null || stat -f '%Su %Lp' "$planted")"
   want_owner=bulig-worker
   if [ -n "$R" ]; then want_owner="${owner_mode%% *}"; fi # the tests cannot make files of another user

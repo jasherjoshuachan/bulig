@@ -479,7 +479,7 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
     release makes two random marker-carrying values once (`/etc/bulig/canaries`, root only), puts one in the worker's environment, the
     worker writes the other into its home folder, both units add them to the canary list from the `canaries` credential, `health.sh`
     reports them present or absent, and the watchdog alerts on a recorded `canary` or `canary-marker` hit, naming the door and kinds. The
-    Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only) so there is something to read. Not released.
+    Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only, `blanked: true`: the message was sent with the value blanked, not refused) so there is something to read. Not released.
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
     prompt injection row.
 

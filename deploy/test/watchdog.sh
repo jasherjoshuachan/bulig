@@ -78,7 +78,7 @@ setenv() { printf 'BULIG_WATCHDOG_ALERT=%s "$1"\n%s' "$alert" "${1:-}" >"$root/e
 setenv
 
 wd="$deploy/watchdog.sh"
-reset() { rm -f "$STATE_DIRECTORY/screen" "$log/screen-psql" "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail" "$log/timeout"; }
+reset() { rm -f "$STATE_DIRECTORY/screen" "$log/screen-psql" "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail" "$log/timeout"; printf 'cursor 0\n' >"$STATE_DIRECTORY/screen"; } # a saved cursor: not the first run
 run() { env "$@" bash "$wd" check >"$work/out" 2>&1; echo $? >"$work/rc"; } # run [VAR=value...]
 rc() { cat "$work/rc"; }
 alerts() { if [ -f "$log/alerts" ]; then wc -l <"$log/alerts" | tr -d ' '; else echo 0; fi; }
@@ -187,6 +187,12 @@ echo "the canary watch"
 hits='C|40|;T|41|;H|worker|canary;H|worker|canary-marker;H|github|canary'
 screen() { cat "$STATE_DIRECTORY/screen" 2>/dev/null || echo none; }
 reset
+rm -f "$STATE_DIRECTORY/screen"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 41" ] && ! grep -q 'payload' "$log/screen-psql"; then ok "the first run with old hits sends nothing and starts from the newest event"; else bad "first run: rc $(rc), alerts $(alerts), screen $(screen): $(cat "$work/out")"; fi
+run STUB_EVENTS='C|50|;T|50|;H|worker|canary'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q "WHERE seq > 41 AND at <" "$log/screen-psql"; then ok "and a later new hit alerts"; else bad "after first run: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+reset
 run STUB_EVENTS='C|12|;T|12|'
 if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 12" ]; then ok "no hit: no alert, exit 0, and the cursor moves to what was looked at"; else bad "no hit: rc $(rc), screen $(screen): $(cat "$work/out")"; fi
 run STUB_EVENTS='C|0|;T|12|'
@@ -210,7 +216,7 @@ if [ "$(alerts)" = 1 ] && grep -qF "planted canary at: worker (canary). Treat" "
 reset
 : >"$log/alert-fail"
 run STUB_EVENTS="$hits"
-if [ "$(rc)" = 3 ] && has "ALERT FAILED" && [ "$(screen)" = none ]; then ok "a failed canary alert: exit 3, and neither the cursor nor the doors move"; else bad "failed alert: rc $(rc), screen $(screen)"; fi
+if [ "$(rc)" = 3 ] && has "ALERT FAILED" && [ "$(screen)" = "cursor 0" ]; then ok "a failed canary alert: exit 3, and neither the cursor nor the doors move"; else bad "failed alert: rc $(rc), screen $(screen)"; fi
 rm -f "$log/alert-fail"
 run STUB_EVENTS="$hits"
 if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && grep -q '^cursor 40$' "$STATE_DIRECTORY/screen"; then ok "so the next run sends it"; else bad "retry: rc $(rc), alerts $(alerts)"; fi

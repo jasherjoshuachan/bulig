@@ -26,7 +26,7 @@
 # at; a hit of kind canary or canary-marker sends one alert (BULIG_WATCHDOG_EVENT=canary) that names the door and the kinds, never a value.
 # Debounce: a door that was reported is not reported again for SCREEN_REPEAT_S. The cursor and the reported doors are kept in the
 # StateDirectory; a failed alert moves neither, so the next run tries again. Events younger than 60 s are read again next time, so one that
-# commits late is not skipped.
+# commits late is not skipped. With no saved cursor (the first run) it starts from the newest event and alerts nothing, so old hits do not page.
 #
 # usage: watchdog.sh check | test
 #   check  the check above (what the timer runs). Exit 0 healthy, 1 a miss (reported now or already known), 3 the alert command failed or
@@ -148,12 +148,12 @@ probe() {
 # --- the canary watch (see the header). Returns 0: nothing new; 1: a hit, reported now; 3: the events cannot be read, or the alert failed.
 screen_file="$state_dir/screen"
 screen_check() {
-  local cursor=0 next now url_file port pf sql out rc=0 kind a b door kinds last new_hits="" hit_text="" doors="" kept=""
+  local cursor=0 seen=0 next now url_file port pf sql out rc=0 kind a b door kinds last new_hits="" hit_text="" doors="" kept=""
   now="$(date -u +%s)"
   if [ -f "$screen_file" ]; then
     while read -r kind a b; do
       case "$kind" in
-        cursor) [[ "$a" =~ ^[0-9]{1,18}$ ]] && cursor="$a" ;;
+        cursor) if [[ "$a" =~ ^[0-9]{1,18}$ ]]; then cursor="$a" seen=1; fi ;;
         door) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^[0-9]+$ ]] && [ $((now - b)) -lt "$SCREEN_REPEAT_S" ] && kept="${kept}door $a $b"$'\n' ;;
       esac
     done <"$screen_file"
@@ -163,6 +163,8 @@ UNION ALL SELECT 'T', coalesce(max(seq), 0)::text, '' FROM events
 UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->'screen'->>'by' = 'gateway' THEN 'gateway' WHEN source IN ('worker-gateway', 'worker-claude-code') THEN 'worker' ELSE source END, k
   FROM events, jsonb_array_elements_text(CASE WHEN jsonb_typeof(payload->'screen'->'kinds') = 'array' THEN payload->'screen'->'kinds' ELSE '[]'::jsonb END) AS k
   WHERE seq > $cursor AND type IN ('stage.failed', 'commit.failed', 'pr.failed', 'revert.failed', 'output.screened') AND k IN ('canary', 'canary-marker')"
+  # No saved cursor: only ask where the log ends now.
+  [ "$seen" -eq 1 ] || sql="SELECT 'T', coalesce(max(seq), 0)::text, '' FROM events"
   url_file="$(cred_path pg-url)"
   if ! pf="$(pg_passfile "$url_file" "$work" 2>/dev/null)"; then say "CANARY WATCH FAILED: the database URL cannot be used, so screen hits are not being watched" >&2; return 3; fi
   port="$(pg_url_port "$url_file")"
@@ -180,6 +182,12 @@ UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->
       H) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^canary(-marker)?$ ]] && new_hits="${new_hits}$a $b"$'\n' ;;
     esac
   done <<<"$out"
+  if [ "$seen" -eq 0 ]; then
+    [ -n "$top" ] || { say "CANARY WATCH FAILED: the newest event cannot be read, so screen hits are not being watched" >&2; return 3; }
+    printf 'cursor %s\n' "$top" >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file"
+    say "canary watch: first run, watching events after $top"
+    return 0
+  fi
   # A log that now ends before the cursor was restored or replaced: start over, so nothing new is skipped.
   if [ -n "$top" ] && [ "$top" -lt "$cursor" ]; then next=0; fi
   while read -r door; do

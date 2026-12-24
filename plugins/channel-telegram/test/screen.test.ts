@@ -50,7 +50,7 @@ describe('the Telegram screen blanks what it holds', () => {
     b.d.ctx.emit('stage.failed', { stage: 'build', error: `found ${CANARY} here` }, job.id);
     await until(() => fake.texts(CHAT).some((t) => t.includes('build FAILED')), 'the canary line');
     await until(() => recorded.length > 0, 'the record');
-    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-telegram', { screen: { refused: true, kinds: ['canary'], fields: [] } }]]);
+    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-telegram', { screen: { blanked: true, kinds: ['canary'], fields: [] } }]]);
   });
 
   it('a canary from the config, with no marker in it', async () => {

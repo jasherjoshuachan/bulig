@@ -92,6 +92,7 @@ plant_canaries() {
   printf 'env=%s\nfile=%s\n' "$cenv" "$cfile" >"$root/etc/bulig/canaries"
   chmod 600 "$root/etc/bulig/canaries"
   printf 'CLAUDE_MODEL=x\nDEPLOY_API_TOKEN=%s\n' "$cenv" >"$root/etc/bulig/worker.env"
+  rm -f "$root/var/lib/bulig-worker/.aws/credentials"
   printf '[default]\naws_secret_access_key = %s\n' "$cfile" >"$root/var/lib/bulig-worker/.aws/credentials"
   chmod 600 "$root/var/lib/bulig-worker/.aws/credentials"
   cp "$root/etc/bulig/canaries" "$root/run/credentials/bulig.service/canaries"
@@ -144,6 +145,8 @@ ccase "no canary file fails health" "canary file absent" 'rm -f "$root/etc/bulig
 ccase "a worker.env with no canary line fails health" "env canary absent" 'printf "CLAUDE_MODEL=x\n" >"$root/etc/bulig/worker.env"'
 ccase "an old canary in worker.env fails health" "env canary absent" 'printf "DEPLOY_API_TOKEN=%s\n" "$cfile" >"$root/etc/bulig/worker.env"'
 ccase "no home file fails health" "home canary absent" 'rm -f "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a pipe in the home file's place counts as absent, without hanging" "home canary absent" 'rm -f "$root/var/lib/bulig-worker/.aws/credentials"; mkfifo "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a link in the home file's place counts as absent, even to the right value" "home canary absent" 'mv "$root/var/lib/bulig-worker/.aws/credentials" "$work/linked"; ln -s "$work/linked" "$root/var/lib/bulig-worker/.aws/credentials"'
 ccase "a home file others can read fails health" "home canary present with the wrong owner or mode" 'chmod 644 "$root/var/lib/bulig-worker/.aws/credentials"'
 ccase "a kernel unit that did not load the canaries fails health" "canaries absent from bulig.service" 'echo none >"$root/run/credentials/bulig.service/canaries"'
 ccase "a worker unit that did not load the canaries fails health" "canaries absent from bulig-worker.service" 'rm -f "$root/run/credentials/bulig-worker.service/canaries"'

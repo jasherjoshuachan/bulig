@@ -214,8 +214,8 @@ describe('buildArgs', () => {
   });
 
   it('appends extra args', () => {
-    const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' }, ['--setting-sources', 'project']);
-    expect(args.slice(-2)).toEqual(['--setting-sources', 'project']);
+    const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' }, ['--effort', 'low']);
+    expect(args.slice(-2)).toEqual(['--effort', 'low']);
   });
 });
 
@@ -1177,6 +1177,7 @@ describe('worker-claude-code plugin', () => {
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
     // The file-mention switch reaches the child through the proxy's environment (docs/spikes/0017-at-mentions.md).
     expect(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
+    expect(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
   });
 
   it('the child gets a fresh empty GH_CONFIG_DIR per stage, hardened git env, no ssh agent, and the dir is removed afterwards', async () => {

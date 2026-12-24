@@ -320,3 +320,11 @@ describe('a stage that changes its folder\'s .git (the review of #157, finding 1
     expect((e.payload as { screen?: unknown }).screen).toBeUndefined();
   });
 });
+
+describe('the upgrade warning at start (ADR 0017 step 9)', () => {
+  it('names the --setting-sources that are ignored, and says nothing for the ones that are kept', async () => {
+    const said = (h: Awaited<ReturnType<typeof setup>>) => h.logs.filter((l) => l.includes('--setting-sources'));
+    expect(said(await setup({ extraArgs: ['--setting-sources', 'project,local'] }))).toEqual([expect.stringContaining('--setting-sources project,local, which is ignored')]);
+    expect(said(await setup({ extraArgs: ['--setting-sources', 'user'] }))).toEqual([]);
+  });
+});

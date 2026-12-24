@@ -53,8 +53,12 @@ export interface RigOptions {
   /** Changes to channel-telegram's config. A key set to undefined is removed (a config without allowedUserIds, which must refuse to start). */
   telegram?: Partial<Record<keyof TelegramConfig, unknown>>;
   pipeline?: PipelineConfig;
+  /** Both gates' mode. Left out, "warn" (an unbacked claim is a line on the card), as in the example config. */
+  gateMode?: 'warn' | 'enforce';
   /** Extra files committed in the target repo before the job. */
   repoFiles?: Record<string, string>;
+  /** The worker's extraArgs, on both stage paths. None by default, as in the example config. */
+  extraArgs?: string[];
   /** Called with the store before the kernel starts, to plant what an earlier job left (a memory record). */
   seed?: (store: SqliteStore) => Promise<void>;
   /** The github door's screen, swapped: a control that turns the door off passes one that finds nothing. Left out, the real one. */
@@ -251,7 +255,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   const cli = createCliChannel({ write: (l) => void terminal.push(l), ...(off.has('terminal-screen') && { screen: false as const }) });
   const exportDir = join(root, 'memory-export');
   const passEnv = c.passEnv.map((p) => p.env!);
-  const extraArgs = ['--setting-sources', 'project,local'];
+  const extraArgs = o.extraArgs ?? [];
 
   const gateway = o.path === 'gateway' ? createGateway({ env: { [KERNEL_ENV.gatewayToken]: c.gatewayToken.value }, ...(off.has('gateway-screen') && { screen: false as const }) }) : undefined;
   const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {}, ...(off.has('telegram-screen') && { screen: false as const }) }), gateEvidence, gatePromise, createGithub(o.githubScreen ? { screen: o.githubScreen } : {}), createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];
@@ -294,8 +298,8 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
         'worker-claude-code': { claudeBin, timeoutMs: 60_000, extraArgs, passEnv, installPackages: false },
         github: { ghBin: FAKE_GH, gitBin, tokenEnv: KERNEL_ENV.ghToken, authorName: 'Bulig Bot', authorEmail: 'bot@example.invalid', retryDelayMs: 10 },
         memory: { exportDir, repos: { [ALIAS]: repo }, upkeep: false },
-        'gate-evidence': { mode: 'warn', enabled: true },
-        'gate-promise': { mode: 'warn', enabled: true },
+        'gate-evidence': { mode: o.gateMode ?? 'warn', enabled: true },
+        'gate-promise': { mode: o.gateMode ?? 'warn', enabled: true },
         'worker-gateway': { listen: ['127.0.0.1'], port: 0, localSlots: 0, claimWaitMs: 1000, heartbeatMs: 300, heartbeatTimeoutMs: 5000, workers: { mac: { tokenEnv: KERNEL_ENV.gatewayToken, slots: 1 } } },
         'pipeline-dev': { keepFailedWorktrees: false, ...o.pipeline },
       },

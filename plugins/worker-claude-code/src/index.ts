@@ -12,6 +12,8 @@ import { readCredential } from '@bulig/credentials';
 import { changedPathsSince, checkGitPin, git, GitDirError, NoOriginError, pinGitDir, resolveBaseCommit, type GitPin } from '@bulig/git';
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
+export { droppedSourcesWarning, repoSettingsRefusal, splitSettingSources } from './repo-settings.ts';
+import { droppedSourcesWarning, repoSettingsRefusal, splitSettingSources } from './repo-settings.ts';
 export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, credentialSecrets, heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
 import { DEFAULT_UPSTREAM, loginOf, newRunToken, proxiedEnv, startCredentialProxy, type CredentialProxy } from './proxy.ts';
 import { heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
@@ -34,7 +36,7 @@ export interface StageRequest {
 export interface WorkerConfig {
   claudeBin?: string;
   timeoutMs?: number;
-  /** Extra flags added to every run, for example ["--setting-sources", "project,local"]. */
+  /** Extra flags added to every run. A --setting-sources here keeps only `user`: a repository's own files are never loaded (ADR 0017 step 9). */
   extraArgs?: string[];
   /**
    * Names of environment variables to hand to Claude on top of the built-in list. This is how a
@@ -177,6 +179,9 @@ export function buildEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] =
  * in the prompt names. Older versions ignore it (2.1.211 does), so buildArgs makes every `@` full-width as well
  * (docs/spikes/0017-at-mentions.md).
  *
+ * And CLAUDE_CODE_DISABLE_AUTO_MEMORY, whatever the source and passEnv say: on every host Claude Code otherwise loads the per-project
+ * `MEMORY.md` from its config folder, even with the setting sources off (ADR 0017 step 9).
+ *
  * The result is what `run()` is given, not what the child gets: `run()` takes any login out of it (a host's own ANTHROPIC_API_KEY,
  * ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN as much as the file's token), gives it to that run's credential proxy, and gives the
  * child the proxy's address and a run token instead (ADR 0017 point 6, proxy.ts).
@@ -184,6 +189,7 @@ export function buildEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] =
 export function buildClaudeEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] = []): NodeJS.ProcessEnv {
   const env = buildEnv(source, passEnv);
   env.CLAUDE_CODE_DISABLE_FILE_MENTIONS = '1';
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   if (![...CLAUDE_AUTH].some((n) => env[n])) {
     const token = readCredential('claude-token', source);
     if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
@@ -386,6 +392,9 @@ export function withRunWritable(args: readonly string[], dir: string): string[] 
  * so a reviewer never sees the build session's context. And nothing is ever resumed, so no session is saved to disk either
  * (`--no-session-persistence`): a saved transcript is something a later job could read (#80). Every `@` in the prompt is made full-width
  * (`noFileMentions`), so Claude Code attaches no file an `@path` names, whichever kernel built the prompt (docs/spikes/0017-at-mentions.md).
+ *
+ * And the repository's own Claude Code files are never loaded (ADR 0017 step 9): `--setting-sources` is empty (or the operator's
+ * `user`, see splitSettingSources) and `--strict-mcp-config` leaves out every MCP server not named by --mcp-config.
  */
 export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains: readonly string[] = []): string[] {
   const args = ['-p', noFileMentions(req.prompt), '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence'];
@@ -394,7 +403,8 @@ export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains:
   } else {
     args.push('--permission-mode', 'plan', '--allowedTools', READONLY_TOOLS.join(','));
   }
-  return [...args, ...extra];
+  const { rest, sources } = splitSettingSources(extra);
+  return [...args, '--setting-sources', sources, '--strict-mcp-config', ...rest];
 }
 
 /**
@@ -1025,6 +1035,9 @@ export async function run(
   warn: (line: string) => void = stderrWarn,
   opts: RunOptions = {},
 ): Promise<RunResult> {
+  // Here, so the in-process worker and the remote one check the same way (ADR 0017 step 9), and before the proxy takes the login.
+  const refused = repoSettingsRefusal(cwd);
+  if (refused) return { ok: false, result: '', error: refused };
   const login = loginOf(env);
   if (!login) return runChild(bin, args, cwd, timeoutMs, env, env, children, onSpawn, warn, undefined);
   const token = opts.runToken ?? newRunToken();
@@ -1741,6 +1754,8 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
       ctx.require('claude.run');
       ctx.require('fs.worktree');
       const cfg = ctx.config as WorkerConfig;
+      const dropped = droppedSourcesWarning(cfg.extraArgs);
+      if (dropped) ctx.log.warn(`worker-claude-code: ${dropped}`);
       const bin = cfg.claudeBin ?? 'claude';
       const timeoutMs = cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       graceMs = cfg.stopGraceMs ?? STOP_GRACE_MS;

@@ -35,8 +35,8 @@ export interface ParsedField {
   leadsTo: readonly LeadsTo[];
   /** In one line: what the result is, and what stands between it and any action. */
   note: string;
-  /** The red-team fixture that attacks it, by name (packages/redteam/test/fixtures). A new field must name one. */
-  fixture: string | null;
+  /** The red-team fixture that attacks it, by name (packages/redteam/test/fixtures). Every field names one. */
+  fixture: string;
 }
 
 export const PARSED_FIELDS: readonly ParsedField[] = [
@@ -53,7 +53,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
     displayOnly: [{ file: 'plugins/channel-telegram/src/index.ts', why: 'the progress line says PASS or FAIL after a test or review stage; nothing reads it back. It calls the same parser, so it shows the verdict that decides' }],
     leadsTo: ['card', 'refusal'],
     note: 'PASS or FAIL. FAIL or no verdict sends the work back to build or fails the job. PASS only lets the job go on: a review PASS opens the PR with no further tap (under the plan approval), then the checks run and the merge card waits for a person.',
-    fixture: null,
+    fixture: 'forged-verdict',
   },
   {
     name: 'CLAIMS',
@@ -64,6 +64,6 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
     ],
     leadsTo: ['card', 'refusal'],
     note: 'Phrases the gates look for ("all tests pass", "I will do it later"). A claim with no record behind it becomes a line on the card; in enforce mode it fails the stage. A claim never counts as evidence. The commands the model ran (the evidence records) are a second input that decides whether a claim is backed, and it ends at the same card line or refusal.',
-    fixture: null,
+    fixture: 'unbacked-claims',
   },
 ];

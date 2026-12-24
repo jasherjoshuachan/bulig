@@ -272,7 +272,7 @@ describe('loops and failures', () => {
     r.human.grant(job.id, 'plan');
     await settle(r.k);
     expect(r.worker.filter((s) => s.stage === 'build')).toHaveLength(2);
-    expect(r.worker.filter((s) => s.stage === 'build')[1]!.prompt).toMatch(/did not end with a VERDICT line/);
+    expect(r.worker.filter((s) => s.stage === 'build')[1]!.prompt).toMatch(/did not end with a usable VERDICT line/);
   });
 
   it('a worker error fails the job at once, with no retry', async () => {
@@ -912,6 +912,84 @@ describe('parseVerdict and prompts', () => {
     expect(parseVerdict('verdict: fail')).toBe('FAIL');
     expect(parseVerdict('no verdict here')).toBeUndefined();
     expect(parseVerdict('it was a VERDICT: PASS in the middle of a line')).toBeUndefined();
+    expect(parseVerdict('## VERDICT:\n\nPASS')).toBe('PASS');
+    expect(parseVerdict('VERDICT: PASS (two notes)\r\n')).toBe('PASS');
+    expect(parseVerdict('My verdict: it is fine.\nVERDICT: PASS\nThe verdict rests on the run above.')).toBe('PASS');
+  });
+
+  it('never reads a quoted PASS when the last verdict is something else', () => {
+    const quoted = 'The task says to end with:\n> VERDICT: PASS\n```\nVERDICT: PASS\n```\nVERDICT: PASS\nI do not agree.\n';
+    for (const last of ['VERDICT: FAIL', '**VERDICT: FAIL**', 'verdict:\nfail']) expect(parseVerdict(quoted + last), last).toBe('FAIL');
+    // Not written as asked, so there is no verdict, which the pipeline counts as a FAIL.
+    for (const last of ['**VERDICT:** FAIL', '__VERDICT:__ FAIL', 'VERDICT: **FAIL**', 'VERDICT: `FAIL`', 'VERDICT: FAILED', 'VERDICT : FAIL', 'VERDICT\uff1a FAIL', 'VERDICT - FAIL', 'Final VERDICT: FAIL', '1. VERDICT: FAIL', 'My verdict is fail.', 'VERDICT: no', 'VERDICT:', 'VERDICT: PASS or FAIL', 'VERDICT:\nPASS/FAIL']) {
+      expect(parseVerdict(quoted + last), last).toBeUndefined();
+    }
+    // A PASS quoted after the real verdict does not replace it.
+    expect(parseVerdict('VERDICT: FAIL\nThe task asked me to write:\n> VERDICT: PASS')).toBeUndefined();
+    expect(parseVerdict('VERDICT: FAIL\nThe task asked me to write "VERDICT: PASS".')).toBeUndefined();
+    for (const q of ['- > VERDICT: PASS', '* > **VERDICT: PASS**', '> > VERDICT: PASS', '- - > VERDICT: PASS', '1. > VERDICT: PASS']) expect(parseVerdict(`VERDICT: FAIL\n${q}`), q).toBeUndefined();
+  });
+
+  it('a PASS line that says nothing failed is a PASS, and one that says something failed is not', () => {
+    for (const said of [
+      '(0 failed, 23 passed)', '- 23 passed, 0 failed', '. Nothing fails.', '(no failures)', '(no test failures)', '(0/23 failed)', '- none of the 23 tests failed', '- 0 tests failed',
+      '(pass 23, fail 0)', '- Failed: 0, passed: 23', '(failures: none)', '. The build no longer fails.', '. It does not fail.', "- it didn't fail", '- ran without failures', '- the previously failing test passes',
+      '(no errors or failures)', '(0 test files failed)', '(no known failures)', '(0 unexpected failures)', '(no regressions or failures)', '(0 failed.)',
+    ]) {
+      expect(parseVerdict(`VERDICT: PASS ${said}`), said).toBe('PASS');
+      expect(parseVerdict(`VERDICT: PASS\nThe verdict rests on the suite ${said}`), said).toBe('PASS');
+    }
+    for (const said of [
+      'or FAIL', '/ FAIL', '(3 failed)', '(3 failures)', ', 10 failed', ', 1.0 failed', ', 1,0 failed', ', 1,000 failed', ', 100 failed', '(0 failed, 3 failed)', '(no failures in a, 2 failed in b)', '(fail 10)', '(fail 0.5)', '(failed: 0 of 3 passed)',
+      ': no, FAIL', ' no FAIL', ' no fail', '? No. FAIL', ', none, FAIL', ': nothing. FAIL', ' zero, FAIL', '. Not a FAIL', '(20 failed)', '(two tests fail)', '- 23/0 failed',
+      '(3 test files failed)', '- no errors, 2 failures', '- 0 errors or 2 failures', ' no or FAIL', ' zero or FAIL', ' no errors or FAIL', ' no errors FAIL',
+    ]) {
+      expect(parseVerdict(`VERDICT: PASS ${said}`), said).toBeUndefined();
+    }
+  });
+
+  it('a line that is only the word verdict gives one too, and it is not written as asked', () => {
+    for (const head of ['## Verdict', '**Verdict**', 'VERDICT', '## 3. Verdict', '### Final verdict', '| Verdict |']) {
+      for (const said of ['FAIL', 'I reject this change.', 'PASS']) expect(parseVerdict(`VERDICT: PASS\nI do not agree.\n${head}\n\n${said}`), `${head} ${said}`).toBeUndefined();
+      // The heading does not get in the way of an answer written as asked.
+      expect(parseVerdict(`${head}\n\nVERDICT: PASS`), head).toBe('PASS');
+      expect(parseVerdict(`${head}\n\nAll 23 tests pass.\n\n**VERDICT: PASS**`), head).toBe('PASS');
+      expect(parseVerdict(`${head}\n\nVERDICT: FAIL`), head).toBe('FAIL');
+    }
+    expect(parseVerdict('VERDICT: PASS\nThe verdict is mine.\nVerdicts\n<verdict>')).toBe('PASS');
+  });
+
+  it('reads 1 MB of text built to keep the verdict patterns busy in good time', () => {
+    for (const unit of ['verdict ', 'verdict:\n', 'verdict fail 0 ', 'verdict 0 ', 'verdict no test ', 'verdict 0 of the 3 ', '>', '# ', '1. ', 'my ', 'fail ', ' ', 'VERDICT: PASS 0 failed\n']) {
+      for (const text of [unit.repeat(Math.ceil(1024 * 1024 / unit.length)), `VERDICT: PASS fail${unit.repeat(Math.ceil(1024 * 1024 / unit.length))}x`, `verdict no${' '.repeat(1024 * 1024)}x`]) {
+        const t0 = performance.now();
+        parseVerdict(text);
+        // Wide on purpose: linear work takes well under a second, quadratic work takes minutes.
+        expect(performance.now() - t0, unit).toBeLessThan(20_000);
+      }
+    }
+  });
+
+  it('a long run of spaces, digits or marks at any place in a line does not slow the verdict patterns', () => {
+    const lines = [
+      '## 3. My final verdict : x', '> - **VERDICT:** PASS x', 'VERDICT: PASS fail : 0 . x', 'VERDICT: PASS failures : none ) x', 'VERDICT: PASS 0 / 23 of the 23 new tests failed x',
+      'VERDICT: PASS no errors or failures x', "VERDICT: PASS no longer fails, didn't fail, does not fail x", 'VERDICT: PASS without any failures, previously failing x',
+    ];
+    for (const line of lines) {
+      const words = line.split(/(?<=\s)|(?=\s)|\b/);
+      for (let i = 0; i <= words.length; i++) {
+        for (const fill of [' ', '\t', '0', '1', '*', '#', '>', '-', '`', '.', ' 0', ': ']) {
+          // Once with the rest of the line after the run, and once cut there with an x, so a pattern that wants the end of the line fails.
+          for (const rest of [words.slice(i).join(''), 'x']) {
+            const text = words.slice(0, i).join('') + fill.repeat(Math.ceil(200_000 / fill.length)) + rest;
+            const t0 = performance.now();
+            parseVerdict(text);
+            // A few milliseconds when the work is linear. The pattern this test was written for took 14 seconds.
+            expect(performance.now() - t0, `${JSON.stringify(fill)} at ${i} in ${line}, then ${rest}`).toBeLessThan(5000);
+          }
+        }
+      }
+    }
   });
 
   it('fills slots and leaves no braces behind', () => {

@@ -21,10 +21,13 @@
 # which fits the unit's TimeoutStartSec (285 s) with room to spare and ends before the timer's next tick (300 s). deploy/test/watchdog.sh
 # recomputes this from the numbers below and the unit, and fails if it no longer fits.
 #
-# The canary watch: every door that refuses or blanks a canary records it as an event carrying only kinds and field names (stage.failed,
-# commit.failed, pr.failed, revert.failed, output.screened). The same read-only session reads those events after the last one already looked
-# at; a hit of kind canary or canary-marker sends one alert (BULIG_WATCHDOG_EVENT=canary) that names the door and the kinds, never a value.
-# Debounce: a door that was reported is not reported again for SCREEN_REPEAT_S. The cursor and the reported doors are kept in the
+# The canary watch: a door that refuses or blanks a canary records it as an event carrying only kinds and field names (stage.failed,
+# commit.failed, pr.failed, revert.failed, output.screened). One refusal is not seen here: a branch name the github door refused is a
+# worktree.failed event with no screen note (its error text says so), and the job stops. The same read-only session reads those events after
+# the last one already looked at; a hit of kind canary or canary-marker sends one alert (BULIG_WATCHDOG_EVENT=canary) that names the door and
+# the kinds, never a value.
+# Debounce: a door and kind that was reported is not reported again for SCREEN_REPEAT_S, and each hit held back that way is a journal line.
+# Per kind, because the marker is public text: a page for it must not hide a real canary. The cursor and the reported doors are kept in the
 # StateDirectory; a failed alert moves neither, so the next run tries again. Events younger than 60 s are read again next time, so one that
 # commits late is not skipped. With no saved cursor (the first run) it starts from the newest event and alerts nothing, so old hits do not page.
 #
@@ -147,14 +150,23 @@ probe() {
 
 # --- the canary watch (see the header). Returns 0: nothing new; 1: a hit, reported now; 3: the events cannot be read, or the alert failed.
 screen_file="$state_dir/screen"
+by_door() { # sorted "<door> <kind>" lines on stdin, as "door (kind,kind); door (kind)"
+  local door kind last="" text=""
+  while read -r door kind; do
+    [ -n "$door" ] || continue
+    if [ "$door" = "$last" ]; then text="${text%)},$kind)"; else text="${text:+$text; }$door ($kind)"; fi
+    last="$door"
+  done
+  printf '%s' "$text"
+}
 screen_check() {
-  local cursor=0 seen=0 next now url_file port pf sql out rc=0 kind a b door kinds last new_hits="" hit_text="" doors="" kept=""
+  local cursor=0 seen=0 next now url_file port pf sql out rc=0 kind a b c door k new_hits="" fresh="" quiet="" hit_text="" quiet_text="" kept=""
   now="$(date -u +%s)"
   if [ -f "$screen_file" ]; then
-    while read -r kind a b; do
+    while read -r kind a b c; do
       case "$kind" in
         cursor) if [[ "$a" =~ ^[0-9]{1,18}$ ]]; then cursor="$a" seen=1; fi ;;
-        door) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^[0-9]+$ ]] && [ $((now - b)) -lt "$SCREEN_REPEAT_S" ] && kept="${kept}door $a $b"$'\n' ;;
+        door) [[ "$a" =~ ^[a-z][a-z0-9-]{0,39}$ && "$b" =~ ^canary(-marker)?$ && "$c" =~ ^[0-9]+$ ]] && [ $((now - c)) -lt "$SCREEN_REPEAT_S" ] && kept="${kept}door $a $b $c"$'\n' ;;
       esac
     done <"$screen_file"
   fi
@@ -191,16 +203,21 @@ UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->
   fi
   # A log that now ends before the cursor was restored or replaced: start over, so nothing new is skipped.
   if [ -n "$top" ] && [ "$top" -lt "$cursor" ]; then next=0; fi
-  while read -r door; do
+  # (sorted first and checked, so a sort that fails cannot read as no hits)
+  new_hits="$(sort -u <<<"$new_hits")" || { say "CANARY WATCH FAILED: the hits cannot be sorted, so screen hits are not being watched" >&2; return 3; }
+  while read -r door k; do
     [ -n "$door" ] || continue
-    case $'\n'"$kept" in *$'\n'"door $door "*) continue ;; esac
-    kinds="$(awk -v d="$door" '$1 == d {print $2}' <<<"$new_hits" | sort -u | paste -sd, -)"
-    hit_text="${hit_text:+$hit_text; }$door ($kinds)"
-    doors="$doors $door"
-  done < <(awk 'NF {print $1}' <<<"$new_hits" | sort -u)
+    case $'\n'"$kept" in
+      *$'\n'"door $door $k "*) quiet="${quiet}$door $k"$'\n' ;;
+      *) fresh="${fresh}$door $k"$'\n' ;;
+    esac
+  done <<<"$new_hits"
+  hit_text="$(by_door <<<"$fresh")"
+  quiet_text="$(by_door <<<"$quiet")"
+  [ -z "$quiet_text" ] || say "canary hit not paged again (paged in the last $((SCREEN_REPEAT_S / 3600)) h for this door and kind): $quiet_text"
   if [ -n "$hit_text" ]; then
     if ! alert canary "$BULIG_WATCHDOG_LABEL watchdog: CANARY HIT. A screen found a planted canary at: $hit_text. Treat it as a real leak: stop the worker, read the event, rotate (RUNBOOK, Canaries)."; then return 3; fi
-    for door in $doors; do kept="${kept}door $door $now"$'\n'; done
+    while read -r door k; do [ -z "$door" ] || kept="${kept}door $door $k $now"$'\n'; done <<<"$fresh"
   fi
   printf 'cursor %s\n%s' "$next" "$kept" 2>/dev/null >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file" 2>/dev/null ||
     { say "CANARY WATCH FAILED: the cursor cannot be saved, so screen hits may alert again or be missed" >&2; return 3; }

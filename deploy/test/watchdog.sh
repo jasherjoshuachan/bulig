@@ -213,14 +213,25 @@ run STUB_EVENTS="$hits"
 if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q '^canary|bulig watchdog: CANARY HIT\.' "$log/alerts"; then ok "a hit: one alert with BULIG_WATCHDOG_EVENT=canary, exit 1"; else bad "hit: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
 if grep -qF "planted canary at: github (canary); worker (canary,canary-marker)." "$log/alerts" && grep -qF "RUNBOOK, Canaries" "$log/alerts"; then ok "it names each door and its kinds, and where to look"; else bad "message: $(cat "$log/alerts")"; fi
 if has "CANARY HIT: github (canary)" && ! has "ALERT-OUTPUT-MARKER"; then ok "the journal says the same, and not the alert command's output"; else bad "output: $(cat "$work/out")"; fi
-if grep -q '^cursor 40$' "$STATE_DIRECTORY/screen" && grep -qE '^door worker [0-9]+$' "$STATE_DIRECTORY/screen" && grep -qE '^door github [0-9]+$' "$STATE_DIRECTORY/screen"; then ok "the cursor and the reported doors are kept"; else bad "screen state: $(screen)"; fi
+if grep -q '^cursor 40$' "$STATE_DIRECTORY/screen" && [ "$(grep -cE '^door (worker canary|worker canary-marker|github canary) [0-9]+$' "$STATE_DIRECTORY/screen")" = 3 ]; then ok "the cursor and the reported doors and kinds are kept"; else bad "screen state: $(screen)"; fi
 run STUB_EVENTS='C|50|;T|50|;H|worker|canary'
-if [ "$(rc)" = 0 ] && [ "$(alerts)" = 1 ]; then ok "the same door again inside the repeat window pages nobody"; else bad "debounce: rc $(rc), alerts $(alerts)"; fi
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 1 ]; then ok "the same door and kind again inside the repeat window pages nobody"; else bad "debounce: rc $(rc), alerts $(alerts)"; fi
+if has "canary hit not paged again" && has "): worker (canary)"; then ok "and the journal says which door and kind was held back"; else bad "a silent hit: $(cat "$work/out")"; fi
 run STUB_EVENTS='C|60|;T|60|;H|channel-cli|canary-marker'
 if [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: channel-cli (canary-marker)."; then ok "a door not yet reported is paged"; else bad "new door: $(cat "$log/alerts")"; fi
-printf 'cursor 60\ndoor worker 1000\n' >"$STATE_DIRECTORY/screen"
+printf 'cursor 60\ndoor worker canary 1000\n' >"$STATE_DIRECTORY/screen"
 run STUB_EVENTS='C|70|;T|70|;H|worker|canary'
 if [ "$(alerts)" = 3 ]; then ok "after the repeat window (6 h) the same door is paged again"; else bad "repeat: $(alerts), $(screen)"; fi
+# The marker is public text: anyone can make a door report it. That page must not hide a real canary behind it.
+reset
+run STUB_EVENTS='C|10|;T|10|;H|worker|canary-marker'
+run STUB_EVENTS='C|20|;T|20|;H|worker|canary;H|worker|canary-marker'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: worker (canary). Treat"; then ok "a real canary still pages after a page for the marker alone"; else bad "marker then canary: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+if has "canary hit not paged again" && has "): worker (canary-marker)"; then ok "and the kind that was held back is in the journal"; else bad "held back kind: $(cat "$work/out")"; fi
+run STUB_EVENTS='C|30|;T|30|;H|worker|canary;H|github|canary;H|channel-cli|canary-marker'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 3 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: channel-cli (canary-marker); github (canary). Treat" && has "): worker (canary)"; then ok "with several doors in one run, the new ones are in its one alert and the held back one is in the journal"; else bad "several doors: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+run STUB_EVENTS='C|40|;T|40|;H|github|canary;H|worker|canary'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 3 ] && has "): github (canary); worker (canary)"; then ok "a run with only held back hits pages nobody and names every one"; else bad "all held back: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
 reset
 run STUB_EVENTS='C|5|;T|5|;H|worker|canary; rm -rf x;H|$(id)|canary;H|worker|known-value'
 if [ "$(alerts)" = 1 ] && grep -qF "planted canary at: worker (canary). Treat" "$log/alerts"; then ok "only a plugin's name and the two canary kinds can reach the message"; else bad "unexpected text: $(cat "$log/alerts" 2>&1)"; fi
@@ -230,7 +241,7 @@ run STUB_EVENTS="$hits"
 if [ "$(rc)" = 3 ] && has "ALERT FAILED" && [ "$(screen)" = "cursor 0" ]; then ok "a failed canary alert: exit 3, and neither the cursor nor the doors move"; else bad "failed alert: rc $(rc), screen $(screen)"; fi
 rm -f "$log/alert-fail"
 run STUB_EVENTS="$hits"
-if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && grep -q '^cursor 40$' "$STATE_DIRECTORY/screen"; then ok "so the next run sends it"; else bad "retry: rc $(rc), alerts $(alerts)"; fi
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && grep -q '^cursor 40$' "$STATE_DIRECTORY/screen" && tail -n 1 "$log/alerts" | grep -qF "at: github (canary); worker (canary,canary-marker)."; then ok "so the next run sends it, with every door"; else bad "retry: rc $(rc), alerts $(alerts)"; fi
 reset
 run STUB_EVENTS="$hits" STUB_LEASE='kernel-1|7|f|120'
 if [ "$(alerts)" = 1 ] && grep -q '^down|' "$log/alerts" && [ ! -s "$log/screen-psql" ]; then ok "a run that sends the down alert leaves the canary watch to the next one"; else bad "one alert a run: $(cat "$log/alerts")"; fi

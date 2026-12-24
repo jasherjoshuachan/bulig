@@ -43,6 +43,9 @@ LoadCredential=github-read-token:/etc/bulig/github-read-token
 # The read token is optional (a public repository needs none). systemd refuses to start a unit whose LoadCredential= file
 # is missing; SetCredential= with the same ID is the default it falls back to, and the helper treats "none" as "no token".
 SetCredential=github-read-token:none
+# The production canaries (ADR 0017, Decision 5): two fake secrets this unit screens for. "none" (no file yet) means no canaries.
+LoadCredential=canaries:/etc/bulig/canaries
+SetCredential=canaries:none
 # Not secret, root-owned: BULIG_WORKER_REPOS="--repo <kernelPath>=<localClone> ..." (see worker.env.example). The worker needs at least one.
 EnvironmentFile=/etc/bulig/worker.env
 Environment=HOME=/var/lib/bulig-worker

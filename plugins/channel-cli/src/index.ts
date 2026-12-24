@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
-import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText, flatLine, quoteLines } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
@@ -176,7 +176,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         'worktree.failed',
         'plugin.error',
       ],
-      emits: ['approval.granted', 'approval.denied'],
+      emits: ['approval.granted', 'approval.denied', 'output.screened'],
       needs: ['channel.send:terminal', 'approval.grant'],
     },
     register(c) {
@@ -194,10 +194,26 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       // ADR 0017 point 5, the output door: the kernel's canaries (from the `canaries` of the worker-claude-code config, which `bulig`
       // copies here) and the canary marker. A hit is blanked in place and the line still prints. This side holds no token of its own.
       const heldHere: BlankOptions = { canaries: (canaries as string[] | undefined) ?? [] };
-      /** One text with every hit blanked, not yet cut. A failing screen holds the text back whole. */
-      const blankWhole = (text: string): BlankResult => {
+      // A blanked canary is recorded as kinds only, so the watchdog can page (ADR 0017, Decision 5). The same kinds for the same
+      // job again within ten minutes are not recorded: one event is screened field by field, then line by line.
+      const recorded = new Map<string, number>();
+      const record = (text: string, jobId: string | undefined) => {
         try {
-          return (opts.screen || blankOutput)(text, heldHere);
+          const kinds = canaryKindsIn(text, heldHere.canaries);
+          const key = `${jobId ?? ''} ${kinds.join(',')}`;
+          if (!kinds.length || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
+          c.emit('output.screened', { screen: { blanked: true, kinds, fields: [] } }, jobId);
+          recorded.set(key, Date.now());
+        } catch {
+          c.log.warn('channel-cli: a blanked canary could not be recorded');
+        }
+      };
+      /** One text with every hit blanked, not yet cut. A failing screen holds the text back whole. */
+      const blankWhole = (text: string, jobId: string | undefined): BlankResult => {
+        try {
+          const r = (opts.screen || blankOutput)(text, heldHere);
+          if (r.blanked && !r.unchecked) record(text, jobId);
+          return r;
         } catch {
           return { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
         }
@@ -208,7 +224,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         // it that no rule can find. The finished lines are screened again below.
         let warned: BlankResult | undefined;
         const pre = opts.screen === false ? e : { ...e, payload: mapStrings(e.payload, (t) => {
-          const r = blankWhole(t);
+          const r = blankWhole(t, e.jobId);
           if (r.blanked) warned = r;
           return r.text;
         }) };
@@ -218,7 +234,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         if (opts.screen === false) return void lines.forEach((l) => write(l));
         // The lines are screened as one text, so a value that runs over a line break is still found. A text with no hit is written
         // exactly as it was, line for line.
-        const r = blankWhole(lines.join('\n'));
+        const r = blankWhole(lines.join('\n'), e.jobId);
         if (!r.blanked) return void lines.forEach((l) => write(l));
         c.log.warn(r.unchecked ? 'channel-cli: the screen could not check an output line, so it was held back whole' : 'channel-cli: blanked a held value in the output');
         for (const l of r.text.split('\n')) write(l);

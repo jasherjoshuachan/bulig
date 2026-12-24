@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel, type Kernel } from '@bulig/core';
-import { definePlugin, type PluginContext } from '@bulig/plugin-sdk';
+import { definePlugin, type BuligEvent, type PluginContext } from '@bulig/plugin-sdk';
 import { BLANK, CANARY_MARKER, UNCHECKED_TEXT } from '@bulig/secret-scan';
 import { MODEL_CLOSE, MODEL_OPEN, createCliChannel, type CliChannelOptions } from '../src/index.ts';
 
@@ -25,10 +25,12 @@ async function run(opts: CliChannelOptions = {}, config: Record<string, unknown>
   const lines: string[] = [];
   const warnings: string[] = [];
   let say!: PluginContext['emit'];
+  const recorded: BuligEvent[] = [];
   const src = definePlugin({
-    manifest: { name: 'src', version: '0.1.0', sdk: '1', description: 's', subscribes: [], emits: ['stage.failed', 'approval.requested', 'pr.failed'] },
+    manifest: { name: 'src', version: '0.1.0', sdk: '1', description: 's', subscribes: ['output.screened'], emits: ['stage.failed', 'approval.requested', 'pr.failed'] },
     register(ctx) {
       say = ctx.emit.bind(ctx);
+      ctx.on('output.screened', (e) => void recorded.push(e));
     },
   });
   const channel = createCliChannel({ write: (l) => lines.push(l), ...opts });
@@ -46,7 +48,7 @@ async function run(opts: CliChannelOptions = {}, config: Record<string, unknown>
   await k.start();
   const job = await channel.submit({ repo: '/r', title: 't' });
   const tag = `[${job.id.slice(0, 8)}]`;
-  return { lines, warnings, say, job, tag, k };
+  return { lines, warnings, say, job, tag, k, recorded };
 }
 
 describe('the terminal screen blanks what it holds', () => {
@@ -55,6 +57,27 @@ describe('the terminal screen blanks what it holds', () => {
     r.say('stage.failed', { stage: 'build', error: `found ${CANARY} in the env` }, r.job.id);
     await r.k.bus.idle();
     expect(r.lines).toEqual([`${r.tag} build: FAILED found ${BLANK} in the env`]);
+  });
+
+  it('records a blanked canary as kinds only, once for one event, and nothing for clean text', async () => {
+    const r = await run({}, { canaries: [CANARY] });
+    r.say('stage.failed', { stage: 'build', error: 'a clean error' }, r.job.id);
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY} and ${MARKED}` }, r.job.id);
+    r.say('stage.failed', { stage: 'test', error: `found ${CANARY} and ${MARKED}` }, r.job.id);
+    await r.k.bus.idle();
+    const { recorded } = r;
+    expect(recorded.map((e) => [e.source, e.jobId, e.payload])).toEqual([['channel-cli', r.job.id, { screen: { blanked: true, kinds: ['canary', 'canary-marker'], fields: [] } }]]);
+    expect(JSON.stringify(recorded)).not.toContain(CANARY);
+  });
+
+  it('records each job\'s hit under that job, so `bulig history` shows it, and a hit with no job under none', async () => {
+    const r = await run({}, { canaries: [CANARY] });
+    const other = await r.k.jobs.create({ repo: '/r', title: 'another' });
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` }, r.job.id);
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` }, other.id);
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` });
+    await r.k.bus.idle();
+    expect(r.recorded.map((e) => e.jobId)).toEqual([r.job.id, other.id, undefined]);
   });
 
   it('the canary marker, with the whole value around it, and the line still prints', async () => {

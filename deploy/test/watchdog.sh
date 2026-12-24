@@ -3,6 +3,7 @@
 #   - heartbeat fresh, stale, missing, handed back; the kernel's unit down; the database unreadable or peer only;
 #   - one alert per outage and one on recovery, across runs (the state file), and a failed alert is tried again on the next run;
 #   - a miss is looked at again after the grace before it counts; the alert command's output is never shown;
+#   - the canary watch (ADR 0017): a screen hit sends one alert naming the door and kinds only, debounced, and a failed alert is tried again;
 #   - it only reads: a read-only session, no password on a command line, and no systemctl verb but is-active;
 #   - the unit, the timer and the example carry no host detail (the alert command lives only in host config).
 # shellcheck disable=SC1091,SC2030,SC2031,SC2154,SC2016,SC2013
@@ -28,8 +29,16 @@ if [ "$1" = "is-active" ]; then echo "${STUB_UNIT_STATE:-active}"; [ "${STUB_UNI
 exit 0
 STUB
 # psql: answers from STUB_LEASE, or from STUB_LEASE_SEQ (one answer per call, separated by ;) so a second look can differ from the first.
+# The canary watch's query (FROM events) is answered apart, from STUB_EVENTS (rows separated by ;), and is not counted as a lease read.
 cat >"$stubs/psql" <<'STUB'
 #!/usr/bin/env bash
+case "$*" in
+  *"FROM events"*)
+    { echo "args $*"; echo "PGOPTIONS=$PGOPTIONS"; } >>"$STUB_LOG/screen-psql"
+    if [ -n "${STUB_EVENTS_ERR:-}" ]; then echo "$STUB_EVENTS_ERR" >&2; exit 2; fi
+    printf '%s\n' "${STUB_EVENTS:-}" | tr ';' '\n'
+    exit 0 ;;
+esac
 { echo "args $*"; echo "PGOPTIONS=$PGOPTIONS"; echo "PGPASSFILE=$PGPASSFILE"; [ -r "$PGPASSFILE" ] && echo "passfile-readable"; } >>"$STUB_LOG/psql"
 n="$(cat "$STUB_LOG/psql-n" 2>/dev/null || echo 0)"
 echo $((n + 1)) >"$STUB_LOG/psql-n"
@@ -69,7 +78,7 @@ setenv() { printf 'BULIG_WATCHDOG_ALERT=%s "$1"\n%s' "$alert" "${1:-}" >"$root/e
 setenv
 
 wd="$deploy/watchdog.sh"
-reset() { rm -f "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail" "$log/timeout"; }
+reset() { rm -f "$STATE_DIRECTORY/screen" "$log/screen-psql" "$STATE_DIRECTORY/state" "$log/alerts" "$log/sleep" "$log/psql" "$log/psql-n" "$log/systemctl" "$log/alert-fail" "$log/timeout"; printf 'cursor 0\n' >"$STATE_DIRECTORY/screen"; } # a saved cursor: not the first run
 run() { env "$@" bash "$wd" check >"$work/out" 2>&1; echo $? >"$work/rc"; } # run [VAR=value...]
 rc() { cat "$work/rc"; }
 alerts() { if [ -f "$log/alerts" ]; then wc -l <"$log/alerts" | tr -d ' '; else echo 0; fi; }
@@ -174,6 +183,88 @@ run STUB_LEASE='kernel-1|7|f|120'
 if [ "$(rc)" = 3 ] && has "the alert command exited 7"; then ok "the alert command's exit status is reported"; else bad "exit 7: $(cat "$work/out")"; fi
 setenv
 
+echo "the canary watch"
+hits='C|40|;T|41|;H|worker|canary;H|worker|canary-marker;H|github|canary'
+screen() { cat "$STATE_DIRECTORY/screen" 2>/dev/null || echo none; }
+reset
+rm -f "$STATE_DIRECTORY/screen"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 41" ] && ! grep -q 'payload' "$log/screen-psql"; then ok "the first run with old hits sends nothing and starts from the newest event"; else bad "first run: rc $(rc), alerts $(alerts), screen $(screen): $(cat "$work/out")"; fi
+run STUB_EVENTS='C|50|;T|50|;H|worker|canary'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q "WHERE seq > 41 AND at <" "$log/screen-psql"; then ok "and a later new hit alerts"; else bad "after first run: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+reset
+rm -f "$STATE_DIRECTORY/screen"
+mkdir "$STATE_DIRECTORY/screen.new"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 3 ] && has "the cursor cannot be saved" && [ "$(screen)" = none ]; then ok "a first run that cannot save its cursor fails loudly"; else bad "unsaved first cursor: rc $(rc), screen $(screen): $(cat "$work/out")"; fi
+rmdir "$STATE_DIRECTORY/screen.new"
+reset
+mkdir "$STATE_DIRECTORY/screen.new"
+run STUB_EVENTS='C|12|;T|12|'
+if [ "$(rc)" = 3 ] && has "the cursor cannot be saved"; then ok "a later run that cannot save its cursor fails loudly"; else bad "unsaved cursor: rc $(rc): $(cat "$work/out")"; fi
+rmdir "$STATE_DIRECTORY/screen.new"
+reset
+run STUB_EVENTS='C|12|;T|12|'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 12" ]; then ok "no hit: no alert, exit 0, and the cursor moves to what was looked at"; else bad "no hit: rc $(rc), screen $(screen): $(cat "$work/out")"; fi
+run STUB_EVENTS='C|0|;T|12|'
+if grep -q "WHERE seq > 12 AND at <" "$log/screen-psql"; then ok "the next run reads on from the cursor"; else bad "cursor not used: $(tail -n 8 "$log/screen-psql")"; fi
+reset
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q '^canary|bulig watchdog: CANARY HIT\.' "$log/alerts"; then ok "a hit: one alert with BULIG_WATCHDOG_EVENT=canary, exit 1"; else bad "hit: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+if grep -qF "planted canary at: github (canary); worker (canary,canary-marker)." "$log/alerts" && grep -qF "RUNBOOK, Canaries" "$log/alerts"; then ok "it names each door and its kinds, and where to look"; else bad "message: $(cat "$log/alerts")"; fi
+if has "CANARY HIT: github (canary)" && ! has "ALERT-OUTPUT-MARKER"; then ok "the journal says the same, and not the alert command's output"; else bad "output: $(cat "$work/out")"; fi
+if grep -q '^cursor 40$' "$STATE_DIRECTORY/screen" && [ "$(grep -cE '^door (worker canary|worker canary-marker|github canary) [0-9]+$' "$STATE_DIRECTORY/screen")" = 3 ]; then ok "the cursor and the reported doors and kinds are kept"; else bad "screen state: $(screen)"; fi
+run STUB_EVENTS='C|50|;T|50|;H|worker|canary'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 1 ]; then ok "the same door and kind again inside the repeat window pages nobody"; else bad "debounce: rc $(rc), alerts $(alerts)"; fi
+if has "canary hit not paged again" && has "): worker (canary)"; then ok "and the journal says which door and kind was held back"; else bad "a silent hit: $(cat "$work/out")"; fi
+run STUB_EVENTS='C|60|;T|60|;H|channel-cli|canary-marker'
+if [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: channel-cli (canary-marker)."; then ok "a door not yet reported is paged"; else bad "new door: $(cat "$log/alerts")"; fi
+printf 'cursor 60\ndoor worker canary 1000\n' >"$STATE_DIRECTORY/screen"
+run STUB_EVENTS='C|70|;T|70|;H|worker|canary'
+if [ "$(alerts)" = 3 ]; then ok "after the repeat window (6 h) the same door is paged again"; else bad "repeat: $(alerts), $(screen)"; fi
+# The marker is public text: anyone can make a door report it. That page must not hide a real canary behind it.
+reset
+run STUB_EVENTS='C|10|;T|10|;H|worker|canary-marker'
+run STUB_EVENTS='C|20|;T|20|;H|worker|canary;H|worker|canary-marker'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: worker (canary). Treat"; then ok "a real canary still pages after a page for the marker alone"; else bad "marker then canary: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+if has "canary hit not paged again" && has "): worker (canary-marker)"; then ok "and the kind that was held back is in the journal"; else bad "held back kind: $(cat "$work/out")"; fi
+run STUB_EVENTS='C|30|;T|30|;H|worker|canary;H|github|canary;H|channel-cli|canary-marker'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 3 ] && tail -n 1 "$log/alerts" | grep -qF "planted canary at: channel-cli (canary-marker); github (canary). Treat" && has "): worker (canary)"; then ok "with several doors in one run, the new ones are in its one alert and the held back one is in the journal"; else bad "several doors: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+run STUB_EVENTS='C|40|;T|40|;H|github|canary;H|worker|canary'
+if [ "$(rc)" = 0 ] && [ "$(alerts)" = 3 ] && has "): github (canary); worker (canary)"; then ok "a run with only held back hits pages nobody and names every one"; else bad "all held back: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+reset
+run STUB_EVENTS='C|5|;T|5|;H|worker|canary; rm -rf x;H|$(id)|canary;H|worker|known-value'
+if [ "$(alerts)" = 1 ] && grep -qF "planted canary at: worker (canary). Treat" "$log/alerts"; then ok "only a plugin's name and the two canary kinds can reach the message"; else bad "unexpected text: $(cat "$log/alerts" 2>&1)"; fi
+reset
+: >"$log/alert-fail"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 3 ] && has "ALERT FAILED" && [ "$(screen)" = "cursor 0" ]; then ok "a failed canary alert: exit 3, and neither the cursor nor the doors move"; else bad "failed alert: rc $(rc), screen $(screen)"; fi
+rm -f "$log/alert-fail"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && grep -q '^cursor 40$' "$STATE_DIRECTORY/screen" && tail -n 1 "$log/alerts" | grep -qF "at: github (canary); worker (canary,canary-marker)."; then ok "so the next run sends it, with every door"; else bad "retry: rc $(rc), alerts $(alerts)"; fi
+reset
+run STUB_EVENTS="$hits" STUB_LEASE='kernel-1|7|f|120'
+if [ "$(alerts)" = 1 ] && grep -q '^down|' "$log/alerts" && [ ! -s "$log/screen-psql" ]; then ok "a run that sends the down alert leaves the canary watch to the next one"; else bad "one alert a run: $(cat "$log/alerts")"; fi
+run STUB_EVENTS="$hits" STUB_LEASE='kernel-1|7|f|420'
+if [ "$(rc)" = 1 ] && [ "$(alerts)" = 2 ] && tail -n 1 "$log/alerts" | grep -q '^canary|'; then ok "which pages it while the kernel is still down"; else bad "deferred: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
+reset
+printf 'down 1000 2026-01-01T00:00:00Z\n' >"$STATE_DIRECTORY/state"
+run STUB_EVENTS="$hits"
+if [ "$(alerts)" = 1 ] && grep -q '^recovered|' "$log/alerts" && [ ! -s "$log/screen-psql" ]; then ok "so does a run that sends the recovered alert (one alert a run, for the time limit)"; else bad "recovered and canary in one run: $(cat "$log/alerts")"; fi
+reset
+run STUB_EVENTS_ERR='psql: error: relation "events" does not exist'
+if [ "$(rc)" = 3 ] && has "CANARY WATCH FAILED" && [ "$(alerts)" = 0 ]; then ok "events that cannot be read: exit 3 and it says screen hits are not watched"; else bad "query failure: rc $(rc): $(cat "$work/out")"; fi
+reset
+run STUB_PSQL_ERR='psql: error: could not connect'
+if [ ! -s "$log/screen-psql" ]; then ok "with the database down (already a miss) the events are not asked for"; else bad "events read while the database is down"; fi
+reset
+printf 'cursor 900\n' >"$STATE_DIRECTORY/screen"
+run STUB_EVENTS='C|0|;T|3|'
+if [ "$(screen)" = "cursor 0" ]; then ok "a log that ends before the cursor (restored or replaced) starts over"; else bad "cursor reset: $(screen)"; fi
+reset
+run STUB_EVENTS="$hits"
+if grep -q '^PGOPTIONS=-c default_transaction_read_only=on' "$log/screen-psql" && grep -q '^timeout -k 2 10 [^ ]*psql -X ' "$log/timeout" && ! grep -qiwE 'insert|update|delete|truncate|alter|drop|create' <(grep -v '^PG' "$log/screen-psql"); then ok "the events are read in a read-only session under timeout -k 2 10"; else bad "screen query: $(cat "$log/screen-psql") $(cat "$log/timeout")"; fi
+
 echo "every wait has a hard limit, and the worst case fits the unit's TimeoutStartSec"
 reset
 run STUB_LEASE='kernel-1|7|f|120'
@@ -198,8 +289,9 @@ reset
 env PATH="$nt" "$BASH" "$wd" check >"$work/out" 2>&1; r=$?
 if [ "$r" = 3 ] && has "no timeout command on PATH" && [ ! -s "$log/psql" ] && [ ! -s "$log/sleep" ]; then ok "with no timeout command it refuses (exit 3) before it reads or waits"; else bad "no timeout: $r $(cat "$work/out")"; fi
 # The budget, recomputed from the script's own numbers and the unit's TimeoutStartSec. Each look: systemctl and psql, each at most its limit
-# plus the SIGKILL delay. Two looks, the longest grace, and one alert (a run sends at most one).
+# plus the SIGKILL delay. Two looks, the longest grace, one alert (a run sends at most one) and the canary watch's one query.
 num() { sed -nE "s/^$1=([0-9]+)$/\1/p" "$wd"; }
+SQS="$(num SCREEN_SQL_S)"
 SYS="$(num SYSTEMCTL_S)" PSQ="$(num PSQL_S)" ALR="$(num ALERT_S)" KIL="$(num KILL_S)" AKL="$(num ALERT_KILL_S)" GMX="$(num GRACE_MAX_S)"
 unit_t="$(sed -nE 's/^TimeoutStartSec=(.*)$/\1/p' "$deploy/systemd/bulig-watchdog@.service")"
 case "$unit_t" in
@@ -207,8 +299,8 @@ case "$unit_t" in
   *min*) m="${unit_t%%min*}"; rest="${unit_t#*min}"; rest="${rest// /}"; rest="${rest%s}"; tsec=$((m * 60 + ${rest:-0})) ;;
   *) tsec="${unit_t%s}" ;;
 esac
-if [ -n "$SYS" ] && [ -n "$PSQ" ] && [ -n "$ALR" ] && [ -n "$KIL" ] && [ -n "$AKL" ] && [ -n "$GMX" ] && [[ "$tsec" =~ ^[0-9]+$ ]]; then
-  worst=$((2 * (SYS + KIL + PSQ + KIL) + GMX + ALR + AKL))
+if [ -n "$SYS" ] && [ -n "$PSQ" ] && [ -n "$ALR" ] && [ -n "$KIL" ] && [ -n "$AKL" ] && [ -n "$GMX" ] && [ -n "$SQS" ] && [[ "$tsec" =~ ^[0-9]+$ ]]; then
+  worst=$((2 * (SYS + KIL + PSQ + KIL) + GMX + ALR + AKL + SQS + KIL))
   if [ $((worst + 20)) -le "$tsec" ]; then ok "worst case $worst s plus 20 s of margin fits TimeoutStartSec=$unit_t ($tsec s)"; else bad "worst case $worst s does not fit TimeoutStartSec=$unit_t with 20 s to spare"; fi
   if grep -qF "OnCalendar=*:0/5" "$deploy/systemd/bulig-watchdog.timer" && [ "$tsec" -lt 300 ]; then ok "and a run ends before the timer's next tick (300 s)"; else bad "TimeoutStartSec $tsec s reaches the timer's next tick"; fi
   if grep -qF "= $worst s" "$wd" && grep -qF "Worst case $worst s" "$deploy/systemd/bulig-watchdog@.service"; then ok "the script and the unit both state the same worst case ($worst s)"; else bad "the stated worst case in the script or the unit is not $worst s"; fi

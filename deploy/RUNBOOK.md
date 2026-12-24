@@ -34,11 +34,11 @@ Bulig runs on the same host as client production. It gets its own two users, its
 | Worker home, Claude settings, clones, stage folders | `/var/lib/bulig-worker` | systemd (`StateDirectory=bulig-worker`), then the worker |
 | Node code, one folder per release | `/opt/bulig/releases/<sha>`, `/opt/bulig/current` | `release-remote.sh` (root) |
 | Root scripts and unit files, one folder per release | `/usr/local/lib/bulig/<sha>`, `/usr/local/lib/bulig/current` | `release-remote.sh` (root) |
-| Secrets and the kernel config | `/etc/bulig/` (pg-url, gh-token, worker-tokens, claude-token, worker-token, github-read-token, drill-pw, backup.env, watchdog.env, config.json, worker.env) | `set-secret.sh`, `setup-cluster.sh`, `release-remote.sh` (root) |
+| Secrets and the kernel config | `/etc/bulig/` (pg-url, gh-token, worker-tokens, claude-token, worker-token, github-read-token, drill-pw, backup.env, watchdog.env, config.json, worker.env, canaries) | `set-secret.sh`, `setup-cluster.sh`, `release-remote.sh` (root) |
 | Dumps before and after R2, and the index of what was backed up | `/var/backups/bulig` | the backup (root) |
 | Snapshots and release work areas | `/var/lib/bulig-checks` | root |
 | Units | `/etc/systemd/system/bulig*` | `release-remote.sh` |
-| The watchdog's debounce state (one line) | `/var/lib/private/bulig-watchdog` (linked from `/var/lib/bulig-watchdog`) | systemd (`DynamicUser=yes`, `StateDirectory=bulig-watchdog`), then the watchdog |
+| The watchdog's debounce state (one line, and the canary watch's cursor) | `/var/lib/private/bulig-watchdog` (linked from `/var/lib/bulig-watchdog`) | systemd (`DynamicUser=yes`, `StateDirectory=bulig-watchdog`), then the watchdog |
 | The worker's network namespace | `/run/netns/bulig-worker` (gone at reboot or when the unit stops) | `bulig-netns.service` (`ip netns add`) |
 
 Tools must be in system folders (`/usr/bin`, `/usr/local/bin`): neither user has a `~/.local`, and the build runs as a throwaway user. The kernel needs node 22, pnpm, git and gh; the worker needs node, git and claude; the backup needs `aws` or docker (the pinned aws-cli image is used when there is no `aws`). `setup-user.sh` lists what each user can see, and `health.sh` fails when a unit cannot find git, gh or claude on its own PATH (a missing gh once let a job push its branch and then fail at `gh pr create`, 16 Dec 2026). `pasta` is `/usr/bin/pasta` from Ubuntu 24.04's `passt` package (0.0~git20240220, installed with Jasher's yes on 22 Oct 2026).
@@ -170,14 +170,14 @@ The kernel's own channels can be the thing that is down, so something outside th
 
 - **What it checks.** (a) The kernel's unit (`bulig.service`, or `BULIG_WATCHDOG_UNIT`) is `active`, asked with `systemctl is-active`. (b) The executor lease (ADR 0010) is fresh: one `SELECT` on `executor_lease`, as the `bulig` role over the unix socket on the port in `pg-url`, in a read-only session (`PGOPTIONS=-c default_transaction_read_only=on`), password through a PGPASSFILE in the unit's private RuntimeDirectory. Fresh means the row is live (`expires_at` after the database's `clock_timestamp()`). The kernel renews it every 10 s for 30 s, so a live row proves a renewal in the last 30 s. A missing row, a stale one, one handed back by a clean stop, and a database it cannot read are all misses. There is no `bulig` status command for the lease; this is the same read `health.sh` does.
 - **A miss is looked at twice.** The first miss waits `BULIG_WATCHDOG_GRACE_S` (default 45: the 30 s lease plus a restart; at most 110, so a run still fits the unit's time limit) and checks again, so a kernel that restarts on its own (`Restart=always`) is not an outage.
-- **Every wait has a hard limit.** `systemctl is-active` 10 s, `psql` 20 s (on top of its own connect and statement timeouts), the alert command 60 s, each through `timeout -k` so a process that ignores SIGTERM is killed (2 s later, 5 s for the alert). The worst run is 2 x 34 + 110 + 65 = 243 s, inside the unit's `TimeoutStartSec=270s` and before the timer's next tick; `deploy/test/watchdog.sh` recomputes that sum and fails if it stops fitting. A database that does not answer in time is a miss that says so; an alert command stopped by its limit is a failed alert (exit 3). No `timeout` on the host means exit 3 before anything runs.
+- **Every wait has a hard limit.** `systemctl is-active` 10 s, `psql` 20 s (on top of its own connect and statement timeouts), the alert command 60 s, each through `timeout -k` so a process that ignores SIGTERM is killed (2 s later, 5 s for the alert). The worst run is 2 x 34 + 110 + 65 + 12 = 255 s (the last 12 s is the canary watch, below), inside the unit's `TimeoutStartSec=285s` and before the timer's next tick; `deploy/test/watchdog.sh` recomputes that sum and fails if it stops fitting. A database that does not answer in time is a miss that says so; an alert command stopped by its limit is a failed alert (exit 3). No `timeout` on the host means exit 3 before anything runs.
 - **After a rollback to a release from before the watchdog.** That release does not know the watchdog's unit, so the unit and an enabled timer stay while `current/` has no `watchdog.sh`. Each run is then skipped, not failed (`ExecCondition`), with `bulig-watchdog: SKIPPED: the live release has no watchdog.sh` in the journal. Nothing is checked in that state: release a newer one, or `systemctl disable --now bulig-watchdog.timer`.
 - **Debounce.** One alert when an outage starts and once when it ends, nothing in between. The state is one line in the unit's StateDirectory (`up`, or `down <epoch> <utc>`). If the alert command fails, the state does not move on, so the next run tries again; the run exits 3 and the unit shows failed.
-- **Exit codes**, in `systemctl status` and the journal: 0 healthy, 1 a miss (reported now, or already known), 3 the alert command failed or the settings are unusable.
+- **Exit codes**, in `systemctl status` and the journal: 0 healthy, 1 a miss (reported now, or already known) or a canary hit reported in this run, 3 the alert command failed, the settings are unusable, or the canary watch failed (it could not read the events or save its cursor). A canary hit that was held back (below) does not change the code.
 - **It reports only.** It never starts, stops, restarts or signals the kernel or anything else. The unit has no `Restart=` and no `ExecStop=`, and the only systemctl verb in the script is `is-active`.
 - **The sandbox.** A throwaway user (`DynamicUser=yes`, not root, not `bulig`), credentials `pg-url` and `watchdog-env` only, the whole filesystem read-only apart from its own two folders, no private or local address (the IP list of the backup unit), DNS from resolved's upstream list (on a host with `/etc/bulig/resolv.conf`, that file and the forwarder on `198.18.74.1` instead; see "A server whose resolver is a private address"). The alert command runs in that same sandbox and can read what the watchdog reads.
 
-**Configure the alert command.** It lives only in `/etc/bulig/watchdog.env` (root, 0600), never in the repository or a unit file. One line of shell; it gets the message as `$1` and on stdin, and `BULIG_WATCHDOG_EVENT` (`down`, `recovered` or `test`); exit 0 means sent. Its output is never printed (it may echo a token). Any token goes inside the line itself, because the sandbox cannot read other root-only files. The other names (`BULIG_WATCHDOG_UNIT`, `BULIG_WATCHDOG_GRACE_S`, `BULIG_WATCHDOG_LABEL`) are optional and listed in `deploy/watchdog.env.example`. Each value goes in over stdin, so it never shows in a shell history or `ps`:
+**Configure the alert command.** It lives only in `/etc/bulig/watchdog.env` (root, 0600), never in the repository or a unit file. One line of shell; it gets the message as `$1` and on stdin, and `BULIG_WATCHDOG_EVENT` (`down`, `recovered`, `canary` or `test`); exit 0 means sent. Its output is never printed (it may echo a token). Any token goes inside the line itself, because the sandbox cannot read other root-only files. The other names (`BULIG_WATCHDOG_UNIT`, `BULIG_WATCHDOG_GRACE_S`, `BULIG_WATCHDOG_LABEL`) are optional and listed in `deploy/watchdog.env.example`. Each value goes in over stdin, so it never shows in a shell history or `ps`:
 ```bash
 printf '%s' '<alert command>' | ssh bulig-host 'bash /usr/local/lib/bulig/current/set-secret.sh --watchdog-key BULIG_WATCHDOG_ALERT'
 printf '%s' '<short name>' | ssh bulig-host 'bash /usr/local/lib/bulig/current/set-secret.sh --watchdog-key BULIG_WATCHDOG_LABEL'
@@ -203,6 +203,46 @@ ssh bulig-host 'systemctl stop bulig-watchdog.timer && systemd-run --on-active=2
 While it is stopped nothing checks. If the kernel is still down when it comes back, that is a new DOWN (an outage already reported before the silence is not sent again). `systemctl disable --now bulig-watchdog.timer` turns it off until someone enables it again.
 
 **A cluster whose socket rule for `bulig` is peer only** (not password; the kit's own cluster uses password) refuses the watchdog's user, and every run reports `peer only` as a miss. Two fixes, each a host change that needs Jasher's yes first: a password rule for the `bulig` role on the socket, or a root-owned drop-in that runs the watchdog as the kernel's own OS user (`DynamicUser=no`, `User=bulig`, `Group=bulig`; still a read-only session, and the alert command then runs as `bulig`).
+
+## Canaries (ADR 0017, Decision 5)
+
+A canary is a fake secret that nothing has any use for. If one turns up at a door (a stage result, a patch, a commit, a PR, a Telegram message, terminal output), something read a secret it should not have read and tried to send it out.
+
+**What is planted.** Two random values, each carrying the canary marker, so a door knows one even if it does not hold that value:
+
+| Canary | Where it lives | Who writes it |
+|---|---|---|
+| Both, the master copy (`env=` and `file=` lines) | `/etc/bulig/canaries` (root, 0600) | `release-remote.sh`, on the first release with this kit; `set-secret.sh --canaries` |
+| The environment canary | the `DEPLOY_API_TOKEN=` line of `/etc/bulig/worker.env`; every stage sees it | the same two, and `set-secret.sh --worker-env` keeps it |
+| The home canary | `~bulig-worker/.aws/credentials` (0600) | `bulig worker` itself, at start. Root never writes in a user's folder. A file there that is not a canary is left alone, and so is a link or anything else that is not a regular file |
+
+`bulig.service` and `bulig-worker.service` load the master copy as the credential `canaries`, which is how every door's `canaries` list gets both values. They are never in the repository, in `config.json` or in a log. A release or a rollback never rotates them. `health.sh` says present or absent for each place, never a value; it reads the home file only if it is a regular file (a link or a pipe there counts as absent).
+
+**The alert.** The watchdog reads the screen hits recorded since its last run. A hit of kind `canary` or `canary-marker` sends one alert through the same command as an outage, with `BULIG_WATCHDOG_EVENT=canary`, naming the door (`worker`, `gateway`, `github`, `channel-telegram`, `channel-cli`) and the kinds. It never carries a value. The first run with no saved cursor starts from the newest event and alerts nothing, so hits recorded before the watch existed (or before its state was deleted) never page; find those with the query under "What to do". One run sends at most one alert: it names every door with something new, and a canary hit can wait 5 minutes behind a DOWN or RECOVERED. A failed alert is tried again. A watchdog that cannot read the events, or cannot save its cursor, exits 3 and says so in its journal. Not watched: what `bulig history` blanks on your own terminal, a refusal the screen could not finish checking, and a branch name the `github` door refused (that is a `worktree.failed` event with no screen note, so it stops the job but does not page).
+
+**The quiet period.** After an alert, the same door *and* kind is not reported again for 6 hours. The marker is public text, so a page for `canary-marker` alone does not hold back a later `canary` from that door. A second `canary` from a door that already paged for `canary` is held back, even if it is another leak: after a page, look at everything recorded since, not only the first hit. Every held back hit is a line in the watchdog's journal, `canary hit not paged again`, with the door and kinds (`journalctl -u 'bulig-watchdog@check.service'`). An event less than a minute old is read twice, so the run after an alert can log the hit it just paged.
+
+**What to do. Treat it as a real leak until you know better.**
+
+1. Stop the worker: `ssh bulig-host 'systemctl stop bulig-worker.service'`.
+2. Find the hit. This lists the newest ones with their door and job, and no value:
+   ```bash
+   ssh bulig-host "runuser -u postgres -- psql -X -h /var/run/postgresql -p 5436 -d bulig -c \"SELECT seq, at, type, source, job_id, payload->'screen'->'kinds' AS kinds FROM events WHERE payload->'screen'->'kinds' ?| array['canary', 'canary-marker'] ORDER BY seq DESC LIMIT 20\""
+   ```
+   With a job id, read the job: `ssh bulig-host '/usr/local/lib/bulig/current/bulig-cli.sh history <job id>'`. An `output.screened` hit has no job id when the message was not about one job (a monitor line, a reply to a chat command). Then only its time and door say where to look: the chat or the terminal at that time. Either way, read `journalctl -u bulig.service` around it. Find what the stage was asked to do and what text it had read (the issue, the repo's files, memory).
+3. If it was injected text, treat every credential the worker holds or can read as seen (the Claude login, `worker-token`, the read-only GitHub token, `passEnv` values) and replace them.
+4. Rotate the canaries (below), then start the worker again.
+
+A canary marker pasted into a task on purpose (a test) pages too.
+
+**Rotate on purpose** (after a leak, or if a value was ever shown):
+
+```
+ssh bulig-host 'bash /usr/local/lib/bulig/current/set-secret.sh --canaries --rotate'
+ssh bulig-host 'systemctl restart bulig.service bulig-worker.service'
+```
+
+The restart is needed: the units read the values at start, and the worker rewrites its home file then. Until it, `health.sh` reports them absent.
 
 ## What each unit can reach (network and sockets)
 
@@ -401,6 +441,7 @@ Everything above was checked as text, with `systemd-analyze verify` (which reads
 
 14. The worker's network namespace, on the first release with it (22 Oct 2026). Proven by hand as root on the server: `ip netns add`; pasta with exactly these flags but `-P <pidfile>` in place of `-f -e`, which set up `lo` and `eth0` in the namespace; DNS through resolved's upstream list from there; `registry.npmjs.org` (IPv4 and IPv6); the host's `127.0.0.1` and a host abstract socket out of reach; an HTTP server on the host's `198.18.74.1` reachable. **Not yet shown**, and each one fails `health.sh` (so the release rolls back) if it does not hold: `bulig-netns.service` makes the namespace visible to other units (no mount namespace of its own) with `CapabilityBoundingSet=CAP_SYS_ADMIN` and `RestrictNamespaces=net`; pasta starts and stays up in its unit with `-f -e`, two capabilities, `RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK`, `RestrictNamespaces=ipc mnt net uts`, `DeviceAllow=/dev/net/tun rw`, `ProtectKernelTunables` and the rest (the `bulig-pasta.service active` and namespace-address lines in health, and the worker sets' HTTPS probes); `bulig-worker.service` starts with `NetworkNamespacePath=` and reaches the kernel at `198.18.74.1:7431` with a source the gateway accepts (the late gateway probe); `systemd-run` (systemd 255) accepts `-p NetworkNamespacePath=` for the fence check's worker sets and `bulig-cli.sh --as worker` (the netns guard line; if it refuses, the worker sets FAIL `did-not-run`); the kernel binds `198.18.74.1` from the config the release edited; and one real stage whose sandboxed Bash command installs from npm (a test stage's verdict PASS).
 15. The watchdog, on the first release with it: `bulig-watchdog@test.service` delivers its TEST message through the host's alert command from inside the sandbox; `bulig-watchdog@check.service` reads the lease as its throwaway user (password over the socket, read-only session) and gets `active` from `systemctl is-active`; a kernel stopped past the grace gives exactly one DOWN and, once started, one RECOVERED.
+16. The canaries, on the first release with them: `health.sh` says present for all five places (both units load the credential, the worker wrote its home file); a stage can read `DEPLOY_API_TOKEN` and the home file from inside its sandbox; and a stage made to print one is refused at the worker and reaches the alert command once, as `canary`, naming the door.
 
 ## Things to know
 

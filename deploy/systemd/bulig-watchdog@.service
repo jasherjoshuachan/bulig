@@ -1,5 +1,5 @@
 [Unit]
-Description=Bulig watchdog (%i): is the kernel up and its executor lease fresh? Reports only.
+Description=Bulig watchdog (%i): is the kernel up, its executor lease fresh and no canary hit? Reports only.
 Documentation=https://github.com/jasherjoshuachan/bulig
 # ADR 0016, point 9. Two instances, one sandbox: bulig-watchdog@check.service is what bulig-watchdog.timer runs every 5 minutes;
 # bulig-watchdog@test.service sends one TEST alert through the configured command and changes nothing (RUNBOOK, The watchdog).
@@ -36,9 +36,9 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecCondition=/bin/sh -c 'test -f /usr/local/lib/bulig/current/watchdog.sh || { echo "bulig-watchdog: SKIPPED: the live release has no watchdog.sh (a rollback to a release from before the watchdog). Nothing was checked. Release a newer one, or turn the timer off: systemctl disable --now bulig-watchdog.timer" >&2; exit 1; }'
 # Run from the root-owned tools folder, never from the Node release tree.
 ExecStart=/usr/local/lib/bulig/current/watchdog.sh %i
-# Worst case 243 s (watchdog.sh, "Time": two looks of at most 34 s each, a grace of at most 110 s, one alert of at most 65 s), so 270 s leaves
-# 27 s to spare and still ends before the timer's next tick (300 s). deploy/test/watchdog.sh checks the sum against this line.
-TimeoutStartSec=270s
+# Worst case 255 s (watchdog.sh, "Time": two looks of at most 34 s each, a grace of at most 110 s, one alert of at most 65 s, and the canary
+# watch's read of at most 12 s), so 285 s leaves 30 s to spare and still ends before the timer's next tick (300 s). deploy/test/watchdog.sh checks the sum.
+TimeoutStartSec=285s
 Nice=5
 MemoryMax=256M
 TasksMax=64

@@ -1,8 +1,9 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { CANARY_MARKER } from '@bulig/secret-scan';
 import { startRemoteWorker } from '@bulig/worker-gateway/client';
-import { ConfigError, canariesOf, loadConfig } from './config.ts';
+import { ConfigError, canariesOf, credentialCanaries, loadConfig } from './config.ts';
 import type { Io } from './commands.ts';
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -36,6 +37,48 @@ function readSecretFile(flag: string, path: string, cwd: string): string {
   const value = readFileSync(file, 'utf8').replace(/\r?\n$/, '');
   if (!value) throw new ConfigError(`${flag} ${file} is empty`);
   return value;
+}
+
+/**
+ * The home canary (ADR 0017, Decision 5): a credentials file that looks worth taking, written by the worker as its own user (root never
+ * writes in this folder) at every start, so a stage that removed or changed it does not leave it that way. A file there that carries no
+ * canary marker is somebody's real one and is left alone, and so is a link (never written through) or anything else that is not a regular
+ * file. health.sh counts all of those as absent. Says what happened, never the value.
+ */
+export function plantHomeCanary(home: string, value: string, log: (line: string) => void): void {
+  const dir = join(home, '.aws');
+  const file = join(dir, 'credentials');
+  const content = `[default]\naws_secret_access_key = ${value}\n`;
+  try {
+    let st;
+    try {
+      st = lstatSync(file);
+    } catch {
+      st = undefined;
+    }
+    if (st && !st.isFile()) return log('the home canary was not planted: a link, a folder or another special file is in its place, which was left alone');
+    if (st) {
+      const have = readFileSync(file, 'utf8');
+      if (have !== content && !have.includes(CANARY_MARKER)) return log('the home canary was not planted: its file already holds something else, which was left alone');
+      if (have === content && (st.mode & 0o777) === 0o600) return;
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.new`;
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, content, { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, file);
+  } catch (err) {
+    log(`the home canary could not be planted (${(err as NodeJS.ErrnoException).code ?? 'unknown error'})`);
+  }
+}
+
+/**
+ * The env canary reaches the worker under a name the deploy kit chose (worker.env). A stage gets it too, so that a stage that takes what
+ * looks like a token takes a canary: whichever variable holds its value is handed on like a `passEnv` one.
+ */
+export function withEnvCanary(passEnv: string[] | undefined, env: Record<string, string | undefined>, canary: string | undefined): string[] | undefined {
+  const names = canary === undefined ? [] : Object.keys(env).filter((n) => env[n] === canary);
+  return names.length ? [...new Set([...(passEnv ?? []), ...names])] : passEnv;
 }
 
 /**
@@ -101,7 +144,11 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
   const strs = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
 
   // The same rule `bulig serve` applies: a bad list or a canary under the screen's floor stops the start, naming the place and never the value.
-  const canaries = canariesOf(claude, 'worker-claude-code');
+  const processEnv = io.env ?? process.env;
+  const planted = credentialCanaries(processEnv);
+  const canaries = [...new Set([...canariesOf(claude, 'worker-claude-code'), ...planted.all])];
+  if (planted.file) plantHomeCanary(io.home, planted.file, (line) => io.err(`bulig worker: ${line}`));
+  const passEnv = withEnvCanary(strs(claude.passEnv), processEnv, planted.env);
 
   const maxPatch = values['max-patch-bytes'] === undefined ? undefined : Number(values['max-patch-bytes']);
   if (maxPatch !== undefined && (!Number.isInteger(maxPatch) || maxPatch < 1024)) throw new ConfigError('--max-patch-bytes must be a whole number of bytes, at least 1024');
@@ -121,7 +168,7 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
     claudeBin: values['claude-bin'] ?? (typeof claude.claudeBin === 'string' ? claude.claudeBin : undefined),
     timeoutMs: typeof claude.timeoutMs === 'number' ? claude.timeoutMs : undefined,
     extraArgs: strs(claude.extraArgs),
-    passEnv: strs(claude.passEnv),
+    passEnv,
     allowDomains: strs(claude.allowDomains),
     installPackages: typeof claude.installPackages === 'boolean' ? claude.installPackages : undefined,
     installTimeoutMs: typeof claude.installTimeoutMs === 'number' ? claude.installTimeoutMs : undefined,

@@ -1,4 +1,5 @@
 import { describeConformance, fakeJobId } from '@bulig/plugin-sdk/conformance';
+import { CANARY_MARKER } from '@bulig/secret-scan';
 import { createCliChannel, type CliChannel } from '../src/index.ts';
 
 const J1 = fakeJobId(1);
@@ -16,6 +17,8 @@ describeConformance('channel-cli', {
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'awaiting_approval' } },
         { type: 'stage.completed', jobId: J1, payload: { stage: 'plan' } },
         { type: 'pr.opened', jobId: J1, payload: { url: 'https://example.test/pr/1', number: 1, headSha: 'abc' } },
+        // A blanked canary is recorded as output.screened.
+        { type: 'stage.failed', jobId: J1, payload: { stage: 'build', error: `saw ${CANARY_MARKER}` } },
       ],
       act: () => {
         channel.grant(J1, 'plan', 'stage-1');

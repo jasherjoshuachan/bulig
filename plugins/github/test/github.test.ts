@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { finishedLines } from './fixtures/log-lines.ts';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
@@ -17,6 +17,7 @@ const SCOPE_TXT = ['*.txt'];
 const FAKE_GH = fileURLToPath(new URL('./fixtures/fake-gh.mjs', import.meta.url));
 const dirs: string[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   delete process.env.FAKE_GH_STATE;
   delete process.env.TEST_GH_TOKEN;
@@ -97,11 +98,12 @@ async function setup(
   const job = (await k.jobs.create({ repo, title: 'x' }));
   // The nth event of a type (1 based), for a test that asks the same thing twice.
   const waitFor = async (type: string, nth = 1) => {
-    const end = Date.now() + 10000;
+    // A generous deadline on a clock no test fakes: each step runs real git and a real node process, which a busy machine slows many times over.
+    const end = performance.now() + 45_000;
     for (;;) {
       const hit = seen.filter((e) => e.type === type)[nth - 1];
       if (hit) return hit;
-      if (Date.now() > end) throw new Error(`timed out waiting for ${type}; saw ${seen.map((e) => e.type)}`);
+      if (performance.now() > end) throw new Error(`timed out waiting for ${type}; saw ${seen.map((e) => e.type)}`);
       await new Promise((r) => setTimeout(r, 15));
     }
   };
@@ -131,16 +133,25 @@ const alive = (pid: number) => {
   }
 };
 
-const until = async (cond: () => boolean, ms = 10_000) => {
-  const end = Date.now() + ms;
+const until = async (cond: () => boolean, ms = 45_000) => {
+  const end = performance.now() + ms;
   while (!cond()) {
-    if (Date.now() > end) throw new Error('timed out waiting for a condition');
+    if (performance.now() > end) throw new Error('timed out waiting for a condition');
     await new Promise((r) => setTimeout(r, 10));
   }
 };
 
 /** A read of the checks: `gh api` on the approved commit's check runs (gh 2.45 has no `gh pr checks --json`). */
 const readsChecks = (c: { args: string[] }) => c.args[0] === 'api' && c.args.some((a) => /\/check-runs\?/.test(a));
+
+/**
+ * Stop the wall clock the wait is measured on (Date only: timers and processes run as usual), so the grace and checksWaitMs run out
+ * only when the test moves time on, however long a read of the checks takes on this machine. Returns the move.
+ */
+const freezeClock = () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  return (ms: number) => void vi.setSystemTime(Date.now() + ms);
+};
 
 describe('checksFromApi', () => {
   // Recorded on 22 Oct 2026 for the same PR head: gh 2.45.0 (the Ubuntu 24.04 gh) running
@@ -904,11 +915,15 @@ describe('merge.requested', () => {
       store: (inner) => slowStore(inner, { before: (m) => (slow && m === 'appendEvent' ? 700 : 0) }),
     });
     const pr = await openPr(h);
-    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }], checksDelayMs: 300 });
+    const hold = join(h.root, 'hold');
+    writeFileSync(hold, '');
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }], checksHold: hold });
     slow = true;
     h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
     await until(() => h.calls().some((c) => readsChecks(c)));
-    await h.k.jobs.setStatus(h.job.id, 'cancelled'); // returns once the announcement is in the log, 700 ms on
+    const cancelling = h.k.jobs.setStatus(h.job.id, 'cancelled'); // queued now, so ahead of anything the merge asks for next
+    rmSync(hold); // gh answers green with the cancel not yet announced
+    await cancelling; // returns once the announcement is in the log, 700 ms on
     await new Promise((r) => setTimeout(r, 200));
     expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
     expect(h.seen.some((e) => e.type === 'pr.merged' || e.type === 'merge.refused' || e.type === 'merge.failed')).toBe(false);
@@ -917,16 +932,17 @@ describe('merge.requested', () => {
   it('says the merge did not happen, instead of going quiet, when the job cannot be read in time (store call late)', async () => {
     let stuck = false;
     const h = await setup({ checksPollMs: 20, checksWaitMs: 60_000 }, undefined, {
-      // The first read after the merge is asked for answers 200 ms late. Later reads are quick.
-      store: (inner) => slowStore(inner, { before: (m) => (stuck && m === 'getJob' ? ((stuck = false), 200) : 0) }),
-      storeTimeoutMs: 80,
+      // The first read after the merge is asked for answers after the deadline. Later reads are quick. The deadline is long enough
+      // that the ordinary calls before it cannot miss it on a busy machine.
+      store: (inner) => slowStore(inner, { before: (m) => (stuck && m === 'getJob' ? ((stuck = false), 2600) : 0) }),
+      storeTimeoutMs: 2000,
     });
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }] });
     stuck = true;
     h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
     const refused = await h.waitFor('merge.refused');
-    expect((refused.payload as { reason: string }).reason).toMatch(/did not finish within 80 ms/);
+    expect((refused.payload as { reason: string }).reason).toMatch(/did not finish within 2000 ms/);
     expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
   });
 
@@ -1315,6 +1331,7 @@ describe('checks.requested', () => {
   it('waits for pending checks and passes when they turn green', async () => {
     const h = await setup({ checksPollMs: 20, checksWaitMs: 10_000 });
     const pr = await openPr(h);
+    freezeClock();
     const pending = [{ name: 'ci', bucket: 'pending' }];
     h.setState({ log: join(h.root, 'gh.log'), checksSequence: [pending, pending, [{ name: 'ci', bucket: 'pass' }]] });
     ask(h, pr);
@@ -1326,7 +1343,10 @@ describe('checks.requested', () => {
     const h = await setup({ checksPollMs: 20, checksWaitMs: 300 });
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+    const pass = freezeClock();
     ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 2);
+    pass(300);
     const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
     expect(failed.kind).toBe('pending');
     expect(failed.reason).toMatch(/^checks still pending after 0 minutes: ci/);
@@ -1336,21 +1356,40 @@ describe('checks.requested', () => {
     const h = await setup({ checksPollMs: 20, checksGraceMs: 5000 });
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checksSequence: [[], [], [{ name: 'ci', bucket: 'pass' }]] });
+    freezeClock(); // the grace cannot run out between these reads
     ask(h, pr);
     expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
   });
 
   it('no checks at all, with allowNoChecks off: fails as nochecks once the grace has run out', async () => {
-    // The grace is wide enough for several reads even on a loaded machine, where one run of the fake gh can take longer than 200 ms.
     const h = await setup({ checksPollMs: 20, checksGraceMs: 1500 });
     const pr = await openPr(h);
-    const t0 = Date.now();
+    const pass = freezeClock();
     ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 3);
+    pass(1499); // one millisecond short of the grace: still being waited for
+    const before = h.calls().filter((c) => readsChecks(c)).length;
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= before + 2);
+    expect(h.seen.some((e) => e.type === 'checks.failed')).toBe(false);
+    pass(1);
     const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
     expect(failed.kind).toBe('nochecks');
     expect(failed.reason).toMatch(/no checks and allowNoChecks is off/);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(1490);
-    expect(h.calls().filter((c) => readsChecks(c)).length).toBeGreaterThan(1);
+  });
+
+  it('a read that was asked for before the grace ran out does not count as no checks, however late its answer', async () => {
+    const h = await setup({ checksPollMs: 20, checksGraceMs: 1000, allowNoChecks: true });
+    const pr = await openPr(h);
+    const hold = join(h.root, 'hold');
+    writeFileSync(hold, '');
+    h.setState({ log: join(h.root, 'gh.log'), checksHold: hold, checksSequence: [[], [{ name: 'ci', bucket: 'pass' }]] });
+    const pass = freezeClock();
+    ask(h, pr);
+    await until(() => h.calls().some((c) => readsChecks(c)));
+    pass(5000); // the grace runs out while the first read is still unanswered
+    rmSync(hold);
+    // The first answer is an empty list from before the grace ran out. Taken as final, this would pass with a count of 0.
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
   });
 
   it('no checks at all, with allowNoChecks on: passes with a count of 0 once the grace has run out', async () => {
@@ -1364,11 +1403,13 @@ describe('checks.requested', () => {
     const h = await setup({ checksPollMs: 20, checksWaitMs: 300 });
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }], runsTotal: 5 });
+    const pass = freezeClock();
     ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 2);
+    pass(300);
     const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
     expect(failed).toMatchObject({ kind: 'error' });
     expect(failed.reason).toMatch(/checks read incomplete: GitHub reported 5 check runs/);
-    expect(h.calls().filter((c) => readsChecks(c)).length).toBeGreaterThan(1);
   });
 
   it('fails as an error when checks cannot be read after the retries', async () => {

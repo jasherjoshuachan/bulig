@@ -868,6 +868,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         for (;;) {
           if (await o.over()) return { outcome: 'stopped' };
           if (!(await o.gate())) return { outcome: 'stopped' };
+          const askedAt = Date.now();
           const got = await readChecks(o.cwd, o.headSha, o.signal);
           if ('error' in got) return (await o.over()) ? { outcome: 'stopped' } : { outcome: 'error', error: got.error };
           let waitingOn: { pending: string[] } | { incomplete: string } | 'nochecks';
@@ -876,7 +877,8 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
             if (!o.pollIncomplete) return { outcome: 'incomplete', detail: got.incomplete };
             waitingOn = { incomplete: got.incomplete };
           } else if (got.list.length === 0) {
-            if (Date.now() - started >= o.graceMs) return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
+            // Only a read asked for after the grace counts: an empty list from before it says nothing about the head now, however late it came.
+            if (askedAt - started >= o.graceMs) return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
             waitingOn = 'nochecks';
           } else {
             const { failing, pending } = judgeChecks(got.list);

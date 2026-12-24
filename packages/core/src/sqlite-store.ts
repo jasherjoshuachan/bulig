@@ -127,8 +127,8 @@ export class SqliteStore implements Store {
   /** Set while a transaction is open: the generation its writes are fenced with (ADR 0010). Undefined means unfenced, generation 0. */
   private fence: { holder: string; generation: number } | undefined;
   private inTx = false;
-  /** The newest renewal made while a transaction was open on this connection. If that transaction rolls back it is made again. */
-  private renewedInTx: { holder: string; generation: number; ttlMs: number } | undefined;
+  /** The newest renewal made while a transaction was open on this connection. If that transaction rolls back it is put back. */
+  private renewedInTx: { holder: string; generation: number; expiresAt: number } | undefined;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
@@ -186,9 +186,15 @@ export class SqliteStore implements Store {
       try {
         if (this.db.inTransaction) this.db.exec('ROLLBACK');
         // A renewal made while this transaction was open went down with it. The lease must not lose time to that.
-        const again = this.renewedInTx as { holder: string; generation: number; ttlMs: number } | undefined;
+        // Put back the end it was given, with no "still live" test: the rollback has just restored the older end, which may be past by now,
+        // though the renewal was granted while the lease was live. Anyone who took over since has a newer generation, so this misses them.
+        const again = this.renewedInTx as { holder: string; generation: number; expiresAt: number } | undefined;
         this.renewedInTx = undefined;
-        if (again && this.db.open) this.renewNow(again.holder, again.generation, again.ttlMs);
+        if (again && this.db.open) {
+          this.db
+            .prepare('UPDATE executor_lease SET expires_at = max(expires_at, ?) WHERE id = 1 AND holder = ? AND generation = ?')
+            .run(again.expiresAt, again.holder, again.generation);
+        }
       } catch (rollbackErr) {
         // The transaction may still be open. Nothing can be said about what the record holds.
         throw new StoreFatalError(`ROLLBACK failed after "${err instanceof Error ? err.message : String(err)}", so a transaction may be left open`, { cause: rollbackErr });
@@ -219,23 +225,20 @@ export class SqliteStore implements Store {
   async renewLease(holder: string, generation: number, ttlMs: number): Promise<boolean> {
     holder = text('lease holder', holder);
     ttl(ttlMs);
-    const ok = this.renewNow(holder, generation, ttlMs);
+    const row = this.db
+      .prepare(`UPDATE executor_lease SET expires_at = ${NOW} + ? WHERE id = 1 AND holder = ? AND generation = ? AND expires_at > ${NOW} RETURNING expires_at`)
+      .get(ttlMs, holder, generation) as { expires_at: number } | undefined;
     // On this one connection a renewal made during a transaction is part of it. Remember it, in case that transaction rolls back.
-    if (ok && this.db.inTransaction) this.renewedInTx = { holder, generation, ttlMs };
-    return ok;
-  }
-
-  private renewNow(holder: string, generation: number, ttlMs: number): boolean {
-    const res = this.db
-      .prepare(`UPDATE executor_lease SET expires_at = ${NOW} + ? WHERE id = 1 AND holder = ? AND generation = ? AND expires_at > ${NOW}`)
-      .run(ttlMs, holder, generation);
-    return res.changes === 1;
+    if (row && this.db.inTransaction) this.renewedInTx = { holder, generation, expiresAt: row.expires_at };
+    return row !== undefined;
   }
 
   async releaseLease(holder: string, generation: number): Promise<void> {
     holder = text('lease holder', holder);
     // The generation stays, so the next holder's number is still higher than every one before it.
     this.db.prepare(`UPDATE executor_lease SET expires_at = 0 WHERE id = 1 AND holder = ? AND generation = ?`).run(holder, generation);
+    // Released for good (outside a transaction, so nothing can roll this back): a late rollback must not put a renewal back.
+    if (!this.db.inTransaction) this.renewedInTx = undefined;
   }
 
   async assertLease(holder: string, generation: number): Promise<void> {

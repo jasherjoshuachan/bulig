@@ -464,21 +464,41 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
 
       it('can be renewed while a transaction is open and waiting, and the renewal is not undone when that transaction rolls back', async () => {
         const { store } = await fresh();
-        const a = await store.acquireLease('a', 400);
+        // The first lease is far longer than any stall, so nothing here depends on how fast this machine is. Whether the renewal
+        // was kept is read from when the lease now runs out, which is what a refused holder is told.
+        const a = await store.acquireLease('a', 30_000);
         let renewed: boolean | undefined;
         await store
           .transaction(async (tx) => {
             await tx.assertLease('a', a.generation);
             await tx.createJob({ repo: 'r', title: 'doomed' });
             // the transaction now waits; the heartbeat has its own way in
-            await sleep(150);
-            renewed = await store.renewLease('a', a.generation, 60_000);
+            await sleep(20);
+            renewed = await store.renewLease('a', a.generation, 600_000);
             throw new Error('rolled back');
           })
           .catch(() => {});
         expect(renewed).toBe(true);
         expect(await store.listJobs()).toEqual([]);
-        await sleep(450); // past the original 400 ms
+        const held = (await store.acquireLease('b', 60_000).catch((e: unknown) => e)) as LeaseHeldError;
+        expect(held).toBeInstanceOf(LeaseHeldError);
+        expect(held.expiresAt!.getTime() - Date.now()).toBeGreaterThan(300_000); // far past the first 30 s
+      });
+
+      it('keeps a renewal made in time even when the transaction around it rolls back after the first lease would have run out', async () => {
+        const { store } = await fresh();
+        const TTL = 3_000; // the renewal follows the acquire at once, so only a 3 s stall between them could end it first
+        const a = await store.acquireLease('a', TTL);
+        let renewed: boolean | undefined;
+        await store
+          .transaction(async (tx) => {
+            await tx.assertLease('a', a.generation);
+            renewed = await store.renewLease('a', a.generation, 600_000);
+            await sleep(TTL + 100); // past the first lease's end. A longer sleep on a busy machine only makes this surer.
+            throw new Error('rolled back');
+          })
+          .catch(() => {});
+        expect(renewed).toBe(true);
         await expect(store.acquireLease('b', 60_000)).rejects.toBeInstanceOf(LeaseHeldError);
       });
     });

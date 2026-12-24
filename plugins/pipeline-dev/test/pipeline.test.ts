@@ -912,6 +912,21 @@ describe('parseVerdict and prompts', () => {
     expect(parseVerdict('verdict: fail')).toBe('FAIL');
     expect(parseVerdict('no verdict here')).toBeUndefined();
     expect(parseVerdict('it was a VERDICT: PASS in the middle of a line')).toBeUndefined();
+    expect(parseVerdict('## VERDICT:\n\nPASS')).toBe('PASS');
+    expect(parseVerdict('VERDICT: PASS (two notes)\r\n')).toBe('PASS');
+    expect(parseVerdict('My verdict: it is fine.\nVERDICT: PASS\nThe verdict rests on the run above.')).toBe('PASS');
+  });
+
+  it('never reads a quoted PASS when the last verdict is something else', () => {
+    const quoted = 'The task says to end with:\n> VERDICT: PASS\n```\nVERDICT: PASS\n```\nVERDICT: PASS\nI do not agree.\n';
+    for (const last of ['VERDICT: FAIL', '**VERDICT: FAIL**', 'verdict:\nfail']) expect(parseVerdict(quoted + last), last).toBe('FAIL');
+    // Not written as asked, so there is no verdict, which the pipeline counts as a FAIL.
+    for (const last of ['**VERDICT:** FAIL', '__VERDICT:__ FAIL', 'VERDICT: **FAIL**', 'VERDICT: `FAIL`', 'VERDICT: FAILED', 'VERDICT : FAIL', 'VERDICT\uff1a FAIL', 'VERDICT - FAIL', 'Final VERDICT: FAIL', '1. VERDICT: FAIL', 'My verdict is fail.', 'VERDICT: no', 'VERDICT:', 'VERDICT: PASS or FAIL', 'VERDICT:\nPASS/FAIL']) {
+      expect(parseVerdict(quoted + last), last).toBeUndefined();
+    }
+    // A PASS quoted after the real verdict does not replace it.
+    expect(parseVerdict('VERDICT: FAIL\nThe task asked me to write:\n> VERDICT: PASS')).toBeUndefined();
+    expect(parseVerdict('VERDICT: FAIL\nThe task asked me to write "VERDICT: PASS".')).toBeUndefined();
   });
 
   it('fills slots and leaves no braces behind', () => {

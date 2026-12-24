@@ -528,16 +528,20 @@ const words = (s: string) => s.split(/\s+/);
 
 /** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
 const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
-/** `playwright test --list` or `--help` prints and exits 0 without running a spec. */
-const PLAYWRIGHT_NO_RUN = /(?:^|\s)(?:--list|--help|-h)(?=\s|=|$)/;
+/**
+ * A runner told to print something and exit 0 without running a test or a check: its version, its help, a list of the tests, a dry run.
+ * A real run that carries one of these words as a value is missed too, which only costs a warning.
+ */
+const NO_RUN = /\s(?:--version|-V|--help|-h|--list|--listTests|-list|--collect-only|--co|--dry-run|--no-run|--showConfig|--print-config|--init)(?=\s|=|$)|\bvitest\s+(?:list|init)(?=\s|$)|\b(?:vitest|tsc|eslint)\s+-v(?=\s|$)|^(?:pnpm|npm|yarn|bun)\s+(?:help|-v)(?=\s|$)/;
 const isTestSegment = (seg: string): boolean => {
+  if (NO_RUN.test(seg)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
-    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) return !PLAYWRIGHT_NO_RUN.test(seg);
+    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) return true;
     return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x));
   }
-  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return !PLAYWRIGHT_NO_RUN.test(seg);
+  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return true;
   return (
     /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) ||
     /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) ||
@@ -695,6 +699,7 @@ const testRunUnreadable = (command: string): boolean => statusOf(command, isTest
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
 const isBuildSegment = (seg: string): boolean => {
+  if (NO_RUN.test(seg)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
   return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);

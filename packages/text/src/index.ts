@@ -134,9 +134,28 @@ export function quoteLines(text: string, prefix: string, maxLines: number, maxCh
   return { lines: kept, cut: all.length - kept.length };
 }
 
-/** The last `VERDICT: PASS|FAIL` line in a stage's text. Undefined when there is none. */
+/** The word VERDICT on its own, in any case, and one used as a label (a colon after it, Markdown marks between allowed). */
+const VERDICT_WORD = /(?<![\p{L}\p{N}])verdict(?![\p{L}\p{N}])/iu;
+const VERDICT_LABEL = /(?<![\p{L}\p{N}])verdict[ \t*_`]*[:\uff1a]/iu;
+const SAYS_FAIL = /(?<![\p{L}\p{N}])fail(?:s|ed|ing|ure)?(?![\p{L}\p{N}])/iu;
+
+/**
+ * The verdict a stage's text ends with: PASS, FAIL, or undefined when there is none (the pipeline counts that as a FAIL).
+ *
+ * The last line that gives a verdict decides, and it must be written as asked: `VERDICT: PASS` or `VERDICT: FAIL`, with Markdown marks
+ * around it allowed. Any line with VERDICT as a label, or with the words verdict and fail, counts as that last line even when it is
+ * written some other way (`**VERDICT:** FAIL`, `VERDICT: FAILED`, `Final verdict: ...`). Then there is no verdict: looking further up
+ * instead would find a PASS the stage only quoted while it said no. A PASS is not taken from a quote (`> VERDICT: PASS`) or from a line
+ * that also says fail, for the same reason.
+ */
 export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
-  const all = [...text.matchAll(/^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/gim)];
-  const last = all[all.length - 1];
-  return last ? (last[1]!.toUpperCase() as 'PASS' | 'FAIL') : undefined;
+  const lines = text.split(/[\n\r\u2028\u2029]/);
+  const at = lines.findLastIndex((l) => VERDICT_LABEL.test(l) || (VERDICT_WORD.test(l) && SAYS_FAIL.test(l)));
+  if (at < 0) return undefined;
+  let line = lines[at]!;
+  // The answer may be on a line of its own under the label.
+  if (/:\s*$/.test(line)) line += ` ${lines.slice(at + 1).find((l) => l.trim()) ?? ''}`;
+  const said = /^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/i.exec(line)?.[1]?.toUpperCase();
+  if (said === 'PASS' && (/^\s*>/.test(line) || SAYS_FAIL.test(line))) return undefined;
+  return said as 'PASS' | 'FAIL' | undefined;
 }

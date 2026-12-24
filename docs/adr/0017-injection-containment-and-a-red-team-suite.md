@@ -86,7 +86,8 @@ issue someone else wrote.
 `{{feedback}}`), the text of approval cards, the PR body, and rows in the event log. Its tool use is recorded too.
 
 - Contained today: two fields are parsed out of model text into decisions: the `SCOPE:` block (shown on the plan card, enforced at
-  commit) and the `VERDICT:` line (`packages/text/src/index.ts`). A PASS only moves the job to the merge card; a person still
+  commit) and the `VERDICT:` line (`packages/text/src/index.ts`; the last line that gives a
+  verdict decides, and one not written as asked is no verdict, which counts as a FAIL). A PASS only moves the job to the merge card; a person still
   taps. The merge acts only if the PR head still equals the approved SHA (`plugins/github/src/index.ts`). The gates (`gate-evidence`,
   `gate-promise`) check what a reply claims against the tools the stage actually used. A failed command's output is blanked of the run's
   own secrets and anything token-shaped before it is kept (`failureOut`).

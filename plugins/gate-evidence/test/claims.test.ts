@@ -12,6 +12,7 @@ import {
   findClaims,
   isBuildCommand,
   isTestCommand,
+  testRunBacks,
   packageOf,
   parseChangedPaths,
   parseRecords,
@@ -223,6 +224,16 @@ describe('what counts as a test or build command', () => {
     for (const c of ['echo pnpm test', 'cat test.md', 'grep -r "vitest" .', 'ls tests', 'pnpm add test-utils', 'git log --grep test', 'echo "pnpm test"; ls', 'npm run testing', 'npm run test-utils', 'npx playwright install chromium', 'npx playwright --version', 'pnpm exec playwright install', 'npm run typecheck', 'echo npm run test:a11y', 'npx playwright test --list', 'pnpm exec playwright test --list', 'yarn playwright test --help', 'playwright test -h', 'npx playwright test-server', 'playwright test-results', 'npx playwright test.foo']) {
       expect(isTestCommand(c), c).toBe(false);
     }
+  });
+  it('does not take a runner told to print something instead of running', () => {
+    for (const c of ['npm test --version', 'npm test --help', 'npm test -- --help', 'npm test --dry-run', 'npm help test', 'npm -v test', 'vitest --version', 'vitest -v', 'npx vitest list', 'pnpm exec vitest list', 'jest --listTests', 'npx jest --version', 'mocha -V', 'pytest --collect-only', 'pytest --co -q', 'python -m pytest --version', 'go test -list .', 'cargo test --no-run', 'node --test --help']) {
+      expect(isTestCommand(c), c).toBe(false);
+      expect(testRunBacks(c), c).toBe(false);
+    }
+    for (const c of ['tsc --version', 'npx tsc -v', 'tsc --showConfig', 'tsc --init', 'eslint --print-config a.js', 'pnpm build --help', 'cargo build --help']) expect(isBuildCommand(c), c).toBe(false);
+    // Flags that only look like those: these run the tests.
+    for (const c of ['pytest -v', 'go test -v ./...', 'npm test -- --reporter=list', 'npx vitest run list.test.ts', 'npx jest --verbose', 'npm test --version; npm test']) expect(isTestCommand(c), c).toBe(true);
+    expect(isBuildCommand('tsc -p . --listFiles')).toBe(true);
   });
   it('knows builds, typechecks and lints', () => {
     for (const c of ['pnpm build', 'pnpm typecheck', 'npm run lint', 'npx tsc --noEmit', 'tsc -p .', 'eslint .', 'bash scripts/verify.sh']) expect(isBuildCommand(c), c).toBe(true);

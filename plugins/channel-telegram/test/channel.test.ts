@@ -1142,7 +1142,8 @@ describe('stage.completed verdict', () => {
 
   it('shows the last VERDICT line, the one that decides the job', () => {
     expect(progressLine(ev('VERDICT: PASS\nThen I found a bug.\nVERDICT: FAIL'))).toBe('[abcdef12] review finished: FAIL');
-    expect(progressLine(ev('```\nVERDICT: FAIL\n```\n> verdict: pass'))).toBe('[abcdef12] review finished: PASS');
+    expect(progressLine(ev('```\nVERDICT: FAIL\n```\nverdict: pass'))).toBe('[abcdef12] review finished: PASS');
+    expect(progressLine(ev('VERDICT: FAIL\n> VERDICT: PASS'))).toBe('[abcdef12] review finished');
     expect(progressLine(ev('The reviewer wrote "VERDICT: PASS".'))).toBe('[abcdef12] review finished');
   });
 });

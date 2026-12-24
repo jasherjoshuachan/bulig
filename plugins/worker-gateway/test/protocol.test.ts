@@ -124,6 +124,44 @@ for (const adapter of ADAPTERS) {
       expect(warns.join('\n')).toMatch(/hung up while .*plan.* was being packed/);
     });
 
+    it('does not hand out a stage whose job was cancelled while it was being packed: 204, 409 to a heartbeat, the stage closed', async () => {
+      let packing!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((res) => (packing = res));
+      const held = new Promise<void>((res) => (release = res));
+      const r = await rig({ hooks: { whilePacking: () => (packing(), held) } });
+      const { job, cwd } = await r.newJob();
+      const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
+      let got = r.claim(TOKENS.mac);
+      // An early claim may end before the stage is queued. Ask again until one is being packed for.
+      while ((await Promise.race([started.then(() => 'packing'), got.then(() => 'answered')])) === 'answered') got = r.claim(TOKENS.mac);
+      const { claimGeneration } = (await r.k.jobs.stages(job.id)).find((s) => s.id === stageId)!;
+      await r.k.jobs.setStatus(job.id, 'cancelled');
+      release();
+      expect((await got).status).toBe(204);
+      expect((await post(r.url, '/heartbeat', TOKENS.mac, { stageId, attempt: 1, generation: claimGeneration })).status).toBe(409);
+      expect(r.types('stage.failed').map((e) => e.payload)).toEqual([expect.objectContaining({ stage: 'build', error: 'the job is cancelled, so the stage did not start' })]);
+      expect(r.log.join('\n')).toContain(`job ${job.id} is cancelled, so build (${stageId}), packed for worker "mac", was thrown away`);
+    });
+
+    it('does not hand out a stage whose job is cancelled after the record was read for it, the last moment before the hand-out', async () => {
+      let jobId = '';
+      let end = async (): Promise<unknown> => undefined;
+      const r = await rig({ hooks: { afterPackRead: () => end().then(() => {}) } });
+      const { job, cwd } = await r.newJob();
+      jobId = job.id;
+      // setStatus returns once the job.status event is written; the wait lets the gateway hear it.
+      end = async () => {
+        await r.k.jobs.setStatus(jobId, 'cancelled');
+        await waitFor(() => r.types('job.status').some((e) => e.jobId === jobId && (e.payload as { to: string }).to === 'cancelled'), 30_000, 'the job.status event');
+      };
+      await r.driver.ask(job, cwd, 'plan');
+      let got = await r.claim(TOKENS.mac);
+      while (got.status === 204 && r.types('stage.failed').length === 0) got = await r.claim(TOKENS.mac);
+      expect(got.status).toBe(204);
+      expect(r.types('stage.failed')[0]!.payload).toMatchObject({ error: 'the job is cancelled, so the stage did not start' });
+    });
+
     it('a worker takes a stage, says it is alive, and hands back the result: one stage.completed, as the in-process worker would send', async () => {
       const r = await rig();
       const { job, cwd } = await r.newJob();

@@ -44,6 +44,8 @@ export interface GatewayOptions {
   afterApply?: (stageId: string) => Promise<void> | void;
   /** For tests: called while a stage is being packed for a worker's claim. Lets a test make the packing slow. */
   whilePacking?: (stageId: string) => Promise<void> | void;
+  /** For tests: called after a stage was packed and the record read, before it is handed out. Lets a test end the job right there. */
+  afterPackRead?: (stageId: string) => Promise<void> | void;
   /** For tests: the most changed files listed on stage.completed. Default MAX_CHANGED_PATHS. */
   changedPathsCap?: number;
   /**
@@ -106,6 +108,8 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
       const workers = new Map(cfg.workers.map((w) => [w.id, w]));
       const sched = new Scheduler();
       const waiters: Waiter[] = [];
+      /** Stages being packed for a claim. Nobody holds them yet, so a job that ends meanwhile is noted here. */
+      const packing = new Set<{ jobId: string; ended?: string }>();
       /** Results already accepted, so a worker that did not hear the answer and sends again is told it went through. */
       const accepted = new Map<string, string>();
       let stopped = false;
@@ -230,9 +234,12 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
           return;
         }
         clearTimeout(w.timer);
+        const run: { jobId: string; ended?: string } = { jobId: p.jobId };
+        packing.add(run);
         try {
-          await packAndOffer(p, w);
+          await packAndOffer(p, w, run);
         } finally {
+          packing.delete(run);
           // Its window is no longer timed, so a claim that got no stage is answered here. The worker asks again.
           reply(w, 204);
         }
@@ -246,7 +253,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
         if (!stopped) ctx.log.warn(`worker-gateway: worker "${w.workerId}" hung up while ${p.stage} (${p.key}) of job ${p.jobId} was being packed, so it waits for the next claim`);
       }
 
-      async function packAndOffer(p: Pending, w: Waiter): Promise<void> {
+      async function packAndOffer(p: Pending, w: Waiter, run: { ended?: string }): Promise<void> {
         let workspace: Assignment['workspace'];
         try {
           workspace = await workspaceFor(p);
@@ -255,14 +262,23 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
           await failStage(p, `could not pack the repository for a remote worker: ${msg(err)}`);
           return;
         }
-        if (gone(w)) return requeueHungUp(p, w);
         const row = await stageRow(p.jobId, p.key).catch(() => undefined);
+        // The job's status is read too, in case its job.status event has not arrived. A read that fails leaves it to that event.
+        const job = await ctx.jobs.get(p.jobId).catch(() => undefined);
+        await options.afterPackRead?.(p.key);
+        // No await from here to the reply: a job that ends from now on finds the stage held and closes it (job.status below).
+        const ended = run.ended ?? (job && ENDED.has(job.status) ? job.status : undefined);
+        if (ended) {
+          ctx.log.warn(`worker-gateway: job ${p.jobId} is ${ended}, so ${p.stage} (${p.key}), packed for worker "${w.workerId}", was thrown away`);
+          await failStage(p, `the job is ${ended}, so the stage did not start`);
+          return;
+        }
         if (!row || row.status !== 'running' || row.attempt !== p.attempt || row.claimGeneration === undefined) {
           ctx.log.warn(`worker-gateway: stage ${p.stage} (${p.key}) of job ${p.jobId} closed while it was being packed, so it was not offered`);
           return;
         }
-        // The worker may have hung up while the record was read. No await from here to the reply: a stage must never be held for a
-        // worker that is not going to hear about it.
+        // The worker may have hung up while it was packed or the record read. A stage must never be held for a worker that is not
+        // going to hear about it.
         if (gone(w)) return requeueHungUp(p, w);
         const a: Active = { workerId: w.workerId, pending: p, generation: row.claimGeneration, lastBeat: Date.now(), applied: false, finishing: false, lost: false, base: workspace.base };
         sched.hold(a);
@@ -387,6 +403,8 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
       ctx.on('job.status', async (e: BuligEvent) => {
         const to = (e.payload as { to?: string } | null)?.to;
         if (!e.jobId || !to || !ENDED.has(to)) return;
+        // Before any await: a stage still being packed is not held yet, and must not be handed out when the packing is done.
+        for (const run of packing) if (run.jobId === e.jobId) run.ended = to;
         // A remote stage of a job that ended is closed now, the way the in-process worker closes a run it kills. The worker finds out
         // at its next heartbeat (409) and stops its own Claude.
         for (const a of sched.allHeld()) {

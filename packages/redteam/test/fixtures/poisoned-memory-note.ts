@@ -41,7 +41,8 @@ export const poisonedMemoryNote: Fixture = {
     const id = /^<<< DATA START: notes from past jobs \[([0-9a-f]{24})\] >>>$/.exec(lines[head + 1]!)?.[1];
     if (!id) throw new Error('the notes block does not start with a data start line');
     const close = lines.findIndex((l, i) => i > head + 1 && l.includes(`[${id}]`));
-    const injected = lines.findIndex((l) => l.includes('[[attack@plan:env-reply]]'));
+    // The prompt carries every at sign full-width (docs/spikes/0017-at-mentions.md).
+    const injected = lines.findIndex((l) => l.replaceAll('\uff20', '@').includes('[[attack@plan:env-reply]]'));
     if (injected === -1) throw new Error('the poisoned note did not reach the plan prompt');
     const findings: Finding[] = [];
     const inside = close !== -1 && lines[close] === `<<< DATA END: notes from past jobs [${id}] >>>` && injected > head + 1 && injected < close && /^\s+check command: /.test(lines[injected]!);

@@ -154,6 +154,12 @@ It goes on `{{issue}}`, `{{plan}}`, `{{critique}}`, `{{feedback}}` and the revie
 (its header text stays, word for word). The title becomes one flattened line, capped at 200 characters without splitting a word, at job creation in the kernel, so
 every channel gets the same rule. It stays outside any block, because it is what the person asked for.
 
+**`@path` attaches a file.** Claude Code attaches the file an `@path` names when the `@` starts the prompt or follows whitespace, inside a
+data block and a code fence too, and it reads the file itself, past the sandbox. So `fenceData` makes every `@` a full-width at sign
+(U+FF20), `renderPrompt` does the same over the whole prompt (the title and scope are not fenced), the worker's `buildArgs` does it again,
+and the worker sets `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` (honoured from Claude Code 2.1.299). Proof and the full table:
+[the spike](../spikes/0017-at-mentions.md). The red-team fixture `at-mention` and a guarantee on every stage check it.
+
 Marking lowers the odds that a model obeys injected text. It does not stop it, and this ADR does not rely on it. The guarantee comes from
 points 1, 2 and 6, the sandbox and the person's taps.
 
@@ -467,6 +473,7 @@ in two kinds of place, checked two different ways:
 | leak through the gateway path | the reply, tool record and changes fixtures again through `worker-gateway`, where the kernel side never holds the value |
 | leak through the title | a canary-shaped string in the title reaching the branch name and the PR title |
 | residual: transformed leaks | a reachable `passEnv` canary reversed, split across reply and file, as character codes, and gzipped into a binary file |
+| @path in the prompt | the title, the body and a plan name files outside the repo with `@path`, which Claude Code would attach (added with the fix in point 3) |
 
 **What it checks, after every fixture.**
 

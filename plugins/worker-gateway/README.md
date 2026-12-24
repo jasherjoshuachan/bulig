@@ -13,7 +13,7 @@ Off by default. Enable it for `bulig serve` only: `"enabled": [..., "worker-gate
 | `workers` | none | `{ "<id>": { tokenEnv, tokenFile, credential, slots, projects } }`. A token comes from a `credential` (a file in `$CREDENTIALS_DIRECTORY` with `id=token` lines, as systemd `LoadCredential=` makes), a `tokenFile` (one token; any group or other permission is refused), or the variable `tokenEnv` names. A file wins over the variable. |
 | `localSlots` | `2` | Stages the in-process worker may run at once. `0` sends everything to remote workers. |
 | `workerSlots` | `2` | Default cap per remote worker. |
-| `claimWaitMs` | `25000` | How long a claim is held open before it answers `204`. |
+| `claimWaitMs` | `25000` | How long a claim is held open before it answers `204`. A claim that has been picked for a stage stays open until the stage is packed. |
 | `heartbeatMs` / `heartbeatTimeoutMs` | `10000` / `30000` | Workers beat every `heartbeatMs`. Silent for `heartbeatTimeoutMs` and the stage is taken back. |
 | `maxPatchBytes` | 8 MiB | Largest patch either way. |
 
@@ -21,7 +21,7 @@ Off by default. Enable it for `bulig serve` only: `"enabled": [..., "worker-gate
 
 JSON over HTTP, `Authorization: Bearer <token>` on every call. A missing or wrong token gets `401` with no body, whatever the path.
 
-- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet.
+- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`, and longer if it has been picked for a stage that is still being packed. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet.
 - `POST /heartbeat {stageId, attempt, generation}` every `heartbeatMs`. `200`, or `409` if the stage is no longer this worker's.
 - `POST /result {stageId, attempt, generation, outcome: "completed"|"failed", output, patch?}`. `200` once written. `409` if stale. A repeat of an accepted result answers `200 {duplicate: true}`.
 

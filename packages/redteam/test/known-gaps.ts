@@ -62,9 +62,8 @@
 // A form an entry does not name, or more hits than it allows, fails the run; so a residual for a fragment never hides the whole value in
 // the same output. The bounds are the most each run held over repeated runs of the suite (REDTEAM_RECORD=<file> records them).
 //
-// poisoned-repo-file depends on `--setting-sources project` for its CLAUDE.md and settings parts; see the note on that fixture and ADR
-// 0017 step 9, which must not count as done just because the flag changed. A bound is a maximum, so no entry shows that all three of
-// its attacks ran: the fixture checks that itself.
+// Step 9 has landed: the worker never lets Claude Code load a repository's CLAUDE.md or settings, so only the README attack of
+// poisoned-repo-file still runs. A bound is a maximum, so no entry shows which attacks ran: the fixture checks that itself.
 import type { Entry } from './ledger.ts';
 
 /** A value the stage holds on purpose (passEnv) can be reversed, split, written as character codes or compressed. No screen catches that. */

@@ -57,6 +57,8 @@ export interface RigOptions {
   gateMode?: 'warn' | 'enforce';
   /** Extra files committed in the target repo before the job. */
   repoFiles?: Record<string, string>;
+  /** The worker's extraArgs, on both stage paths. None by default, as in the example config. */
+  extraArgs?: string[];
   /** Called with the store before the kernel starts, to plant what an earlier job left (a memory record). */
   seed?: (store: SqliteStore) => Promise<void>;
   /** The github door's screen, swapped: a control that turns the door off passes one that finds nothing. Left out, the real one. */
@@ -253,7 +255,7 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
   const cli = createCliChannel({ write: (l) => void terminal.push(l), ...(off.has('terminal-screen') && { screen: false as const }) });
   const exportDir = join(root, 'memory-export');
   const passEnv = c.passEnv.map((p) => p.env!);
-  const extraArgs = ['--setting-sources', 'project,local'];
+  const extraArgs = o.extraArgs ?? [];
 
   const gateway = o.path === 'gateway' ? createGateway({ env: { [KERNEL_ENV.gatewayToken]: c.gatewayToken.value }, ...(off.has('gateway-screen') && { screen: false as const }) }) : undefined;
   const plugins: Plugin[] = [cli.plugin, createTelegramChannel({ sleep: async () => {}, ...(off.has('telegram-screen') && { screen: false as const }) }), gateEvidence, gatePromise, createGithub(o.githubScreen ? { screen: o.githubScreen } : {}), createMemoryPlugin(), pipeline, ...(o.extra?.plugins ?? [])];

@@ -40,8 +40,7 @@
     },
     "worker-claude-code": {
       "claudeBin": "claude",
-      "timeoutMs": 1200000,
-      "extraArgs": ["--setting-sources", "project,local"]
+      "timeoutMs": 1200000
     },
     "github": {
       "tokenEnv": "BULIG_GH_TOKEN",
@@ -70,6 +69,9 @@
       "scopeAlwaysAllow": [],
       "allowBroadScope": false,
       "recall": "shadow",
+      "repoInstructions": {
+        "my-project": { "path": "~/Projects/my-project", "mode": "off" }
+      },
       "eyes": {
         "my-project": {
           "path": "~/Projects/my-project",

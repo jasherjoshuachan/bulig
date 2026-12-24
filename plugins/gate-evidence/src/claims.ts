@@ -530,10 +530,13 @@ const words = (s: string) => s.split(/\s+/);
 const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
 const BUILD_SCRIPT = /^(?:build|typecheck|type-check|lint|check|tsc)$/;
 
-/** The words of one shell segment as the program gets them: quotes and backslashes taken off, cut at a redirect (`--version>/dev/null`). */
-const shellWords = (seg: string): string[] =>
-  (seg.match(/(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>])+/g) ?? []).map((w) =>
+/** The words of one shell segment as the program gets them: quotes and backslashes taken off, with no redirect (`--version>/dev/null`) and no comment. */
+const shellWords = (seg: string): string[] => {
+  const raw = (seg.match(/(?:(?<!\S)\d+|&)?[<>]+[&|]?\s*(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])*|(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])+/g) ?? []).filter((w) => !/^(?:\d+|&)?[<>]/.test(w));
+  const comment = raw.findIndex((w) => w.startsWith('#'));
+  return (comment < 0 ? raw : raw.slice(0, comment)).map((w) =>
     w.replace(/\\([\s\S])|\$?"((?:\\[\s\S]|[^"\\])*)"|\$?'([^']*)'/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double ?? single ?? ''));
+};
 
 /** What makes npm, pnpm, yarn or bun itself print its version or help. npm also takes one dash, a shortened name, and short flags run together. */
 const MANAGER_PRINTS = /^(?:--?(?:versions?|h(?:elp?)?|usa(?:ge?)?)(?:=(?!false$).*)?|-[adfglnpqsy]*[vhH?][adfglnpqsyvhH?]*)$/;
@@ -556,7 +559,7 @@ function vitestPrints(args: string[]): boolean {
     const before = args[i - 1] ?? '';
     if (a.startsWith('-') || /^(?:-t|--testNamePattern|-r|--root|--dir|--project)$/.test(before)) continue;
     if (a === 'list' || a === 'init') return true;
-    if (!before.startsWith('-')) return false;
+    if (!before.startsWith('-') || before === '--run') return false;
   }
   return false;
 }
@@ -573,9 +576,18 @@ function tscPrints(args: string[]): boolean {
  * comes after goes to the script. pnpm, yarn and bun pass on what follows the script's name. What a script does with a flag is not known here, so
  * `-v` counts as a run, and so does `-h` with a value (`-h localhost`).
  * A real run that carries one of these flags as a value is missed too: that costs a warning, and in enforce mode a failed stage.
+ *
+ * A command handed to a shell (`pnpm exec sh -c "..."`, `npm exec -c "..."`) is read as one of its own: nothing ran when a part of it only
+ * prints and no part is a run by `isRunner`. Each level is shorter than the one around it, so this ends.
  */
-function runsNothing(seg: string): boolean {
+function runsNothing(seg: string, isRunner: (seg: string) => boolean): boolean {
   const args = shellWords(seg);
+  for (const [i, a] of args.entries()) {
+    const inner = /^(?:-c|--call)=/.test(a) ? a.slice(a.indexOf('=') + 1) : /^(?:-[a-z]*c|--call|exec)$/.test(args[i - 1] ?? '') ? a : '';
+    if (!/\s/.test(inner)) continue;
+    const parts = segments(inner);
+    if (parts.some((p) => runsNothing(p, isRunner)) && !parts.some(isRunner)) return true;
+  }
   const manager = /^(?:pnpm|npm|yarn|bun)$/.test(args[0] ?? '');
   const at = args.findIndex((a) => TOOL.test(a) || (manager && (TEST_SCRIPT.test(a) || BUILD_SCRIPT.test(a))));
   let own = manager ? args.slice(1, Math.max(at, 1)) : [];
@@ -591,12 +603,17 @@ function runsNothing(seg: string): boolean {
   const tool = !npmScript && TOOL.test(args[at] ?? '') ? args[at]! : '';
   if (tool === 'vitest' && vitestPrints(rest)) return true;
   if (tool === 'tsc' && tscPrints(rest)) return true;
+  if (tool === 'node') {
+    // What follows the first file is the file's own. A word after a flag may be that flag's value, so it is not taken for a file.
+    const file = rest.findIndex((a, i) => !a.startsWith('-') && (i === 0 || rest[i - 1] === '--test' || !rest[i - 1]!.startsWith('-')));
+    if (file >= 0) rest = rest.slice(0, file);
+  }
   const script = manager && !tool;
   return rest.some((a, i) => (TOOL_PRINTS.test(a) && !(script && a === '-h' && /^[^-]/.test(rest[i + 1] ?? ''))) || PRINTS_FOR[tool]?.test(a));
 }
 
 const isTestSegment = (seg: string): boolean => {
-  if (runsNothing(seg)) return false;
+  if (runsNothing(seg, isTestSegment)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
@@ -761,7 +778,7 @@ const testRunUnreadable = (command: string): boolean => statusOf(command, isTest
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
 const isBuildSegment = (seg: string): boolean => {
-  if (runsNothing(seg)) return false;
+  if (runsNothing(seg, isBuildSegment)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) return words(pkg[1]!).some((w) => BUILD_SCRIPT.test(w));
   return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);

@@ -232,13 +232,16 @@ describe('what counts as a test or build command', () => {
       // npm reads its own flags anywhere before a bare `--`, short ones run together too.
       'npm test --version', 'npm test --versions', 'npm test --help', 'npm test --usage', 'npm test -v', 'npm test -h', 'npm test -H', 'npm test "-?"', 'npm test -sv', 'npm test -help', 'npm test --hel', 'npm run test -v', 'npm run test:db -h localhost', 'npm test --silent -v', 'npm --silent help test', 'npm help test', 'npm -v test', 'pnpm -v test', 'pnpm --silent -h test', 'pnpm help test',
       // Quotes and redirects do not hide a flag.
-      'npm test "--version"', "npm test '--version'", 'npm test --ver"sion"', 'npm test \\--version', "npm test $'--version'", 'npm test --version>/dev/null', 'npx vitest list>/tmp/x', 'npm test --version</dev/null',
+      'npm test "--version"', "npm test '--version'", 'npm test --ver"sion"', 'npm test \\--version', "npm test $'--version'", 'npm test --version>/dev/null', 'npm test --version&>/dev/null', 'npx vitest list>/tmp/x', 'npm test --version</dev/null',
       // What goes to the package's own script.
       'npm test -- --help', 'npm test -- --version', 'npm test -- --list', 'npm test -- --dry-run', 'npm test -- -h', 'pnpm test --help', 'pnpm test --list', 'yarn test --version', 'pnpm test -h --silent',
       'vitest --version', 'vitest -v', 'vitest -vh', 'vitest --root . -v', 'npx vitest list', 'pnpm exec vitest list', 'vitest --root . list', 'vitest --run list', 'vitest --coverage list', 'vitest --clearCache', 'npx vitest run --help', 'npm exec -- vitest list', 'npm --prefix . exec -- vitest -v', 'npm exec playwright test --list',
       'jest --listTests', 'npx jest --version', 'npx jest -v', 'pnpm exec jest -v', 'jest --showConfig', 'mocha -V', 'mocha --dry-run',
       'pytest --collect-only', 'pytest --collectonly', 'pytest --co -q', 'pytest --fixtures', 'pytest --setup-plan', 'python -m pytest --version', 'python3 -m unittest -h',
       'go test -list .', 'go test -n ./...', 'go test -c', 'cargo test --no-run', 'cargo test -- --list', 'node --test --help', 'node --test -v', 'node --test --v8-options', 'npx playwright test "--list"', 'npx playwright test -h a.spec.ts',
+      // A command handed to a shell is read as one.
+      'pnpm exec sh -c "npx playwright test --list a.spec.ts"', 'npm exec -c "playwright test --list a.spec.ts"', 'npm exec --call "playwright test --list a.spec.ts"', 'npm exec --call="playwright test --list a.spec.ts"', 'pnpm exec bash -lc "echo hi; npx playwright test --list | head"',
+      `pnpm exec sh -c "sh -c 'npx playwright test --list a.spec.ts'"`, 'pnpm exec sh -c "npx playwright test --list; npx tsc"', 'node --test --test-reporter spec -v', 'node --test -v test/a.mjs', 'node --test 2>&1 -v', 'npx vitest 2>&1 list', 'npx vitest > out.txt list',
     ]) {
       expect(isTestCommand(c), c).toBe(false);
       expect(testRunBacks(c), c).toBe(false);
@@ -257,6 +260,8 @@ describe('what counts as a test or build command', () => {
       'npm test --dry-run', 'npm test --list', 'npm test --co', 'npm test --no-run', 'npm test --init', 'npm test -verbose', 'npm test --version=false',
       'npm test -- -v', 'npm run test:db -- -h localhost', 'pnpm test -v', 'pnpm test:db -h localhost', 'yarn test -v', 'pytest -v', 'go test -v ./...', 'cargo test -v', 'python3 -m unittest -v',
       'npm test -- --reporter=list', 'npx playwright test --reporter list', 'npx vitest run list.test.ts', 'npx vitest run list', 'npx vitest -t list', 'npx vitest run -v', 'npx jest --verbose', 'npm test --version; npm test',
+      'pnpm exec sh -c "npx playwright test a.spec.ts"', 'pnpm exec sh -c "npm test && ls -h"', 'npm exec -c "playwright test --list a && playwright test a"', `pnpm exec sh -c "npx vitest run -t 'prints --help'"`,
+      'node --test test/a.mjs -v', 'node --test test/a.mjs --version', 'node --test test/a.mjs -h', 'node --test --test-reporter spec test/a.mjs -v', 'npm test # prints --help', 'npx vitest --run a list',
       'npx vitest run -t "prints --version and exits"', "npx jest -t 'the --help text'",
     ]) {
       expect(isTestCommand(c), c).toBe(true);

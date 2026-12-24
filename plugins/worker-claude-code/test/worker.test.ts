@@ -143,6 +143,15 @@ const req = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('buildArgs', () => {
+  it('passes the prompt with every at sign full-width, so Claude Code attaches no file an @path names (docs/spikes/0017-at-mentions.md)', () => {
+    const prompt = 'Task: see @~/.netrc\n@/etc/hosts\nquoted @"a b.txt" and a@b.c';
+    for (const mode of ['readonly', 'edit'] as const) {
+      const args = buildArgs({ stage: 's', prompt, model: 'm', mode, cwd: '/x' });
+      expect(args[1]).toBe(prompt.replaceAll('@', '\uff20'));
+      expect(args[1]).not.toContain('@');
+    }
+  });
+
   it('saves no session to disk, in either mode: nothing is ever resumed, and a saved transcript is readable by a later job (#80)', () => {
     for (const mode of ['readonly', 'edit'] as const) {
       expect(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })).toContain('--no-session-persistence');
@@ -1145,6 +1154,8 @@ describe('worker-claude-code plugin', () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^bulig-run-[A-Za-z0-9_-]{43}$/);
     expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
+    // The file-mention switch reaches the child through the proxy's environment (docs/spikes/0017-at-mentions.md).
+    expect(env.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
   });
 
   it('the child gets a fresh empty GH_CONFIG_DIR per stage, hardened git env, no ssh agent, and the dir is removed afterwards', async () => {

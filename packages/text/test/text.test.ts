@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FENCE_KINDS, MAX_TITLE_CHARS, TITLE_CUT, clipText, fenceData, flatLine, jobTitle, quoteLines, storableJson, wellFormed } from '../src/index.ts';
+import { AT_STAND_IN, FENCE_KINDS, MAX_TITLE_CHARS, TITLE_CUT, clipText, fenceData, flatLine, jobTitle, noFileMentions, quoteLines, storableJson, wellFormed } from '../src/index.ts';
 
 const robot = '🤖'; // two UTF-16 units
 
@@ -87,6 +87,45 @@ describe('flatLine and jobTitle', () => {
     const t = jobTitle(`short title${' '.repeat(4080)}ghp_ABCDEFGHIJ${'z'.repeat(50)}`);
     expect(t).toBe('short title');
     expect(jobTitle(`short title${' '.repeat(4085)}`)).toBe('short title');
+  });
+});
+
+/**
+ * Every spelling that made Claude Code 2.1.211 or 2.1.357 attach a file (docs/spikes/0017-at-mentions.md), and some that did not, which
+ * are made full-width all the same.
+ */
+const AT_SPELLINGS = [
+  '@/abs/secret.txt say OK',
+  'See @/abs/secret.txt for details.',
+  'line one\n@/abs/secret.txt\n',
+  'tab\t@/abs/secret.txt',
+  'nbsp\u00a0@/abs/secret.txt',
+  'em space\u2003@/abs/secret.txt',
+  'ideographic space\u3000@/abs/secret.txt',
+  '> @/abs/secret.txt',
+  '```\n@/abs/secret.txt\n```',
+  'relative @./rel.txt and @rel.txt',
+  'home @~/.netrc',
+  'quoted @"/abs/dir with space/q.txt"',
+  'range @/abs/secret.txt#L1-2',
+  'period @/abs/secret.txt.',
+  'folder @/abs/dir/',
+  'not these: (@/abs) a@b.c name@rel.txt @@/abs \\@/abs `@/abs` x/@rel.txt',
+];
+
+describe('noFileMentions', () => {
+  it('makes every at sign full-width, in every spelling that attaches a file, and changes nothing else', () => {
+    for (const s of AT_SPELLINGS) {
+      const out = noFileMentions(s);
+      expect(out, s).not.toContain('@');
+      expect(out, s).toBe(s.split('@').join(AT_STAND_IN));
+    }
+    expect(AT_STAND_IN).toBe('\uff20');
+    expect(noFileMentions('no at sign here')).toBe('no at sign here');
+  });
+  it('a full-width at sign stays as it is, and the result is never turned back', () => {
+    expect(noFileMentions(`${AT_STAND_IN}~/.netrc`)).toBe(`${AT_STAND_IN}~/.netrc`);
+    expect(noFileMentions(noFileMentions('@x'))).toBe(`${AT_STAND_IN}x`);
   });
 });
 
@@ -207,5 +246,23 @@ describe('quoteLines', () => {
   it('a text of nothing gives no lines', () => {
     expect(quoteLines('', '| ', 5, 20)).toEqual({ lines: [], cut: 0 });
     expect(quoteLines('\n\n  \n', '| ', 5, 20)).toEqual({ lines: [], cut: 0 });
+  });
+});
+
+describe('fenceData and @path', () => {
+  it('leaves no at sign in the block, in every spelling, and keeps the text readable', () => {
+    for (const s of AT_SPELLINGS) {
+      const block = fenceData('task details', s);
+      expect(block, s).not.toContain('@');
+      expect(block, s).toContain(AT_STAND_IN);
+    }
+    expect(fenceData('task details', 'see @~/.netrc')).toContain('see \uff20~/.netrc');
+  });
+  it('the control cleaning does not undo it: an invisible character between the at sign and the path becomes a space, and the at sign stays full-width', () => {
+    for (const c of ['\u200b', '\u2060', '\ufeff', '\u00ad', '\u0000', '\u202e']) {
+      const block = fenceData('task details', `x @${c}~/.netrc`);
+      expect(block, JSON.stringify(c)).not.toContain('@');
+      expect(block, JSON.stringify(c)).toContain(`x ${AT_STAND_IN} ~/.netrc`);
+    }
   });
 });

@@ -90,6 +90,18 @@ export function jobTitle(s: string): string {
   return kept || TITLE_CUT;
 }
 
+/** The full-width at sign (U+FF20) that stands in for `@` in a prompt. It reads the same and Claude Code does not treat it as a mention. */
+export const AT_STAND_IN = '\uff20';
+
+/**
+ * `text` with every `@` made a full-width one (AT_STAND_IN). Claude Code reads an `@` at the start of a prompt or after any whitespace,
+ * followed by a path, as a request to attach that file to the model's context: `@~/.netrc`, `@./x`, `@"a b"` and `@/abs` all work,
+ * inside a code fence and inside a data block too, whatever --setting-sources says (docs/spikes/0017-at-mentions.md). The file is read by
+ * the Claude Code process itself, outside the sandbox that denies the path to a command. Every `@` is replaced, not only those after
+ * whitespace, so a later version that widens the rule finds none. Nothing in this file turns U+FF20 back into `@`.
+ */
+export const noFileMentions = (text: string): string => text.replaceAll('@', AT_STAND_IN);
+
 /** What a data block can hold. The label is written into the block's start and end lines. */
 export const FENCE_KINDS = ['task details', 'plan from an earlier stage', 'review', 'notes from past jobs', 'file from the repo'] as const;
 export type FenceKind = (typeof FENCE_KINDS)[number];
@@ -111,12 +123,13 @@ const newFenceId = (): string => randomBytes(12).toString('hex');
  * so nothing inside can close the block early: a forged end line would need the id, and the id does not exist until the block is
  * built. The id is also checked against the text, and a new one is drawn in the odd case it appears there.
  *
- * Control and invisible characters are removed first, as `flatLine` does. Line breaks stay, since a plan is many lines.
+ * Control and invisible characters are removed first, as `flatLine` does. Line breaks stay, since a plan is many lines. Then every `@`
+ * becomes a full-width one (`noFileMentions`): a data block does not stop Claude Code from attaching a file an `@path` names.
  * Empty text gives a block with no body line. The text is not cut: the caller cuts before fencing.
  */
 export function fenceData(kind: FenceKind, text: string): string {
   if (!(FENCE_KINDS as readonly string[]).includes(kind)) throw new Error(`fenceData: unknown kind "${String(kind)}"`);
-  const body = cleanLines(String(text ?? ''));
+  const body = noFileMentions(cleanLines(String(text ?? '')));
   let id = newFenceId();
   while (body.includes(id)) id = newFenceId();
   return `<<< DATA START: ${kind} [${id}] >>>\n${body === '' ? '' : `${body}\n`}<<< DATA END: ${kind} [${id}] >>>`;

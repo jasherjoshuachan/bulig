@@ -1042,6 +1042,33 @@ describe('scope guard: the plan declares its scope', () => {
     expect(r.human.requests.at(-1)!.payload).toMatchObject({ scope: ['README.md'] });
   });
 
+  it('a scope path with an at sign is full-width in the build prompt only: the card and every commit carry the plain one', async () => {
+    const r = rig({ plan: PLAN_WITH('- packages/@scope/x.ts') });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    expect(r.human.requests.at(-1)!.payload).toMatchObject({ kind: 'plan', scope: ['packages/@scope/x.ts'] });
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    const build = r.worker.find((s) => s.stage === 'build')!.prompt;
+    expect(build).toContain('- packages/\uff20scope/x.ts');
+    expect(build).not.toContain('@');
+    expect(commits(r)).toHaveLength(3);
+    for (const c of commits(r)) expect(c).toMatchObject({ scope: ['packages/@scope/x.ts'] });
+  });
+
+  it('a plan that copies the full-width at sign into its scope is asked for again, and told which character to write', async () => {
+    const r = rig({ plan: [PLAN_WITH('- packages/\uff20scope/x.ts'), PLAN_WITH('- packages/@scope/x.ts')] });
+    await r.k.start();
+    await settle(r.k);
+    await jobOf(r.k);
+    await settle(r.k);
+    expect(planPrompts(r)).toHaveLength(2);
+    expect(planPrompts(r)[1]).toMatch(/full-width at sign \(U\+FF20\); write the ordinary one \(U\+0040\)/);
+    expect(r.human.requests.at(-1)!.payload).toMatchObject({ scope: ['packages/@scope/x.ts'] });
+  });
+
   it('allowBroadScope lets a broad scope stand', async () => {
     const r = rig({ plan: PLAN_WITH('- **') }, {}, { allowBroadScope: true });
     await r.k.start();

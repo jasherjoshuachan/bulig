@@ -171,12 +171,20 @@ export interface BootOptions {
   hooks?: { whilePacking?: (stageId: string) => Promise<void> | void; afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
 }
 
+/**
+ * The kernel's lease for these rigs. None of them is about losing it, and a renewal that has not come back by the next beat ends
+ * the kernel (ADR 0010): a one second beat on Postgres was lost to a single stall of a loaded CI runner, and the test sat silent.
+ */
+const LEASE = { leaseHeartbeatMs: 3_000, leaseTtlMs: 30_000 };
+
 /** A kernel with the gateway on an OS-chosen port on 127.0.0.1, and the plugins a test adds. */
 export async function bootGateway(store: Store, o: BootOptions = {}) {
   const gateway = createGateway({ ...(o.compare && { compare: o.compare }), ...o.hooks, env: o.env ?? { BULIG_TOKEN_MAC: TOKENS.mac, BULIG_TOKEN_PI: TOKENS.pi } });
   const extra = o.plugins ?? [];
   /** What the kernel and its plugins warned about, so a test that times out can say why. */
   const log: string[] = [];
+  /** Why the kernel said its lease was lost, once it has. After that it writes nothing, so no wait on a job can come true. */
+  const lost: string[] = [];
   const keep = (level: string) => (m: string) => {
     log.push(`${level} ${m}`);
     if (process.env.GW_DEBUG) console.log(level, m);
@@ -199,15 +207,18 @@ export async function bootGateway(store: Store, o: BootOptions = {}) {
       ...o.pluginConfig,
     },
     logger: { debug() {}, info() {}, warn: keep('WARN'), error: keep('ERROR') },
-    leaseHeartbeatMs: 1000,
-    leaseTtlMs: 9000,
+    ...LEASE,
     ...o.kernel,
+    onLeaseLost: (reason) => {
+      lost.push(reason);
+      o.kernel?.onLeaseLost?.(reason);
+    },
   });
   kernels.push(k);
   await k.start();
   const at = gateway.addresses()[0]!;
   const url = `http://${at.address}:${at.port}`;
-  return { k, gateway, url, log };
+  return { k, gateway, url, log, lost };
 }
 
 export async function post(url: string, path: string, token: string | undefined, body: unknown): Promise<{ status: number; json: any }> {
@@ -260,6 +271,11 @@ export interface PipelineRig {
   remote(id: 'mac' | 'pi', o?: Partial<RemoteWorkerOptions>): RemoteWorker;
   /** Create a job and carry it up to the plan approval. */
   startJob(title?: string): Promise<Job>;
+  /**
+   * Like waitFor, for a wait on jobs. It gives up at once when the kernel loses its lease or one of the jobs fails or is
+   * cancelled, and every way it fails says where the jobs are and what the kernel warned about.
+   */
+  waitForJobs(jobs: Job[], check: () => boolean | Promise<boolean>, ms: number, what: string): Promise<void>;
 }
 
 /** A kernel with the real pipeline, the real github plugin (over a local origin and fake gh), the gateway, and optionally the in-process worker behind it. */
@@ -289,7 +305,7 @@ export async function bootPipeline(store: Store, o: { local?: boolean; gateway?:
       'pipeline-dev': { resume: 'all' },
     },
     gateway: { claimWaitMs: 1000, heartbeatMs: 300, heartbeatTimeoutMs: 3000, ...o.gateway },
-    kernel: { leaseHeartbeatMs: 1000, leaseTtlMs: 9000, ...o.kernel },
+    ...(o.kernel && { kernel: o.kernel }),
   });
   process.env.FAKE_GH_STATE = world.ghState;
   const remote = (id: 'mac' | 'pi', extra: Partial<RemoteWorkerOptions> = {}) => {
@@ -307,22 +323,37 @@ export async function bootPipeline(store: Store, o: { local?: boolean; gateway?:
     onCleanup(() => w.stop());
     return w;
   };
+  const waitForJobs: PipelineRig['waitForJobs'] = (jobs, check, ms, what) =>
+    waitFor(
+      async () => {
+        if (boot.lost.length) throw new Error('the lease is gone');
+        if (await check()) return true;
+        for (const { id } of jobs) {
+          const { status } = (await boot.k.jobs.get(id))!;
+          if (status === 'failed' || status === 'cancelled') throw new Error(`job ${id} ${status} while waiting for ${what}`);
+        }
+        return false;
+      },
+      ms,
+      what,
+    ).catch(async (err: Error) => {
+      const state = await Promise.all(jobs.map((j) => Promise.all([boot.k.jobs.get(j.id), boot.k.jobs.stages(j.id)]))).catch((e: unknown) => String(e));
+      // Asked here: a lease lost while the check was reading the record surfaces as the store's refusal, not as the line above.
+      const why = boot.lost.length ? `the kernel lost its lease while waiting for ${what}: ${boot.lost.join('; ')}` : err.message;
+      throw new Error(`${why}\njobs and stages: ${JSON.stringify(state)}\nlog:\n${boot.log.join('\n')}`);
+    });
   const startJob = async (title = 'Add multiply function') => {
     const job = await boot.k.jobs.create({ repo: world.repo, title, body: 'Add src/multiply.js exporting multiply(a,b)' });
-    await waitFor(() => human.asking(job.id, 'plan'), 60_000, 'the plan question').catch(async (err: Error) => {
-      const state = await Promise.all([boot.k.jobs.get(job.id), boot.k.jobs.stages(job.id)]).catch((e: unknown) => String(e));
-      throw new Error(`${err.message}\njob and stages: ${JSON.stringify(state)}\nlog:\n${boot.log.join('\n')}`);
-    });
+    await waitForJobs([job], () => human.asking(job.id, 'plan'), 60_000, 'the plan question');
     return job;
   };
-  return { k: boot.k, url: boot.url, world, human, events, remote, startJob };
+  return { k: boot.k, url: boot.url, world, human, events, remote, startJob, waitForJobs };
 }
 
 /** Walk a job from the plan approval to the end: approve the plan, wait for the merge question, approve it, wait for done. */
 export async function finishJob(rig: PipelineRig, job: Job, ms = 120_000): Promise<void> {
   rig.human.grant(job.id, 'plan');
-  await waitFor(async () => rig.human.asking(job.id, 'merge') || ['failed', 'cancelled'].includes((await rig.k.jobs.get(job.id))!.status), ms, 'the merge question or a failure');
-  if ((await rig.k.jobs.get(job.id))!.status === 'failed') return;
+  await rig.waitForJobs([job], () => rig.human.asking(job.id, 'merge'), ms, 'the merge question');
   rig.human.grant(job.id, 'merge');
-  await waitFor(async () => ['done', 'failed'].includes((await rig.k.jobs.get(job.id))!.status), ms, 'the job to finish');
+  await rig.waitForJobs([job], async () => (await rig.k.jobs.get(job.id))!.status === 'done', ms, 'the job to finish');
 }

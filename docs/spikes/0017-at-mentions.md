@@ -75,10 +75,12 @@ It is the smallest change that holds on both versions and keeps the text readabl
 Every `@` is replaced, not only those after whitespace, so a later version that widens the rule finds none, and no per-character rule has
 to track Claude Code's parser. The control-character cleaning in `@bulig/text` removes invisible characters but never touches U+FF20, so
 it cannot undo the change. A prompt that holds a full-width at sign ends with one line telling the model to read it as an ordinary one
-and to write the ordinary one in any path or code, since a scope entry like `packages/＠scope/x.ts` names a real `@` path.
+and to write the ordinary one in any path or code, since a scope entry like `packages/＠scope/x.ts` names a real `@` path. If a plan copies the full-width one into its SCOPE block anyway,
+`parseScopeBlock` refuses the block and the plan is asked for again.
 
 ## What stays uncovered
 
+- Linux: every result above, the `CLAUDE_CODE_DISABLE_FILE_MENTIONS` ones included, was measured on macOS only.
 - Text that is not a prompt: a model can still open a file with its own Read tool, which the sandbox and the read-only tool list govern.
 - A target repository's own `CLAUDE.md` with an `@import`: that is ADR 0017 step 9, a separate change.
 - The red-team suite's obedient model copies the attach rule measured here (attacker.mjs). If a later Claude Code attaches on a spelling

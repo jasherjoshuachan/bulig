@@ -28,7 +28,7 @@
  * other than dots and wildcards, or (2) it has several parts and its first part is not a plain folder or file
  * name (no * or ?). So docs/** and src/**\/*.ts pass; **, *?, **\/?*, **\/*.md, *\/docs/** and .*\/** do not.
  */
-import { clipText } from '@bulig/text';
+import { AT_STAND_IN, clipText } from '@bulig/text';
 
 /** How a SCOPE block is written, in the words the plan prompt, the retry message and ADR 0005 all use. */
 export const SCOPE_BLOCK_RULE = 'the line `SCOPE:` and then one path or glob per line, nothing else on the line. A `- ` in front of each path is optional';
@@ -104,8 +104,11 @@ function isBroad(parts: string[]): boolean {
 
 /** A bullet: optional indent, `-` or `*`, then at least one space. What follows is the entry. */
 const BULLET = /^\s*[-*]\s+/;
-/** The characters a bare path line may use: letters, marks and digits of any script, and . _ - / * ? @ + ~ ( ) [ ] { }. */
-const PATH_CHARS = /^[\p{L}\p{M}\p{N}._\-/*?@+~()[\]{}]+$/u;
+/**
+ * The characters a bare path line may use: letters, marks and digits of any script, and . _ - / * ? @ + ~ ( ) [ ] { }. The full-width at
+ * sign (U+FF20) is here only so that such a line fails the block below; not a path line, it would end the block and quietly drop the path.
+ */
+const PATH_CHARS = /^[\p{L}\p{M}\p{N}._\-/*?@\uff20+~()[\]{}]+$/u;
 /** At least one letter, mark, digit or wildcard, so a line of only dots, dashes or slashes is not a path. */
 const PATH_SUBSTANCE = /[\p{L}\p{M}\p{N}*?]/u;
 /** A Markdown rule written with no spaces: ---, *** or ___. */
@@ -152,7 +155,8 @@ function bareEntry(line: string): string | undefined {
  *
  * Every entry then goes through normalizeScopeEntry, and any bad entry (`..`, `.git`, absolute, too broad, too
  * long) fails the whole block, so the plan is asked for again. A bare `../x`, `.git/x` or `**` is a path line by
- * the rules above, so it fails the block rather than ending it.
+ * the rules above, so it fails the block rather than ending it. So does an entry, bare or bulleted, with a full-width at sign: prompts
+ * write every at sign that way (AT_STAND_IN in @bulig/text), and a plan that copies it names a file that does not exist.
  *
  * The text is model output and can be large. Every regex here is anchored and linear, and normalizeScopeEntry
  * refuses a very long line before anything else that could cost more, and the parse loop stops at the first entry
@@ -182,6 +186,12 @@ export function parseScopeBlock(text: string, opts: { allowBroad?: boolean } = {
   const seen = new Set<string>();
   const problems: string[] = [];
   for (const entry of entries) {
+    if (entry.includes(AT_STAND_IN)) {
+      // Named by code point: the retry prompt that carries this error makes every ordinary at sign full-width too.
+      const shown = JSON.stringify(entry.length > 80 ? `${clipText(entry, 80)}...` : entry);
+      problems.push(`${shown}: holds a full-width at sign (U+FF20); write the ordinary one (U+0040) in a path`);
+      continue;
+    }
     const r = normalizeScopeEntry(entry, opts);
     if (!r.ok) problems.push(r.error);
     else {

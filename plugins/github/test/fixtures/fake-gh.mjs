@@ -45,6 +45,8 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
     setInterval(() => {}, 1000);
     await new Promise(() => {});
   }
+  // checksHold: do not answer while this file is there, so a test decides when the answer comes.
+  while (state.checksHold && existsSync(state.checksHold)) await new Promise((r) => setTimeout(r, 10));
   // checksDelayMs: answer slowly. ignoreTerm: keep going when asked to stop, as a gh stuck in a network call might.
   if (state.ignoreTerm) process.on('SIGTERM', () => {});
   if (state.checksDelayMs) await new Promise((r) => setTimeout(r, state.checksDelayMs));

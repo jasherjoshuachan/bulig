@@ -102,9 +102,11 @@ describe('the gateway on receipt of a result', () => {
     const cwd = addWorktree(world.repo, job.id);
     const claim = async (stage: string, mode: 'readonly' | 'edit') => {
       await driver.ask(job, cwd, stage, mode);
-      for (let i = 0; i < 6; i++) {
+      // A claim window can end (204) while a busy machine is still packing the repository, so ask again.
+      for (const until = Date.now() + 40_000; Date.now() < until; ) {
         const res = await post(boot.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 1 });
         if (res.status === 200) return { stageId: res.json.stageId, attempt: res.json.attempt, generation: res.json.generation };
+        if (res.status !== 204) throw new Error(`claim answered ${res.status}`);
       }
       throw new Error('no stage to claim');
     };

@@ -1,11 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CapabilityDeniedError, definePlugin, type PluginContext } from '@bulig/plugin-sdk';
 import { createKernel, PostgresStore, SqliteStore, StoreBrokenError, StoreClosedError, StoreQueue, StoreTimeoutError, type Store } from '../src/index.ts';
 import { kernelWith, manifest, probe, tempDb } from './helpers.ts';
 import { pgSupport, usePgServer, type PgDatabase } from './pg-throwaway.ts';
-import { slowStore } from './slow-store.ts';
+import { gate, slowStore } from './slow-store.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// Kept before any test fakes the timers: real time still passes for work that is wrongly not waiting.
+const realSetTimeout = setTimeout;
+const realSleep = (ms: number) => new Promise<void>((r) => realSetTimeout(r, ms));
+// The store's deadlines are timers. A test about a deadline fakes them, so only the test makes one fire: on a busy machine an
+// ordinary call can take longer than the short deadline used here.
+const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const past = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const types = (events: { type: string }[], prefix: string) => events.map((e) => e.type).filter((t) => t.startsWith(prefix));
 
 // Calls that take uneven time, so a call that was made earlier can easily finish later. Anything that
@@ -25,6 +32,7 @@ interface Adapter {
 const server = usePgServer();
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const c of cleanups.splice(0).reverse()) await c().catch(() => {});
 });
 let sqlitePath = '';
@@ -104,16 +112,21 @@ for (const adapter of ADAPTERS) {
         const store = slowStore(await adapter.make(), { before: 2, after: 2 });
         const order: string[] = [];
         const box: { ctx?: PluginContext } = {};
+        // The slow handler ends only once x.fast has been delivered. A bus that waited for it would never get there.
+        const fast = gate();
         const plugin = definePlugin({
           manifest: manifest({ name: 'a', subscribes: ['x.*'], emits: ['x.slow', 'x.fast'] }),
           register(ctx) {
             box.ctx = ctx;
             ctx.on('x.slow', async () => {
               order.push('slow starts');
-              await sleep(150);
+              await fast.hold();
               order.push('slow ends');
             });
-            ctx.on('x.fast', () => void order.push('fast'));
+            ctx.on('x.fast', () => {
+              order.push('fast');
+              fast.release();
+            });
           },
         });
         const k = kernelWith({ plugins: [plugin], store });
@@ -165,43 +178,56 @@ for (const adapter of ADAPTERS) {
     describe('a store call that is late (R1)', () => {
       it('times out with a clear error, and the next call goes through once the late one is over', async () => {
         const { plugin, box } = probe();
-        let late = 0;
-        const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && late++ === 0 ? 1000 : 0) });
+        const late = gate();
+        let slowNext = false;
+        const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
-        late = 0;
+        slowNext = true;
 
         const stuck = box.ctx!.jobs.get(job.id);
-        const behind = box.ctx!.jobs.list(); // queued behind the late call
-        const t0 = Date.now();
-        const [a, b] = await Promise.allSettled([stuck, behind]);
+        let listed = false;
+        const behind = box.ctx!.jobs.list().finally(() => (listed = true)); // queued behind the late call
+        const results = Promise.allSettled([stuck, behind]);
+        await late.entered;
+        await past(300);
+        await expect(stuck).rejects.toBeInstanceOf(StoreTimeoutError);
+        await realSleep(50);
+        expect(listed).toBe(false); // the caller heard at the deadline, and the next task has not started
+        late.release();
+        const [a, b] = await results;
         expect(a.status).toBe('rejected');
         expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
         expect((a as PromiseRejectedResult).reason.message).toMatch(/did not finish within 300 ms/);
         expect(b.status).toBe('fulfilled');
-        // The caller heard at the deadline. The next task started only when the late call was over.
-        expect(Date.now() - t0).toBeGreaterThanOrEqual(990);
         expect((await box.ctx!.jobs.get(job.id))?.id).toBe(job.id);
       });
 
       it('a task that was given up on cannot write afterwards', async () => {
         const { plugin } = probe();
         // The read takes longer than the deadline, then answers. The task would write next.
+        const late = gate();
         let slowOnce = false;
-        const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && slowOnce ? ((slowOnce = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && slowOnce ? ((slowOnce = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 240 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         slowOnce = true;
 
-        await expect(
+        const given = expect(
           k.jobs.atomic(async (tx) => {
             await tx.get(job.id);
             await tx.setStatus(job.id, 'failed');
           }),
         ).rejects.toBeInstanceOf(StoreTimeoutError);
-        await sleep(1800);
+        await late.entered;
+        await past(240);
+        await given;
+        late.release(); // the read answers now, and the task would write next
+        await k.bus.idle();
         expect((await k.jobs.get(job.id))!.status).toBe('queued');
       });
 
@@ -244,15 +270,21 @@ for (const adapter of ADAPTERS) {
             ctx.on('x.*', (e) => void delivered.push(`${e.type}#${e.seq}`));
           },
         });
+        const late = gate();
         let slowNext = false;
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
         box.ctx!.emit('x.a', null);
         box.ctx!.emit('x.b', null);
+        await late.entered;
+        await past(300);
+        await realSleep(50); // x.b must still be waiting behind the late write
+        expect(delivered).toEqual([]);
+        late.release();
         await k.bus.idle();
-        await sleep(1500);
 
         const log = (await k.bus.replay()).filter((e) => e.type.startsWith('x.')).map((e) => `${e.type}#${e.seq}`);
         // x.a was written late, so it was undone. x.b is the only event, and it is both logged and delivered.
@@ -264,31 +296,47 @@ for (const adapter of ADAPTERS) {
 
       it('D2: a write that was inside the store at the deadline cannot land after a later cancel', async () => {
         const { plugin, box } = probe({ needs: ['jobs.write'] });
+        const late = gate();
         let slowNext = false;
-        const store = slowStore(await adapter.make(), { before: (m) => (m === 'setJobStatus' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { before: (m) => (m === 'setJobStatus' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeTimeoutMs: 300 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         slowNext = true;
         const run = box.ctx!.jobs.setStatus(job.id, 'running');
-        const cancel = box.ctx!.jobs.setStatus(job.id, 'cancelled');
-        const [a, b] = await Promise.allSettled([run, cancel]);
+        let cancelled = false;
+        const cancel = box.ctx!.jobs.setStatus(job.id, 'cancelled').finally(() => (cancelled = true));
+        const results = Promise.allSettled([run, cancel]);
+        await late.entered;
+        await past(300);
+        await expect(run).rejects.toBeInstanceOf(StoreTimeoutError);
+        await realSleep(50);
+        expect(cancelled).toBe(false); // the cancel waits for the late write to be over
+        late.release();
+        const [a, b] = await results;
         expect(a.status).toBe('rejected');
         expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
         expect(b.status).toBe('fulfilled');
-        await sleep(1800);
+        await k.bus.idle();
         expect((await k.jobs.get(job.id))!.status).toBe('cancelled');
         const changes = (await k.history(job.id)).filter((e) => e.type === 'job.status').map((e) => (e.payload as { to: string }).to);
         expect(changes).toEqual(['cancelled']);
       });
 
       it('D3: a create that timed out leaves no job behind, so trying again does not make two', async () => {
+        const late = gate();
         let slowNext = false;
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'createJob' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { after: (m) => (m === 'createJob' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [], store, storeTimeoutMs: 300 });
         await k.start();
         slowNext = true;
-        await expect(k.jobs.create({ repo: '/r', title: 't' })).rejects.toBeInstanceOf(StoreTimeoutError);
+        const timedOut = expect(k.jobs.create({ repo: '/r', title: 't' })).rejects.toBeInstanceOf(StoreTimeoutError);
+        await late.entered;
+        await past(300);
+        await timedOut;
+        late.release();
         expect(await k.jobs.list()).toEqual([]);
         expect(types(await k.bus.replay(), 'job.created')).toEqual([]);
         await k.jobs.create({ repo: '/r', title: 't' });
@@ -298,13 +346,19 @@ for (const adapter of ADAPTERS) {
 
       it('a single write that answers after the deadline is undone, not kept', async () => {
         const { plugin, box } = probe();
+        const late = gate();
         let slowNext = false;
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'setState' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { after: (m) => (m === 'setState' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300 });
         await k.start();
         slowNext = true;
-        await expect(box.ctx!.state.set('offset', 41)).rejects.toBeInstanceOf(StoreTimeoutError);
-        await sleep(1500);
+        const timedOut = expect(box.ctx!.state.set('offset', 41)).rejects.toBeInstanceOf(StoreTimeoutError);
+        await late.entered;
+        await past(300);
+        await timedOut;
+        late.release();
+        await k.bus.idle();
         expect(await box.ctx!.state.get('offset')).toBeUndefined();
       });
 
@@ -329,7 +383,10 @@ for (const adapter of ADAPTERS) {
         const { plugin, box } = probe({ needs: ['jobs.write'], emits: ['demo.x'] });
         const errors: string[] = [];
         let stuck = false;
-        const store = slowStore(await adapter.make(), { hang: (m) => stuck && m === 'getJob' });
+        let entered!: () => void;
+        const inside = new Promise<void>((r) => (entered = r));
+        const store = slowStore(await adapter.make(), { hang: (m) => stuck && m === 'getJob' && (entered(), true) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeTimeoutMs: 240, storeBrokenMs: 960, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
@@ -338,9 +395,10 @@ for (const adapter of ADAPTERS) {
         const waiting = box.ctx!.jobs.setStatus(job.id, 'running'); // would write; queued behind the stuck call
         const events = box.ctx!.jobs.list();
 
-        const outcome = await Promise.race([Promise.allSettled([hung, waiting, events]), sleep(12000).then(() => 'stalled' as const)]);
-        expect(outcome).not.toBe('stalled');
-        const [a, b, c] = outcome as PromiseSettledResult<unknown>[];
+        const results = Promise.allSettled([hung, waiting, events]);
+        await inside;
+        await past(960); // the second bound; a queue that did not give up here would never answer, and the test would time out
+        const [a, b, c] = await results;
         expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
         expect((b as PromiseRejectedResult).reason).toBeInstanceOf(StoreBrokenError);
         expect((c as PromiseRejectedResult).reason).toBeInstanceOf(StoreBrokenError);
@@ -412,12 +470,18 @@ for (const adapter of ADAPTERS) {
             ctx.on('x.*', (e) => void seen.push(e.type));
           },
         });
+        const late = gate();
         let slowNext = false;
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
-        await expect(box.ctx!.emitCommitted('x.lost', null)).rejects.toBeInstanceOf(StoreTimeoutError);
+        const timedOut = expect(box.ctx!.emitCommitted('x.lost', null)).rejects.toBeInstanceOf(StoreTimeoutError);
+        await late.entered;
+        await past(300);
+        await timedOut;
+        late.release();
         await k.bus.idle();
         expect(seen).toEqual([]);
         expect(errors).toEqual([]); // the caller heard; the kernel does not log it a second time
@@ -474,12 +538,14 @@ describe('when the store itself misbehaves', () => {
       },
     });
     const errors: string[] = [];
+    fakeTimers();
     const k = createKernel({ store, plugins: [watch], enabled: ['w'], storeTimeoutMs: 100, storeBrokenMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
     await k.start();
     store.commitDelay = 600; // the COMMIT would land at 600 ms, after the queue broke at 300 ms
-    const created = await k.jobs.create({ repo: '/r', title: 't' }).then(() => 'ok', (e: unknown) => e);
-    expect(created).toBeInstanceOf(StoreBrokenError);
-    await sleep(500);
+    const creating = k.jobs.create({ repo: '/r', title: 't' }).then(() => 'ok', (e: unknown) => e);
+    await past(300);
+    expect(await creating).toBeInstanceOf(StoreBrokenError);
+    await past(300); // the COMMIT is tried now
     const peek = new SqliteStore(path);
     expect(await peek.listJobs()).toEqual([]);
     expect((await peek.eventsAfter()).filter((e) => e.type === 'job.created')).toEqual([]);
@@ -518,26 +584,34 @@ describe('when the store itself misbehaves', () => {
   it('stop() gives up on a store that never finishes closing, says so, and returns', async () => {
     const store = new FaultyStore(tempDb());
     const errors: string[] = [];
+    fakeTimers();
     const k = createKernel({ store, plugins: [], enabled: [], storeCloseMs: 100, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
     await k.start();
     store.hangClose = true;
-    const t0 = Date.now();
-    const stopped = await Promise.race([k.stop().then(() => 'stopped' as const), sleep(3000).then(() => 'hung' as const)]);
-    expect(stopped).toBe('stopped');
-    expect(Date.now() - t0).toBeLessThan(2000);
+    let stopped = false;
+    const stopping = k.stop().then(() => (stopped = true));
+    await realSleep(50);
+    expect(stopped).toBe(false);
+    await past(100); // the close bound and no more: a longer wait would leave stop() pending, and the test would time out
+    await stopping;
     expect(errors.join('\n')).toMatch(/did not close within 100 ms/);
   });
 
   it('names both the task and the store call that never came back', async () => {
     const { plugin, box } = probe();
     let stuck = false;
-    const store = slowStore(new SqliteStore(tempDb()), { hang: (m) => stuck && m === 'getJob' });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const store = slowStore(new SqliteStore(tempDb()), { hang: (m) => stuck && m === 'getJob' && (entered(), true) });
     const errors: string[] = [];
+    fakeTimers();
     const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 180, storeBrokenMs: 540, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
     await k.start();
     stuck = true;
-    await box.ctx!.jobs.get('x').catch(() => {});
-    await sleep(1200);
+    const got = box.ctx!.jobs.get('x').catch(() => {});
+    await inside;
+    await past(540);
+    await got;
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/store call "getJob" \(inside task "jobs"\)/);
   });

@@ -192,12 +192,17 @@ describe('time is linear in the text (review of #136: quadratic backtracking fro
   const SHAPES = ['a.', 'ab-', 'sk-', 'sk-ant-', 'xoxb-', 'eyJ.', 'eyJ-', 'password=', 'API_KEY: ', 'Bearer ', 'Basic  ', 'token ', ':@', 'a:b@', 'a://', 'a://b:', '-----BEGIN A ', 'x'];
   const MB = 1_000_000;
   const BUDGET_MS = 200;
+  /** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+  const cpuNow = (): number => {
+    const u = process.cpuUsage();
+    return (u.user + u.system) / 1000;
+  };
   const bestOf3 = (f: () => unknown) => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
-      const t = performance.now();
+      const t = cpuNow();
       f();
-      best = Math.min(best, performance.now() - t);
+      best = Math.min(best, cpuNow() - t);
     }
     return best;
   };

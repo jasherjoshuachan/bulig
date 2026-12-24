@@ -517,13 +517,18 @@ describe('screen: unicode', () => {
 
 describe('screen: large inputs and odd shapes', () => {
   const MB = 1_000_000;
+  /** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+  const cpuNow = (): number => {
+    const u = process.cpuUsage();
+    return (u.user + u.system) / 1000;
+  };
   /** Best of three, so a busy CI machine or a garbage collection does not flake it; a quadratic scan still fails at once. */
   const bestOf3 = (f: () => unknown) => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
-      const t = performance.now();
+      const t = cpuNow();
       f();
-      best = Math.min(best, performance.now() - t);
+      best = Math.min(best, cpuNow() - t);
     }
     return best;
   };
@@ -576,9 +581,9 @@ describe('screen: large inputs and odd shapes', () => {
     }
     for (const [value, fields, expected] of cases) {
       const heapBefore = process.memoryUsage().heapUsed;
-      const t = performance.now();
+      const t = cpuNow();
       const r = screen(value, { fields });
-      const ms = performance.now() - t;
+      const ms = cpuNow() - t;
       const heapGrowth = process.memoryUsage().heapUsed - heapBefore;
       expect(r.refused || r.flagged).toBe(true);
       expect(r.fields).toEqual(expected);

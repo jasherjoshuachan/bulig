@@ -113,11 +113,14 @@ describe('a kernel with no in-process worker, and one `bulig worker` process', (
 
     expect(prCreates(world.ghLog)).toBe(1);
     expect(serverErr.join('\n')).toBe('');
-    // Every stage ran on the worker: six Claude runs, each started with the login from the file and no secret of Bulig's.
+    // Every stage ran on the worker: six Claude runs, each started with a run token of its own in place of the login from the file
+    // (the worker's credential proxy holds that, ADR 0017 point 6) and no secret of Bulig's.
     const runs = readFileSync(probe, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { oauth: string | null; leaked: string[]; cwdMode: number; readmeMode: number });
     expect(runs).toHaveLength(6);
+    expect(new Set(runs.map((r) => r.oauth)).size).toBe(6);
     for (const r of runs) {
-      expect(r.oauth).toBe(CLAUDE_TOKEN);
+      expect(r.oauth).toMatch(/^bulig-run-[A-Za-z0-9_-]{43}$/);
+      expect(r.oauth).not.toBe(CLAUDE_TOKEN);
       expect(r.leaked).toEqual([]);
       // The folders git made follow the umask: with 0002 the group can write, and nothing stripped it.
       expect(r.cwdMode & 0o020).toBe(0o020);

@@ -19,12 +19,17 @@ const MB = 1_000_000;
 const BUDGET_MS = 200;
 const SHAPES = ['a.', 'ab-', 'a ', 'aaaa', 'sk-', 'eyJ.', 'password=', 'Bearer ', 'token ', 'a://b:', 'pnpm test ', '\u200b', ' \t\n', 'é', '\u{1F600}', 'x'];
 const big = (shape: string) => shape.repeat(Math.ceil(MB / shape.length)).slice(0, MB);
+/** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+const cpuNow = (): number => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
+};
 const bestOf3 = async (f: () => unknown) => {
   let best = Infinity;
   for (let i = 0; i < 3; i++) {
-    const t = performance.now();
+    const t = cpuNow();
     await f();
-    best = Math.min(best, performance.now() - t);
+    best = Math.min(best, cpuNow() - t);
   }
   return best;
 };

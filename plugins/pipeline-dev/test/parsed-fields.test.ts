@@ -36,20 +36,18 @@ const JSON_CONFIG = 'the operator\'s own files or the kernel\'s own store, never
 const EXPECTED: Record<string, Expected> = {
   // The three fields.
   'packages/scope/src/index.ts :: marker-regex :: SCOPE': { n: 1, why: 'SCOPE: parseScopeBlock finds the block head' },
-  'plugins/pipeline-dev/src/decide.ts :: marker-regex :: VERDICT': { n: 1, why: 'VERDICT: parseVerdict' },
+  'packages/text/src/index.ts :: marker-regex :: VERDICT': { n: 1, why: 'VERDICT: parseVerdict' },
   'plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT': { n: 1, why: 'CLAIMS: a "VERDICT: PASS" claim with no test run behind it' },
   'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 4, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
   'plugins/gate-promise/src/promises.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: promise patterns built from fixed pieces, not from text' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseScopeBlock': { n: 1, why: 'SCOPE: the one caller' },
-  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the one caller' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the caller that decides (the Telegram progress line is the other caller, display only)' },
   'plugins/gate-evidence/src/index.ts :: call-with-text :: findClaims': { n: 1, why: 'CLAIMS: the evidence gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: findPromises': { n: 1, why: 'CLAIMS: the promise gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: citedJobs': { n: 1, why: 'CLAIMS: the promise gate, judging an id against live jobs' },
   // Display only.
-  'plugins/channel-telegram/src/index.ts :: marker-regex :: VERDICT': { n: 1, why: 'display only: the progress line after a test or review stage; nothing reads it back' },
-  'plugins/channel-telegram/src/index.ts :: call-with-text :: exec': { n: 1, why: 'display only: the same progress line' },
-  'plugins/channel-telegram/src/index.ts :: method-on-text :: exec': { n: 1, why: 'display only: the same progress line' },
-  'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 4, why: 'display only: a plan or review cut to length for a card or the PR body, as fenced data (ADR 0017 point 3)' },
+  'plugins/channel-telegram/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'display only: the progress line after a test or review stage; nothing reads it back' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 4, why: 'not a decision, only cut to length: the plan and the critique for the next stage\'s prompt, where renderPrompt fences them as data (ADR 0017 point 3), and the plan and the review for the PR body, unfenced, screened by the github plugin before the push' },
   // Markers that are not read from model text.
   'plugins/channel-telegram/src/index.ts :: marker-regex :: (ap|dn)': { n: 1, why: 'the data of a button a person taps, not model text' },
   'plugins/channel-telegram/src/index.ts :: marker-regex :: FAILED': { n: 1, why: 'a reason the github plugin writes ("merge failed:"), not model text' },

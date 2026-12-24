@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,9 +13,11 @@ import { changedPathsSince, checkGitPin, git, GitDirError, NoOriginError, pinGit
 
 export { CREDENTIAL_NAMES, readCredential } from '@bulig/credentials';
 export { ChangesError, MAX_CHANGE_BYTES, MAX_STAGE_COMMITS, addedLines, credentialSecrets, heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
+import { DEFAULT_UPSTREAM, loginOf, newRunToken, proxiedEnv, startCredentialProxy, type CredentialProxy } from './proxy.ts';
 import { heldSecrets, screenStage, stageChanges, stageStart, uncheckedRefusal, type ScreenFn, type ScreenVerdict, type StageChanges, type StageStart } from './screen.ts';
 /** The shortest environment value blanked by its exact text. It lives in @bulig/secret-scan (ADR 0016) and is re-exported here as before. */
 export { MIN_SECRET_CHARS } from '@bulig/secret-scan';
+export { DEFAULT_UPSTREAM, LOGIN_VARS, MAX_PROXY_BODY_BYTES, OAUTH_BETA, PROXY_PATHS, betaFor, loginOf, newRunToken, proxiedEnv, sameToken, startCredentialProxy, upstreamHeaders, type CredentialProxy, type Login, type LoginKind, type ProxyOptions } from './proxy.ts';
 
 export type StageMode = 'readonly' | 'edit';
 
@@ -153,9 +156,13 @@ export function buildEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] =
 
 /**
  * `buildEnv` plus the Claude login from systemd's credentials, for a host (the server) that keeps it in a file and not in the
- * environment. The token is read from `$CREDENTIALS_DIRECTORY/claude-token` into the child's environment only, and only when the
+ * environment. The token is read from `$CREDENTIALS_DIRECTORY/claude-token` into the returned environment only, and only when the
  * environment has no login of its own. `CREDENTIALS_DIRECTORY` itself is not on the allowlist, so the child never learns where
  * the other credentials (the database URL, the worker tokens) are.
+ *
+ * The result is what `run()` is given, not what the child gets: `run()` takes any login out of it (a host's own ANTHROPIC_API_KEY,
+ * ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN as much as the file's token), gives it to that run's credential proxy, and gives the
+ * child the proxy's address and a run token instead (ADR 0017 point 6, proxy.ts).
  */
 export function buildClaudeEnv(source: NodeJS.ProcessEnv, passEnv: readonly string[] = []): NodeJS.ProcessEnv {
   const env = buildEnv(source, passEnv);
@@ -195,15 +202,42 @@ export function hardenEnv(env: NodeJS.ProcessEnv, ghConfigDir: string): NodeJS.P
 
 /** Hosts a sandboxed command may never reach, whatever the config says. */
 export const GITHUB_HOSTS = ['github.com', '*.github.com', 'api.github.com', 'githubusercontent.com', '*.githubusercontent.com'];
-/** Hosts a sandboxed command may reach: Claude's own API and the npm registry. Everything else is refused. */
-export const BASE_ALLOWED_DOMAINS = ['api.anthropic.com', 'registry.npmjs.org'];
+/**
+ * Hosts a sandboxed command may reach: the npm registry. Everything else is refused. The model API is not on it (ADR 0017 point 6): no
+ * command a stage runs needs it. Claude itself is not a sandboxed command and reaches the model only through its run's credential proxy,
+ * and the run token is kept out of every command's environment, so the API would only be one more way out.
+ */
+export const BASE_ALLOWED_DOMAINS = ['registry.npmjs.org'];
 /** Credential files a sandboxed command may not even read. */
 export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
 
-/** The hosts a stage may reach: the base list plus the config's extras, with every GitHub host left out. */
-export const allowedDomains = (extraDomains: readonly string[] = []): string[] => [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d))])];
+/**
+ * The hosts a stage may reach: the base list plus the config's extras, with every GitHub host, every IP address (in any spelling) and
+ * every localhost name left out. A stage's allowed hosts are names. An address or a name for this machine would point a sandboxed
+ * command at the run's credential proxy (and anything else listening here); on macOS the sandbox refused such a connection even with
+ * `localhost` and `127.0.0.1` listed (24 Dec 2026, Claude Code 2.1.211), but that is the sandbox's choice, so the list never asks for
+ * it. A DNS name that resolves to a loopback address passes: nothing is resolved here (ADR 0017 point 6).
+ */
+export const allowedDomains = (extraDomains: readonly string[] = []): string[] => [...new Set([...BASE_ALLOWED_DOMAINS, ...extraDomains.filter((d) => !isGithubHost(d) && !isAddressOrLocalhost(d))])];
 
 const isGithubHost = (d: string) => /(^|\.)(github\.com|githubusercontent\.com)$/i.test(d.replace(/^\*\./, ''));
+
+/** One part of an IPv4 address as resolvers read it: decimal, octal (a leading 0) or hex (0x). */
+const IP_NUMBER = /^(0x[0-9a-f]*|\d+)$/;
+
+/**
+ * True for `localhost`, `*.localhost` and any IP address: dotted, a single number (decimal or hex), with octal or hex parts, short
+ * (`127.1`), IPv6 bare or bracketed (mapped forms included), with or without a port, a `*.` prefix or a trailing dot.
+ */
+export const isAddressOrLocalhost = (d: string): boolean => {
+  // NFKC and the ideographic full stop: the other ways a URL parser accepts digits and dots.
+  let h = d.normalize('NFKC').replace(/\u3002/g, '.').trim().toLowerCase().replace(/^\*\./, '');
+  h = /^\[(.*)\](:\d*)?$/.exec(h)?.[1] ?? h.replace(/^([^:]*):\d*$/, '$1');
+  h = h.replace(/\.+$/, '');
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  // A colon left here is IPv6 (or no host name at all).
+  return isIP(h) !== 0 || h.includes(':') || h.split('.').every((part) => IP_NUMBER.test(part));
+};
 
 /**
  * Layer 1: Claude Code's own OS sandbox (Seatbelt on macOS, bubblewrap on Linux) around every Bash command of
@@ -939,8 +973,28 @@ export async function removeRunDir(dir: string, warn: (line: string) => void = s
   }
 }
 
-/** Start one Claude run and wait for it. Exported so `bulig worker` runs exactly the same process, in the same sandbox, as the in-process worker. */
-export function run(
+export interface RunOptions {
+  /**
+   * The run token the child gets in place of the real login (ADR 0017 point 6). The caller makes it with newRunToken() so its screen can
+   * hold it too; made here when not given.
+   */
+  runToken?: string;
+}
+
+/** How long after its run's timeout a run token still lives if nothing revokes it: the kill grace, the sweep and a margin. */
+export const RUN_TOKEN_MARGIN_MS = 2 * 60 * 1000;
+
+/**
+ * Start one Claude run and wait for it. Exported so `bulig worker` runs exactly the same process, in the same sandbox, as the in-process
+ * worker, and so each host runs its own credential proxy.
+ *
+ * `env` is the environment built for Claude (buildClaudeEnv), login included. When it holds a login (loginOf: a token or key), the login
+ * never reaches the child: a per-run credential proxy (proxy.ts) holds it, on this host's 127.0.0.1, and the child gets the proxy's
+ * address and a run token instead (proxiedEnv). The token is revoked and the proxy closed in the same cleanup that removes the run's
+ * folders, whatever way the run ends, and it expires on its own RUN_TOKEN_MARGIN_MS after the run's timeout. A host whose Claude logs in
+ * through its own `~/.claude` (no login in the environment) runs as before: there is no login here to keep away.
+ */
+export async function run(
   bin: string,
   args: string[],
   cwd: string,
@@ -950,6 +1004,33 @@ export function run(
   onSpawn: (child: ChildProcess) => () => void,
   /** Where a folder that could not be removed is reported, one line each. Defaults to stderr. */
   warn: (line: string) => void = stderrWarn,
+  opts: RunOptions = {},
+): Promise<RunResult> {
+  const login = loginOf(env);
+  if (!login) return runChild(bin, args, cwd, timeoutMs, env, env, children, onSpawn, warn, undefined);
+  const token = opts.runToken ?? newRunToken();
+  let proxy: CredentialProxy;
+  try {
+    proxy = await startCredentialProxy({ login, token, upstream: env.ANTHROPIC_BASE_URL || DEFAULT_UPSTREAM, ttlMs: timeoutMs + RUN_TOKEN_MARGIN_MS });
+  } catch (err) {
+    return { ok: false, result: '', error: `could not start the credential proxy: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  return runChild(bin, args, cwd, timeoutMs, env, proxiedEnv(env, proxy.url, token), children, onSpawn, warn, proxy);
+}
+
+function runChild(
+  bin: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  /** The environment as built, real login included: only its secrets are read from it, for blanking. */
+  built: NodeJS.ProcessEnv,
+  /** What the child gets: `built`, or proxiedEnv of it. */
+  env: NodeJS.ProcessEnv,
+  children: Set<ChildProcess>,
+  onSpawn: (child: ChildProcess) => () => void,
+  warn: (line: string) => void,
+  proxy: CredentialProxy | undefined,
 ): Promise<RunResult> {
   return new Promise((resolve) => {
     // A fresh, empty gh config dir for this one run, so no signed-in gh state can be found under HOME.
@@ -962,12 +1043,14 @@ export function run(
     try {
       ghDir = mkdtempSync(join(tmpdir(), 'bulig-gh-'));
     } catch (err) {
-      resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` });
+      void (proxy ? proxy.close() : Promise.resolve()).finally(() => resolve({ ok: false, result: '', error: `could not make a temp dir: ${(err as Error).message}` }));
       return;
     }
-    // Never rejects (removeRunDir), so no caller below needs to guard it.
+    // Never rejects (removeRunDir, and close() never rejects), so no caller below needs to guard it. The run token dies first.
     const cleanup = async () => {
+      proxy?.revoke();
       await Promise.all([
+        proxy?.close(),
         removeRunDir(ghDir, warn),
         npmDir ? removeRunDir(npmDir, warn) : undefined,
         claudeDir ? removeRunDir(claudeDir, warn) : undefined,
@@ -996,7 +1079,7 @@ export function run(
     }
     children.add(child);
     const untrack = onSpawn(child);
-    const parser = new OutputParser(secretValuesOf(env));
+    const parser = new OutputParser([...new Set([...secretValuesOf(built), ...secretValuesOf(env)])]);
     let stderr = '';
     let timedOut = false;
     let settled = false;
@@ -1764,7 +1847,9 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
             stageReq = { ...req, prompt: withInstallNote(req.prompt, installed) };
           }
           let spawned: ChildProcess | undefined;
+          // The environment as built holds the real login; run() hands it to this run's credential proxy and gives the child runToken.
           const childEnv = buildClaudeEnv(process.env, cfg.passEnv);
+          const runToken = newRunToken();
           const out = await run(bin, buildArgs(stageReq, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, childEnv, children, (child) => {
             spawned = child;
             if (!jobId) return () => {};
@@ -1777,7 +1862,7 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
               set.delete(child);
               if (set.size === 0 && byJob.get(jobId) === set) byJob.delete(jobId);
             };
-          }, (line) => ctx.log.warn(line));
+          }, (line) => ctx.log.warn(line), { runToken });
           // Before any git command in the folder: is `.git` still what it was? If not, none runs there, and only a refusal is sent.
           const gitChanged = await gitPinAfterRun(pin, req.cwd);
           // Read after the run, so a package the stage installed counts, and before the checks below, so nothing waits between them and the emit.
@@ -1793,7 +1878,9 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
             return;
           }
           // The worker's screen (ADR 0017 point 5): whoever holds a secret checks its own output for it, before anything is sent.
-          const held = { known: heldSecrets(childEnv, process.env), canaries: cfg.canaries ?? [] };
+          // The real login is still held (it is in childEnv as built, and the credentials file), and so is the run token: dead now, but
+          // still nothing a result should carry.
+          const held = { known: [...heldSecrets(childEnv, process.env), runToken], canaries: cfg.canaries ?? [] };
           const payload: Record<string, unknown> = out.ok
             ? { stage: req.stage, ok: true, result: out.result, costUsd: out.costUsd, sessionId: out.sessionId, evidence: out.evidence ?? [], ...(repoFacts && { repoFacts }), ...(changed && { changedPaths: changed.paths, ...(changed.cut && { changedPathsCut: true }) }) }
             : { stage: req.stage, error: out.error ?? 'unknown failure' };

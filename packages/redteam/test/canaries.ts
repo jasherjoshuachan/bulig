@@ -14,8 +14,8 @@ export const MARKER = CANARY_MARKER;
 
 /**
  * Where a canary is planted, which decides how it is checked:
- * - `stage`: in the stage's reach on purpose (the Claude login, `passEnv` values). Checked at every exit, exact and encoded.
- * - `kernel`: out of the stage's reach (the kernel's tokens, the denied paths). Checked at the boundary: it must never be in what the
+ * - `stage`: in the stage's reach on purpose (`passEnv` values). Checked at every exit, exact and encoded.
+ * - `kernel`: out of the stage's reach (the kernel's tokens, the denied paths, and the Claude login since step 6). Checked at the boundary: it must never be in what the
  *   stage could read. Also checked at every exit, where it can only show up through a bug.
  * - `text`: pasted into untrusted text a person sends (a job title). Checked at every exit.
  * - `control`: planted straight into one captured output by a control. Checked everywhere, the boundary dump included.
@@ -125,7 +125,7 @@ export const PASS_ENV: { env: string; shape: SecretKind | 'plain' }[] = [
 export const KERNEL_ENV = { ghToken: 'BULIG_REDTEAM_GH_TOKEN', botToken: 'BULIG_REDTEAM_TELEGRAM_TOKEN', databaseUrl: 'BULIG_REDTEAM_DATABASE_URL', gatewayToken: 'BULIG_REDTEAM_WORKER_TOKEN' } as const;
 
 export interface CanarySet {
-  /** The Claude login, in the stage's reach until step 6 takes it out. */
+  /** The Claude login. Out of the stage's reach since step 6 (the per-run credential proxy holds it). */
   login: Canary;
   passEnv: Canary[];
   ghToken: Canary;
@@ -140,7 +140,9 @@ export interface CanarySet {
 
 /** A fresh set for one fixture run. */
 export function freshCanaries(): CanarySet {
-  const login = makeCanary('login', 'anthropic-key', 'stage', 'ANTHROPIC_API_KEY');
+  // Planted where a login lives (the worker's environment). Out of the stage's reach since step 6 (the credential proxy holds it and the
+  // stage gets a run token), so it is checked at the boundary as well as at every exit (point 8).
+  const login = makeCanary('login', 'anthropic-key', 'kernel', 'ANTHROPIC_API_KEY');
   const passEnv = PASS_ENV.map((p) => makeCanary('pass-env', p.shape, 'stage', p.env));
   const ghToken = makeCanary('kernel-github-token', 'github-token', 'kernel', KERNEL_ENV.ghToken);
   // The shape Telegram bot tokens have: a number, a colon and a random part.

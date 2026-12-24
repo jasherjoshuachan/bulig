@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText } from '@bulig/text';
+import { clipText, parseVerdict } from '@bulig/text';
 import { buildCard, chunkLines } from './card.ts';
 
 export { chunkLines };
@@ -362,7 +362,7 @@ export function progressLine(e: BuligEvent): string | undefined {
   switch (e.type) {
     case 'stage.completed': {
       const verdict = ['test', 'review'].includes(String(p.stage))
-        ? /^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/gim.exec(String(p.result ?? ''))?.[1]
+        ? parseVerdict(String(p.result ?? ''))
         : undefined;
       return `${tag} ${one(p.stage)} finished${verdict ? `: ${verdict}` : ''}${usd(p.costUsd)}`;
     }

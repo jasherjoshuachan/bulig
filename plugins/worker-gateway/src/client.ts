@@ -11,6 +11,7 @@ import {
   gitPinBeforeRun,
   heldSecrets,
   installPackages,
+  newRunToken,
   repoFactsOf,
   run,
   screenRun,
@@ -50,8 +51,9 @@ export interface RemoteWorkerOptions {
   /** How long that install may take, in ms. Default 300000. */
   installTimeoutMs?: number | undefined;
   /**
-   * Claude's login token, when it comes from a file and not from the environment. It is put in Claude's environment as
-   * CLAUDE_CODE_OAUTH_TOKEN, after the allowlist, and nowhere else.
+   * Claude's login token, when it comes from a file and not from the environment. It goes to the environment run() is given as
+   * CLAUDE_CODE_OAUTH_TOKEN, after the allowlist; run() hands it to that run's credential proxy on this machine, and Claude itself gets
+   * only a run token (ADR 0017 point 6).
    */
   claudeToken?: string | undefined;
   /** The environment Claude's own is built from. Default process.env. Only the allowlist in the worker plugin reaches it. */
@@ -209,8 +211,11 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
     // THE WORKER'S SCREEN (ADR 0017 point 5): this side holds the Claude login, the passEnv values and the gateway token, and the kernel
     // holds none of them, so this side checks every result for them before it is sent. An exact value, a canary or the marker anywhere
     // in the result or the changes: only a refusal note is sent, with no text and no patch. A shape only: sent, with a flag.
+    // This stage's run token (ADR 0017 point 6): run() starts a credential proxy on this machine that holds the real login, and the
+    // child gets only this token. The screen holds both: the token is dead once the run ends, but no result should carry it.
+    const runToken = newRunToken();
     let held: { known: string[]; canaries: string[] } | undefined;
-    const heldNow = () => (held ??= { known: heldSecrets(claudeEnv(), opts.env ?? process.env, [opts.token, opts.claudeToken]), canaries: opts.canaries ?? [] });
+    const heldNow = () => (held ??= { known: heldSecrets(claudeEnv(), opts.env ?? process.env, [opts.token, opts.claudeToken, runToken]), canaries: opts.canaries ?? [] });
     // The folder's git directory, pinned once the folder is made and before anything runs in it (the review of #157, finding 1).
     let pin: GitPin | undefined;
     /** Set when the stage changed the folder's `.git`: then no git command runs there, and only a refusal is sent. */
@@ -304,6 +309,7 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
           };
         },
         log,
+        { runToken },
       );
       // A stage the kernel took back, or a worker being stopped, says nothing: the kernel has already moved on, or will.
       if (aborted) return;

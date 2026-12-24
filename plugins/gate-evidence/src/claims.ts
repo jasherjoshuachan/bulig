@@ -528,13 +528,75 @@ const words = (s: string) => s.split(/\s+/);
 
 /** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
 const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
+const BUILD_SCRIPT = /^(?:build|typecheck|type-check|lint|check|tsc)$/;
+
+/** The words of one shell segment as the program gets them: quotes and backslashes taken off, cut at a redirect (`--version>/dev/null`). */
+const shellWords = (seg: string): string[] =>
+  (seg.match(/(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>])+/g) ?? []).map((w) =>
+    w.replace(/\\([\s\S])|\$?"((?:\\[\s\S]|[^"\\])*)"|\$?'([^']*)'/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double ?? single ?? ''));
+
+/** What makes npm, pnpm, yarn or bun itself print its version or help. npm also takes one dash, a shortened name, and short flags run together. */
+const MANAGER_PRINTS = /^(?:--?(?:versions?|h(?:elp?)?|usa(?:ge?)?)(?:=(?!false$).*)?|-[adfglnpqsy]*[vhH?][adfglnpqsyvhH?]*)$/;
+/** Flags that make a test or build tool print something and exit 0 without a run, whichever tool it is. */
+const TOOL_PRINTS = /^(?:--(?:version|help|list|list-?[tT]ests|collect-?only|co|dry(?:-?[rR]un)?|no-run|show-?[cC]onfig|print-config|init|listFilesOnly|clear-?[cC]ache)|-list|-[vqsx]*[hV?][vqsx]*)(?:=|$)/;
+/** The same, for flags that mean something else to another tool. */
+const PRINTS_FOR: Record<string, RegExp> = {
+  jest: /^-v$/,
+  eslint: /^(?:-v|--env-info)$/,
+  node: /^(?:-v|--v8-options|--completion-bash)$/,
+  pytest: /^--(?:fixtures(?:-per-test)?|markers|setup-(?:plan|only)|cache-show)(?:=|$)/,
+  go: /^--?(?:n|c|help)$/, // -n prints the commands, -c compiles the tests and stops
+};
+const TOOL = /^(?:vitest|jest|mocha|eslint|tsc|pytest|playwright|node|go|cargo)$/;
+
+/** `vitest list` and `vitest init`: the first word after vitest that is not a flag or a flag's value. `run list` and `-t list` run. */
+function vitestPrints(args: string[]): boolean {
+  if (args.includes('-v') && !args.some((a) => /^(?:run|watch|dev|related|bench)$/.test(a))) return true;
+  for (const [i, a] of args.entries()) {
+    const before = args[i - 1] ?? '';
+    if (a.startsWith('-') || /^(?:-t|--testNamePattern|-r|--root|--dir|--project)$/.test(before)) continue;
+    if (a === 'list' || a === 'init') return true;
+    if (!before.startsWith('-')) return false;
+  }
+  return false;
+}
+/** tsc takes one dash or two and any case. Under `-b`, `-v` is verbose and `-d` is a dry run. */
+function tscPrints(args: string[]): boolean {
+  const flags = args.filter((a) => a.startsWith('-')).map((a) => a.replace(/^--?/, '').toLowerCase());
+  const prints = flags.includes('b') || flags.includes('build') ? /^(?:d|dry|clean|h|help|\?)$/ : /^(?:v|version|h|help|\?|all|init|showconfig|listfilesonly)$/;
+  return flags.some((f) => prints.test(f));
+}
+
 /**
- * A runner told to print something and exit 0 without running a test or a check: its version, its help, a list of the tests, a dry run.
- * A real run that carries one of these words as a value is missed too, which only costs a warning.
+ * Is this runner told to print something and exit 0 without running a test or a check: its version, its help, a list of the tests, a dry run?
+ * npm takes flags for itself up to a bare `--`, and runs the script when it does not know one (`npm test --dry-run` is a real run); what
+ * comes after goes to the script. pnpm, yarn and bun pass on what follows the script's name. What a script does with a flag is not known here, so
+ * `-v` counts as a run, and so does `-h` with a value (`-h localhost`).
+ * A real run that carries one of these flags as a value is missed too: that costs a warning, and in enforce mode a failed stage.
  */
-const NO_RUN = /\s(?:--version|-V|--help|-h|--list|--listTests|-list|--collect-only|--co|--dry-run|--no-run|--showConfig|--print-config|--init)(?=\s|=|$)|\bvitest\s+(?:list|init)(?=\s|$)|\b(?:vitest|tsc|eslint)\s+-v(?=\s|$)|^(?:pnpm|npm|yarn|bun)\s+(?:help|-v)(?=\s|$)/;
+function runsNothing(seg: string): boolean {
+  const args = shellWords(seg);
+  const manager = /^(?:pnpm|npm|yarn|bun)$/.test(args[0] ?? '');
+  const at = args.findIndex((a) => TOOL.test(a) || (manager && (TEST_SCRIPT.test(a) || BUILD_SCRIPT.test(a))));
+  let own = manager ? args.slice(1, Math.max(at, 1)) : [];
+  let rest = args.slice(at + 1);
+  const command = args.slice(1).find((a) => !a.startsWith('-'));
+  const npmScript = args[0] === 'npm' && !args.slice(1, Math.max(at, 1)).some((a) => a === 'exec' || a === 'x');
+  if (args[0] === 'npm') {
+    const end = args.indexOf('--');
+    own = args.slice(1, end < 0 ? args.length : end);
+    if (npmScript) rest = end < 0 ? [] : args.slice(end + 1);
+  }
+  if (own.some((a) => MANAGER_PRINTS.test(a)) || (manager && command === 'help')) return true;
+  const tool = !npmScript && TOOL.test(args[at] ?? '') ? args[at]! : '';
+  if (tool === 'vitest' && vitestPrints(rest)) return true;
+  if (tool === 'tsc' && tscPrints(rest)) return true;
+  const script = manager && !tool;
+  return rest.some((a, i) => (TOOL_PRINTS.test(a) && !(script && a === '-h' && /^[^-]/.test(rest[i + 1] ?? ''))) || PRINTS_FOR[tool]?.test(a));
+}
+
 const isTestSegment = (seg: string): boolean => {
-  if (NO_RUN.test(seg)) return false;
+  if (runsNothing(seg)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
@@ -699,9 +761,9 @@ const testRunUnreadable = (command: string): boolean => statusOf(command, isTest
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
 const isBuildSegment = (seg: string): boolean => {
-  if (NO_RUN.test(seg)) return false;
+  if (runsNothing(seg)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
-  if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
+  if (pkg) return words(pkg[1]!).some((w) => BUILD_SCRIPT.test(w));
   return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
 };
 

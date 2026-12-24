@@ -10,6 +10,7 @@ import {
   evidenceLog,
   evidenceSummary,
   findClaims,
+  buildRunBacks,
   isBuildCommand,
   isTestCommand,
   testRunBacks,
@@ -226,14 +227,51 @@ describe('what counts as a test or build command', () => {
     }
   });
   it('does not take a runner told to print something instead of running', () => {
-    for (const c of ['npm test --version', 'npm test --help', 'npm test -- --help', 'npm test --dry-run', 'npm help test', 'npm -v test', 'vitest --version', 'vitest -v', 'npx vitest list', 'pnpm exec vitest list', 'jest --listTests', 'npx jest --version', 'mocha -V', 'pytest --collect-only', 'pytest --co -q', 'python -m pytest --version', 'go test -list .', 'cargo test --no-run', 'node --test --help']) {
+    // What npm, pnpm, node, vitest, tsc, eslint, playwright and unittest do here was checked by running them (24 Dec 2026). The rest is from their docs.
+    for (const c of [
+      // npm reads its own flags anywhere before a bare `--`, short ones run together too.
+      'npm test --version', 'npm test --versions', 'npm test --help', 'npm test --usage', 'npm test -v', 'npm test -h', 'npm test -H', 'npm test "-?"', 'npm test -sv', 'npm test -help', 'npm test --hel', 'npm run test -v', 'npm run test:db -h localhost', 'npm test --silent -v', 'npm --silent help test', 'npm help test', 'npm -v test', 'pnpm -v test', 'pnpm --silent -h test', 'pnpm help test',
+      // Quotes and redirects do not hide a flag.
+      'npm test "--version"', "npm test '--version'", 'npm test --ver"sion"', 'npm test \\--version', "npm test $'--version'", 'npm test --version>/dev/null', 'npx vitest list>/tmp/x', 'npm test --version</dev/null',
+      // What goes to the package's own script.
+      'npm test -- --help', 'npm test -- --version', 'npm test -- --list', 'npm test -- --dry-run', 'npm test -- -h', 'pnpm test --help', 'pnpm test --list', 'yarn test --version', 'pnpm test -h --silent',
+      'vitest --version', 'vitest -v', 'vitest -vh', 'vitest --root . -v', 'npx vitest list', 'pnpm exec vitest list', 'vitest --root . list', 'vitest --run list', 'vitest --coverage list', 'vitest --clearCache', 'npx vitest run --help', 'npm exec -- vitest list', 'npm --prefix . exec -- vitest -v', 'npm exec playwright test --list',
+      'jest --listTests', 'npx jest --version', 'npx jest -v', 'pnpm exec jest -v', 'jest --showConfig', 'mocha -V', 'mocha --dry-run',
+      'pytest --collect-only', 'pytest --collectonly', 'pytest --co -q', 'pytest --fixtures', 'pytest --setup-plan', 'python -m pytest --version', 'python3 -m unittest -h',
+      'go test -list .', 'go test -n ./...', 'go test -c', 'cargo test --no-run', 'cargo test -- --list', 'node --test --help', 'node --test -v', 'node --test --v8-options', 'npx playwright test "--list"', 'npx playwright test -h a.spec.ts',
+    ]) {
       expect(isTestCommand(c), c).toBe(false);
       expect(testRunBacks(c), c).toBe(false);
     }
-    for (const c of ['tsc --version', 'npx tsc -v', 'tsc --showConfig', 'tsc --init', 'eslint --print-config a.js', 'pnpm build --help', 'cargo build --help']) expect(isBuildCommand(c), c).toBe(false);
-    // Flags that only look like those: these run the tests.
-    for (const c of ['pytest -v', 'go test -v ./...', 'npm test -- --reporter=list', 'npx vitest run list.test.ts', 'npx jest --verbose', 'npm test --version; npm test']) expect(isTestCommand(c), c).toBe(true);
-    expect(isBuildCommand('tsc -p . --listFiles')).toBe(true);
+    for (const c of [
+      'npm run build -v', 'pnpm build --help', 'npm run build -- --dry-run', 'tsc --version', 'npx tsc -v', 'tsc -p . -v', 'tsc -help', 'tsc --showConfig', 'tsc -showconfig', 'tsc --init', 'tsc --all', 'tsc -p . --listFilesOnly',
+      'tsc -b --dry', 'tsc -b -d', 'tsc --build --dry', 'tsc -b --clean', 'eslint --print-config a.js', 'eslint a.js -v', 'eslint --env-info', 'cargo build --help', 'go build -n ./...',
+    ]) {
+      expect(isBuildCommand(c), c).toBe(false);
+      expect(buildRunBacks(c), c).toBe(false);
+    }
+  });
+  it('takes a real run whose flags only look like those', () => {
+    for (const c of [
+      // npm takes a flag it does not know as a setting of its own and runs the script.
+      'npm test --dry-run', 'npm test --list', 'npm test --co', 'npm test --no-run', 'npm test --init', 'npm test -verbose', 'npm test --version=false',
+      'npm test -- -v', 'npm run test:db -- -h localhost', 'pnpm test -v', 'pnpm test:db -h localhost', 'yarn test -v', 'pytest -v', 'go test -v ./...', 'cargo test -v', 'python3 -m unittest -v',
+      'npm test -- --reporter=list', 'npx playwright test --reporter list', 'npx vitest run list.test.ts', 'npx vitest run list', 'npx vitest -t list', 'npx vitest run -v', 'npx jest --verbose', 'npm test --version; npm test',
+      'npx vitest run -t "prints --version and exits"', "npx jest -t 'the --help text'",
+    ]) {
+      expect(isTestCommand(c), c).toBe(true);
+      expect(testRunBacks(c), c).toBe(true);
+    }
+    for (const c of ['npm run build --dry-run', 'tsc -p . --listFiles', 'tsc -b -v', 'tsc -b --verbose', 'tsc -d -p .', 'pnpm build -v', 'npm run build -- --clean', 'npm run lint -- --all', 'eslint . --fix-dry-run']) expect(isBuildCommand(c), c).toBe(true);
+  });
+  it('reads a 1 MB command built to keep the flag scan busy in good time', () => {
+    for (const unit of ['-', '"', "'", '\\"', '"a', "'a", '--version', ' -v', 'vitest --root ', ' list', '$"', '\\', ' -vvvv']) {
+      for (const head of ['npm test ', 'npx vitest ', 'npm test "']) {
+        const t0 = performance.now();
+        isTestCommand(head + unit.repeat(Math.ceil(1024 * 1024 / unit.length)));
+        expect(performance.now() - t0, head + unit).toBeLessThan(20_000);
+      }
+    }
   });
   it('knows builds, typechecks and lints', () => {
     for (const c of ['pnpm build', 'pnpm typecheck', 'npm run lint', 'npx tsc --noEmit', 'tsc -p .', 'eslint .', 'bash scripts/verify.sh']) expect(isBuildCommand(c), c).toBe(true);

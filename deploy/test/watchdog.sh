@@ -193,6 +193,17 @@ if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 41" ] && ! 
 run STUB_EVENTS='C|50|;T|50|;H|worker|canary'
 if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q "WHERE seq > 41 AND at <" "$log/screen-psql"; then ok "and a later new hit alerts"; else bad "after first run: rc $(rc), alerts $(alerts): $(cat "$work/out")"; fi
 reset
+rm -f "$STATE_DIRECTORY/screen"
+mkdir "$STATE_DIRECTORY/screen.new"
+run STUB_EVENTS="$hits"
+if [ "$(rc)" = 3 ] && has "the cursor cannot be saved" && [ "$(screen)" = none ]; then ok "a first run that cannot save its cursor fails loudly"; else bad "unsaved first cursor: rc $(rc), screen $(screen): $(cat "$work/out")"; fi
+rmdir "$STATE_DIRECTORY/screen.new"
+reset
+mkdir "$STATE_DIRECTORY/screen.new"
+run STUB_EVENTS='C|12|;T|12|'
+if [ "$(rc)" = 3 ] && has "the cursor cannot be saved"; then ok "a later run that cannot save its cursor fails loudly"; else bad "unsaved cursor: rc $(rc): $(cat "$work/out")"; fi
+rmdir "$STATE_DIRECTORY/screen.new"
+reset
 run STUB_EVENTS='C|12|;T|12|'
 if [ "$(rc)" = 0 ] && [ "$(alerts)" = 0 ] && [ "$(screen)" = "cursor 12" ]; then ok "no hit: no alert, exit 0, and the cursor moves to what was looked at"; else bad "no hit: rc $(rc), screen $(screen): $(cat "$work/out")"; fi
 run STUB_EVENTS='C|0|;T|12|'

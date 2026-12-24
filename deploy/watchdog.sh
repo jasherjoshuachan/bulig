@@ -184,7 +184,8 @@ UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->
   done <<<"$out"
   if [ "$seen" -eq 0 ]; then
     [ -n "$top" ] || { say "CANARY WATCH FAILED: the newest event cannot be read, so screen hits are not being watched" >&2; return 3; }
-    printf 'cursor %s\n' "$top" >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file"
+    printf 'cursor %s\n' "$top" 2>/dev/null >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file" 2>/dev/null ||
+      { say "CANARY WATCH FAILED: the cursor cannot be saved, so screen hits are not being watched" >&2; return 3; }
     say "canary watch: first run, watching events after $top"
     return 0
   fi
@@ -201,7 +202,8 @@ UNION ALL SELECT DISTINCT 'H', CASE WHEN source = 'worker-gateway' AND payload->
     if ! alert canary "$BULIG_WATCHDOG_LABEL watchdog: CANARY HIT. A screen found a planted canary at: $hit_text. Treat it as a real leak: stop the worker, read the event, rotate (RUNBOOK, Canaries)."; then return 3; fi
     for door in $doors; do kept="${kept}door $door $now"$'\n'; done
   fi
-  printf 'cursor %s\n%s' "$next" "$kept" >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file"
+  printf 'cursor %s\n%s' "$next" "$kept" 2>/dev/null >"$screen_file.new" && mv -f "$screen_file.new" "$screen_file" 2>/dev/null ||
+    { say "CANARY WATCH FAILED: the cursor cannot be saved, so screen hits may alert again or be missed" >&2; return 3; }
   [ -z "$hit_text" ] || { say "CANARY HIT: $hit_text"; return 1; }
   return 0
 }

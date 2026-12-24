@@ -532,7 +532,6 @@ describePg('PostgresStore', () => {
       for (const d of dbs.splice(0)) await d.drop();
     });
 
-    /** Another connection takes an exclusive lock on `table` now and gives it back after `ms`. Resolves when the lock is held. */
     /** Lock a table until `release` is called, so what a test sees before that does not depend on how fast this machine is. */
     const holdLock = async (url: string, table: string) => {
       const c = new pg.Client({ connectionString: url });
@@ -579,7 +578,9 @@ describePg('PostgresStore', () => {
       const behind = k.jobs.create({ repo: '/r', title: 'behind' }).then((job) => ({ job, released })); // a different table, but queued after the late task
       // The caller hears at the deadline, while the lock is still held.
       expect(await late.then(() => 'ok', (e: unknown) => e)).toBeInstanceOf(StoreTimeoutError);
-      await sleep(300); // time for the next task to overtake, if it could
+      // Longer than the next task's own deadline. The connection runs one statement at a time, so a task let go too early would sit behind
+      // the held call and time out here instead of finishing early.
+      await sleep(DEADLINE + 500);
 
       released = true;
       await lock.release();
@@ -642,14 +643,15 @@ describePg('PostgresStore', () => {
       await k.start();
       const job = await k.jobs.create({ repo: '/r', title: 't' });
 
-      sleepy.sleepBeforeNextGetJob = 3;
+      // Longer than two deadlines: a second task let go when the first one timed out would itself time out behind the sleeping call.
+      sleepy.sleepBeforeNextGetJob = 5;
       const t0 = Date.now();
-      const first = box.ctx!.jobs.setStatus(job.id, 'running'); // reads the job first: held for 3 s
+      const first = box.ctx!.jobs.setStatus(job.id, 'running'); // reads the job first: held for 5 s
       const second = box.ctx!.jobs.setStatus(job.id, 'cancelled');
       const [a, b] = await Promise.allSettled([first, second]);
       expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
       expect(b.status).toBe('fulfilled');
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(2_950); // the second waited for the sleeping call
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(4_950); // the second waited for the sleeping call
       expect((await k.jobs.get(job.id))!.status).toBe('cancelled');
       const changes = (await k.history(job.id)).filter((e) => e.type === 'job.status').map((e) => (e.payload as { to: string }).to);
       expect(changes).toEqual(['cancelled']);

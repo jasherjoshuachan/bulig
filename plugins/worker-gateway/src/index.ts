@@ -69,9 +69,9 @@ const msg = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /**
  * The worker endpoint (ADR 0011). The kernel is the only writer; a worker on another machine never sees the database. It asks this
- * plugin for a stage (POST /claim, held open up to claimWaitMs), says it is alive (POST /heartbeat), and hands back what Claude
- * did (POST /result). The plugin turns that into the same events the in-process worker emits, so the rest of the pipeline cannot
- * tell the difference.
+ * plugin for a stage (POST /claim, held open up to claimWaitMs, or until the stage it was picked for is packed), says it is alive
+ * (POST /heartbeat), and hands back what Claude did (POST /result). The plugin turns that into the same events the in-process
+ * worker emits, so the rest of the pipeline cannot tell the difference.
  *
  * Every heartbeat and result is checked against the record: the stage must still be running, as the same attempt, under the same
  * lease generation, and held by the worker that says so. Anything else gets 409 and changes nothing. A worker that is silent for

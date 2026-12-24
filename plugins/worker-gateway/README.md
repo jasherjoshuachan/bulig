@@ -21,7 +21,7 @@ Off by default. Enable it for `bulig serve` only: `"enabled": [..., "worker-gate
 
 JSON over HTTP, `Authorization: Bearer <token>` on every call. A missing or wrong token gets `401` with no body, whatever the path.
 
-- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet.
+- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`, and longer if it has been picked for a stage that is still being packed. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet.
 - `POST /heartbeat {stageId, attempt, generation}` every `heartbeatMs`. `200`, or `409` if the stage is no longer this worker's.
 - `POST /result {stageId, attempt, generation, outcome: "completed"|"failed", output, patch?}`. `200` once written. `409` if stale. A repeat of an accepted result answers `200 {duplicate: true}`.
 

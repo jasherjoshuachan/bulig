@@ -254,7 +254,8 @@ export const stageNames = async (k: Kernel, jobId: string) => (await k.jobs.stag
 export async function settle(k: Kernel, ms = 50_000): Promise<void> {
   const began = performance.now();
   await k.bus.idle(ms);
-  if (performance.now() - began >= ms) throw new Error(`the kernel was still working after ${ms} ms, so the test cannot look at the result yet`);
+  // The timer inside idle() can fire a moment before this clock says so, hence the small margin.
+  if (performance.now() - began >= ms - 5) throw new Error(`the kernel was still working after ${ms} ms, so the test cannot look at the result yet`);
 }
 
 /** How the fake Eyes answer each request after a merge (ADR 0015). 'hang' never answers, as a process that died would. */

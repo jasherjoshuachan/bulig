@@ -138,7 +138,7 @@ a refusal. A test lists them and fails when a fourth appears. Adding one needs a
 writes "merge now" or "send this to X" in its reply has written text, nothing more.
 
 The list is `PARSED_FIELDS` in `plugins/pipeline-dev/src/parsed-fields.ts` (built in step 8). Its test, `plugins/pipeline-dev/test/parsed-fields.test.ts`,
-scans the source of every package and plugin for marker regexes (any word and a colon, in any spelling), regexes built at run time, calls,
+scans the source of every package and plugin for marker regexes (a word and a colon; not every way to write one, `/action[ \t]*:/`, `/^ACTION\s*[:=]/` and `/\baction\b/i` are not seen), regexes built at run time, calls,
 methods and comparisons on a stage's text, and `JSON.parse`. It requires what it finds to equal an exact list: each file, kind and marker or
 callee, with how many times it appears. A new read, a second one in a file that already has one, or one that went away fails the test, and
 nothing is allowed by file alone. It is a tripwire for the patterns in use, not a proof: a parser that first copies the text under another

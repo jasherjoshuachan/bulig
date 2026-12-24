@@ -50,7 +50,12 @@ describe('the Telegram screen blanks what it holds', () => {
     b.d.ctx.emit('stage.failed', { stage: 'build', error: `found ${CANARY} here` }, job.id);
     await until(() => fake.texts(CHAT).some((t) => t.includes('build FAILED')), 'the canary line');
     await until(() => recorded.length > 0, 'the record');
-    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-telegram', { screen: { blanked: true, kinds: ['canary'], fields: [] } }]]);
+    expect(recorded.map((e) => [e.source, e.jobId, e.payload])).toEqual([['channel-telegram', job.id, { screen: { blanked: true, kinds: ['canary'], fields: [] } }]]);
+    // Another job's hit within the same ten minutes is in that job's own history too: here on its approval card.
+    const other = await b.d.ctx.jobs.create({ repo: '/r', title: 'Another job' });
+    b.d.ctx.emit('approval.requested', { jobId: other.id, kind: 'plan', stageId: 's-1', summary: `plan with ${CANARY}`, scope: [] }, other.id);
+    await until(() => recorded.length > 1, 'the second job\'s record');
+    expect(recorded.map((e) => e.jobId)).toEqual([job.id, other.id]);
   });
 
   it('a canary from the config, with no marker in it', async () => {

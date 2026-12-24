@@ -66,8 +66,18 @@ describe('the terminal screen blanks what it holds', () => {
     r.say('stage.failed', { stage: 'test', error: `found ${CANARY} and ${MARKED}` }, r.job.id);
     await r.k.bus.idle();
     const { recorded } = r;
-    expect(recorded.map((e) => [e.source, e.payload])).toEqual([['channel-cli', { screen: { blanked: true, kinds: ['canary', 'canary-marker'], fields: [] } }]]);
+    expect(recorded.map((e) => [e.source, e.jobId, e.payload])).toEqual([['channel-cli', r.job.id, { screen: { blanked: true, kinds: ['canary', 'canary-marker'], fields: [] } }]]);
     expect(JSON.stringify(recorded)).not.toContain(CANARY);
+  });
+
+  it('records each job\'s hit under that job, so `bulig history` shows it, and a hit with no job under none', async () => {
+    const r = await run({}, { canaries: [CANARY] });
+    const other = await r.k.jobs.create({ repo: '/r', title: 'another' });
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` }, r.job.id);
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` }, other.id);
+    r.say('stage.failed', { stage: 'build', error: `found ${CANARY}` });
+    await r.k.bus.idle();
+    expect(r.recorded.map((e) => e.jobId)).toEqual([r.job.id, other.id, undefined]);
   });
 
   it('the canary marker, with the whole value around it, and the line still prints', async () => {

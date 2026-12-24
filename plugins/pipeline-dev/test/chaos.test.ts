@@ -154,7 +154,8 @@ const ADAPTERS: Adapter[] = [
 const story = async (k: Kernel, jobId: string) => (await k.history(jobId)).map((e) => e.type);
 
 for (const adapter of ADAPTERS) {
-  describe.skipIf(adapter.skip)(`chaos: a kernel dies or stalls mid-build, with ${adapter.name}`, () => {
+  // Two kernels, one after the other, and a whole job: 4 to 14 s as a rule, 37 s seen on a busy machine.
+  describe.skipIf(adapter.skip)(`chaos: a kernel dies or stalls mid-build, with ${adapter.name}`, { timeout: 180_000 }, () => {
     const rigFor = async (holder: string, store: Store, github: FakeGithubServer, stall: { build: boolean; release?: () => void }) => {
       const sent: Sent[] = [];
       const errors: string[] = [];

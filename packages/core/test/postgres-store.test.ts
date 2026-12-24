@@ -532,20 +532,19 @@ describePg('PostgresStore', () => {
       for (const d of dbs.splice(0)) await d.drop();
     });
 
-    /** Another connection takes an exclusive lock on `table` now and gives it back after `ms`. Resolves when the lock is held. */
-    const holdLock = async (url: string, table: string, ms: number) => {
+    /** Lock a table until `release` is called, so what a test sees before that does not depend on how fast this machine is. */
+    const holdLock = async (url: string, table: string) => {
       const c = new pg.Client({ connectionString: url });
       c.on('error', () => {});
       await c.connect();
       await c.query('BEGIN');
       await c.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
-      const heldAt = Date.now();
-      const released = sleep(ms).then(async () => {
-        await c.query('COMMIT');
-        await c.end();
-        return Date.now();
-      });
-      return { heldAt, released };
+      return {
+        release: async () => {
+          await c.query('COMMIT');
+          await c.end();
+        },
+      };
     };
     const rows = async <T>(url: string, sql: string): Promise<T[]> => {
       const c = new pg.Client({ connectionString: url });
@@ -564,26 +563,31 @@ describePg('PostgresStore', () => {
       return { db, store };
     };
 
+    // The kernel's ordinary calls (its start, a job made) run under the same deadline as the slow one, so it is far longer than they take.
+    const DEADLINE = 2_000;
+
     it('a write held up past the deadline is rolled back, and the next task waits for it instead of overtaking it', async () => {
       const { db, store } = await setup();
       const { plugin, box } = probe();
-      const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 150, storeBrokenMs: 10_000 });
+      const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: DEADLINE, storeBrokenMs: 60_000 });
       await k.start();
 
-      const lock = await holdLock(db.url, 'plugin_state', 700);
+      const lock = await holdLock(db.url, 'plugin_state');
       const late = box.ctx!.state.set('offset', 41); // the INSERT waits on the server for the lock
-      const behind = k.jobs.create({ repo: '/r', title: 'behind' }); // a different table, but queued after the late task
-      const lateOutcome = await late.then(() => 'ok', (e: unknown) => e);
-      const heardAt = Date.now();
-      expect(lateOutcome).toBeInstanceOf(StoreTimeoutError);
-      expect(heardAt - lock.heldAt).toBeLessThan(500); // the caller heard at the deadline, not when the lock came back
+      let released = false;
+      const behind = k.jobs.create({ repo: '/r', title: 'behind' }).then((job) => ({ job, released })); // a different table, but queued after the late task
+      // The caller hears at the deadline, while the lock is still held.
+      expect(await late.then(() => 'ok', (e: unknown) => e)).toBeInstanceOf(StoreTimeoutError);
+      // Longer than the next task's own deadline. The connection runs one statement at a time, so a task let go too early would sit behind
+      // the held call and time out here instead of finishing early.
+      await sleep(DEADLINE + 500);
 
-      const job = await behind;
-      const releasedAt = await lock.released;
-      // The next task started only once the late call had come back and been rolled back.
-      expect(Date.now()).toBeGreaterThanOrEqual(releasedAt);
-      expect(heardAt - lock.heldAt).toBeLessThan(Date.now() - lock.heldAt);
-      expect(Date.now() - lock.heldAt).toBeGreaterThanOrEqual(650);
+      released = true;
+      await lock.release();
+      // The next task finished only once the late call had come back and been rolled back.
+      const next = await behind;
+      expect(next.released).toBe(true);
+      const { job } = next;
 
       // The late write did not stay.
       expect(await box.ctx!.state.get('offset')).toBeUndefined();
@@ -600,24 +604,24 @@ describePg('PostgresStore', () => {
       const k = kernelWith({
         plugins: [plugin],
         store,
-        storeTimeoutMs: 100,
-        storeBrokenMs: 300,
+        storeTimeoutMs: DEADLINE,
+        storeBrokenMs: DEADLINE + 500,
         logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) },
       });
       await k.start();
 
-      const lock = await holdLock(db.url, 'plugin_state', 1500);
+      const lock = await holdLock(db.url, 'plugin_state');
       const stuck = box.ctx!.state.set('offset', 41);
       const behind = k.jobs.create({ repo: '/r', title: 'behind' });
       const [a, b] = await Promise.allSettled([stuck, behind]);
       expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
       expect((b as PromiseRejectedResult).reason).toBeInstanceOf(StoreBrokenError);
-      expect(Date.now() - lock.heldAt).toBeLessThan(1200); // given up long before the lock came back
+      // Both were given up on while the lock was still held: it is released below.
       await expect(k.jobs.create({ repo: '/r', title: 'later' })).rejects.toBeInstanceOf(StoreBrokenError);
       expect(errors.filter((e) => /record is unusable/.test(e))).toHaveLength(1);
 
       // Let the lock go. The statement the server was holding may now run, but its connection is gone and no COMMIT was sent.
-      await lock.released;
+      await lock.release();
       const gone = async () => (await rows<{ n: number }>(db.url, "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'bulig'"))[0]!.n === 0;
       const end = Date.now() + 5000;
       while (!(await gone()) && Date.now() < end) await sleep(50);
@@ -635,18 +639,19 @@ describePg('PostgresStore', () => {
       const sleepy = await SleepyStore.open(db.url);
       stores.push(sleepy);
       const { plugin, box } = probe({ needs: ['jobs.write'] });
-      const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store: sleepy, storeTimeoutMs: 150, storeBrokenMs: 10_000 });
+      const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store: sleepy, storeTimeoutMs: DEADLINE, storeBrokenMs: 60_000 });
       await k.start();
       const job = await k.jobs.create({ repo: '/r', title: 't' });
 
-      sleepy.sleepBeforeNextGetJob = 0.5;
+      // Longer than two deadlines: a second task let go when the first one timed out would itself time out behind the sleeping call.
+      sleepy.sleepBeforeNextGetJob = 5;
       const t0 = Date.now();
-      const first = box.ctx!.jobs.setStatus(job.id, 'running'); // reads the job first: held for 500 ms
+      const first = box.ctx!.jobs.setStatus(job.id, 'running'); // reads the job first: held for 5 s
       const second = box.ctx!.jobs.setStatus(job.id, 'cancelled');
       const [a, b] = await Promise.allSettled([first, second]);
       expect((a as PromiseRejectedResult).reason).toBeInstanceOf(StoreTimeoutError);
       expect(b.status).toBe('fulfilled');
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(480); // the second waited for the sleeping call
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(4_950); // the second waited for the sleeping call
       expect((await k.jobs.get(job.id))!.status).toBe('cancelled');
       const changes = (await k.history(job.id)).filter((e) => e.type === 'job.status').map((e) => (e.payload as { to: string }).to);
       expect(changes).toEqual(['cancelled']);

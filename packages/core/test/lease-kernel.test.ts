@@ -14,6 +14,10 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // timing at the size that reads well, and `room` stretches all of them by one factor: the ratios, and so what each test proves,
 // do not change. Only tests with a heartbeat under 300 ms need it.
 const room = (ms: number) => ms * 4;
+/** Wait for something the test is about to check, instead of a time it should have happened by. The check after it says what went wrong. */
+const until = async (check: () => boolean) => {
+  for (const end = Date.now() + 20_000; !check() && Date.now() < end; ) await sleep(10);
+};
 
 interface Adapter {
   name: string;
@@ -138,7 +142,7 @@ for (const adapter of ADAPTERS) {
       const store = await adapter.make();
       const lost: string[] = [];
       let refuse = false;
-      const flaky = withLease(store, { renewLease: async (h, g, t) => (refuse ? false : store.renewLease(h, g, t)) });
+      const flaky = withLease(store, { renewLease: async () => !refuse });
       let attempts = 0;
       const shaky: Plugin = {
         manifest: manifest({ name: 'shaky', sdk: '1' }),
@@ -146,11 +150,11 @@ for (const adapter of ADAPTERS) {
           if (attempts++ === 0) throw new Error('first try fails');
         },
       };
-      const { k } = kernelOn(flaky, { plugins: [shaky], enabled: ['shaky'], leaseHolder: 'kernel-a', leaseTtlMs: room(1_000), leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
+      const { k } = kernelOn(flaky, { plugins: [shaky], enabled: ['shaky'], leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
       await expect(k.start()).rejects.toThrow('first try fails');
       await k.start();
       refuse = true;
-      await sleep(room(250));
+      await until(() => lost.length > 0);
       expect(lost).toHaveLength(1);
     });
 
@@ -178,8 +182,8 @@ for (const adapter of ADAPTERS) {
       const store = await adapter.make();
       const lost: string[] = [];
       let refuse = false;
-      const flaky = withLease(store, { renewLease: async (h, g, t) => (refuse ? false : store.renewLease(h, g, t)) });
-      const { k, errors } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: room(1_000), leaseHeartbeatMs: room(60), stopWaitMs: room(100), onLeaseLost: (r) => void lost.push(r) });
+      const flaky = withLease(store, { renewLease: async () => !refuse });
+      const { k, errors } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(60), stopWaitMs: room(100), onLeaseLost: (r) => void lost.push(r) });
       await k.start();
       k.jobs
         .atomic(async () => {
@@ -196,11 +200,11 @@ for (const adapter of ADAPTERS) {
       const store = await adapter.make();
       const lost: string[] = [];
       let refuse = false;
-      const flaky = withLease(store, { renewLease: async (h, g, t) => (refuse ? false : store.renewLease(h, g, t)) });
-      const { k } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: room(1_000), leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
+      const flaky = withLease(store, { renewLease: async () => !refuse });
+      const { k } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
       await k.start();
       refuse = true;
-      await sleep(room(250));
+      await until(() => lost.length > 0);
       expect(lost).toHaveLength(1);
       await k.stop();
       expect(lost).toHaveLength(1);
@@ -236,13 +240,13 @@ for (const adapter of ADAPTERS) {
 
     it('keeps renewing while a long task holds the queue, so the lease does not run out under a healthy kernel', async () => {
       const store = await adapter.make();
-      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: room(800), leaseHeartbeatMs: room(150), storeTimeoutMs: room(5_000) });
+      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: 2_500, leaseHeartbeatMs: 1_000, storeTimeoutMs: room(5_000) });
       await k.start();
       // A task that holds the queue for more than twice the length of the lease.
       const slow = k.jobs.atomic(async () => {
-        await sleep(room(2_000));
+        await sleep(6_500);
       });
-      await sleep(room(1_700)); // twice past the original lease end
+      await sleep(5_500); // twice past the original lease end
       await expect(store.acquireLease('rival', room(300))).rejects.toBeInstanceOf(LeaseHeldError); // the lease is still the kernel's
       await slow;
       expect(errors).toEqual([]);
@@ -254,12 +258,12 @@ for (const adapter of ADAPTERS) {
       const store = await adapter.make();
       const lost: string[] = [];
       let refuse = false;
-      const flaky = withLease(store, { renewLease: async (h, g, t) => (refuse ? false : store.renewLease(h, g, t)) });
-      const { k, errors } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: room(1_000), leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
+      const flaky = withLease(store, { renewLease: async () => !refuse });
+      const { k, errors } = kernelOn(flaky, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
       await k.start();
       await k.jobs.create({ repo: 'r', title: 'before' });
       refuse = true;
-      await sleep(room(200));
+      await until(() => lost.length > 0);
       await expect(k.jobs.create({ repo: 'r', title: 'after' })).rejects.toBeInstanceOf(StoreBrokenError);
       expect(await (await adapter.peek()).listJobs()).toHaveLength(1);
       expect(lost).toHaveLength(1);
@@ -271,12 +275,15 @@ for (const adapter of ADAPTERS) {
       for (const how of ['throws', 'hangs'] as const) {
         const store = await adapter.make();
         const lost: string[] = [];
+        // Only once the kernel is up: a start that took longer than two beats on a busy machine lost its lease and rejected.
+        let up = false;
         const bad = withLease(store, {
-          renewLease: (h, g, t) => (how === 'throws' ? Promise.reject(new Error('connection reset')) : new Promise<boolean>(() => {})),
+          renewLease: async () => (!up ? true : how === 'throws' ? Promise.reject(new Error('connection reset')) : new Promise<boolean>(() => {})),
         });
-        const { k } = kernelOn(bad, { leaseHolder: 'kernel-a', leaseTtlMs: room(1_000), leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
+        const { k } = kernelOn(bad, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(60), onLeaseLost: (r) => void lost.push(r) });
         await k.start();
-        await sleep(room(250));
+        up = true;
+        await until(() => lost.length > 0);
         await expect(k.jobs.create({ repo: 'r', title: 'after' })).rejects.toBeInstanceOf(StoreBrokenError);
         expect(lost[0]).toMatch(how === 'throws' ? /connection reset/ : /did not come back/);
       }
@@ -287,9 +294,10 @@ for (const adapter of ADAPTERS) {
       // The heartbeat is told "renewed" but nothing is renewed, so the lease runs out for real and a rival takes it.
       const liar = withLease(store, { renewLease: async () => true });
       const lost: string[] = [];
-      const { k, errors } = kernelOn(liar, { leaseHolder: 'kernel-a', leaseTtlMs: room(400), leaseHeartbeatMs: room(80), onLeaseLost: (r) => void lost.push(r) });
+      const { k, errors } = kernelOn(liar, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(80), onLeaseLost: (r) => void lost.push(r) });
       await k.start();
-      await sleep(room(600));
+      expect(await store.renewLease('kernel-a', 1, 1)).toBe(true); // ends it now, however long the start took
+      await sleep(room(160)); // two beats that were told "renewed"
       const rival = await adapter.peek();
       const taken = await rival.acquireLease('rival', 60_000);
       expect(taken.generation).toBe(2);
@@ -313,9 +321,10 @@ for (const adapter of ADAPTERS) {
         },
       });
       const lost: string[] = [];
-      const { k } = kernelOn(bothSee, { leaseHolder: 'kernel-a', leaseTtlMs: room(400), leaseHeartbeatMs: room(80), onLeaseLost: (r) => void lost.push(r) });
+      const { k } = kernelOn(bothSee, { leaseHolder: 'kernel-a', leaseTtlMs: 60_000, leaseHeartbeatMs: room(80), onLeaseLost: (r) => void lost.push(r) });
       await k.start();
-      await sleep(room(600)); // the lease runs out behind a renewal that claimed to work
+      expect(await store.renewLease('kernel-a', 1, 1)).toBe(true); // the lease ends behind a renewal that claimed to work
+      await sleep(20);
       const rival = await adapter.peek();
       await rival.acquireLease('rival', 60_000);
       mode = 'late-refusal';
@@ -337,16 +346,16 @@ for (const adapter of ADAPTERS) {
         return real.renewLease(h, g, t);
       };
       const lost: string[] = [];
-      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: room(2_000), leaseHeartbeatMs: room(200), storeTimeoutMs: room(160), storeBrokenMs: room(320), onLeaseLost: (r) => void lost.push(r) });
+      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: 8_000, leaseHeartbeatMs: 1_000, storeTimeoutMs: 2_000, storeBrokenMs: 2_500, onLeaseLost: (r) => void lost.push(r) });
       await k.start();
-      await sleep(room(720));
+      await until(() => renewals > 1);
       expect(renewals).toBeGreaterThan(1); // it is beating
       stuck = true;
       await expect(k.jobs.get('nope')).rejects.toThrow();
-      await sleep(room(1_000));
+      await until(() => errors.length > 0);
       expect(errors.join('\n')).toMatch(/Nothing more will be written/);
       const after = renewals;
-      await sleep(room(1_600));
+      await sleep(3_500); // three beats
       expect(renewals).toBe(after); // the beat stopped with the queue
       expect(lost).toEqual([]); // and this was not a lost lease
     });
@@ -367,14 +376,14 @@ for (const adapter of ADAPTERS) {
       };
       const lost: string[] = [];
       // The queue breaks well inside one heartbeat, so the held renewal is answered by abort() and never by the "stuck" timer.
-      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: room(2_000), leaseHeartbeatMs: room(200), storeTimeoutMs: room(20), storeBrokenMs: room(40), onLeaseLost: (r) => void lost.push(r) });
+      const { k, errors } = kernelOn(store, { leaseHolder: 'kernel-a', leaseTtlMs: 20_000, leaseHeartbeatMs: 4_000, storeTimeoutMs: 1_000, storeBrokenMs: 1_200, onLeaseLost: (r) => void lost.push(r) });
       await k.start();
       trap = true;
-      for (let i = 0; i < 200 && !reject; i++) await sleep(room(5));
+      await until(() => reject !== undefined);
       expect(reject).toBeDefined(); // a renewal is in flight, held
       stuck = true;
       await expect(k.jobs.get('nope')).rejects.toThrow();
-      await sleep(room(100));
+      await until(() => errors.length > 0);
       expect(errors.join('\n')).toMatch(/Nothing more will be written/);
       expect(lost).toEqual([]);
     });

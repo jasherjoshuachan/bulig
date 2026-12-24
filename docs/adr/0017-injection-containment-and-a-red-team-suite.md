@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test) and 9 (a target repo's own files off by default) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test) and 9 (a target repo's own files off by default) are built; step 10 (production canaries in the deploy kit) is built, and the release that plants them still needs Jasher's yes; the other steps are not yet.
 
 ## Context
 
@@ -544,7 +544,11 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
      a linked worktree, and the check does not read it. Keep write rules out of it, or run 2.1.246 or newer.
    - The repository's other files are still read with Read and Grep, as before; that is untrusted input 2.
    - None of this is proven on Linux.
-10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes).
+10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes). Built: the
+    release makes two random marker-carrying values once (`/etc/bulig/canaries`, root only), puts one in the worker's environment, the
+    worker writes the other into its home folder, both units add them to the canary list from the `canaries` credential, `health.sh`
+    reports them present or absent, and the watchdog alerts on a recorded `canary` or `canary-marker` hit, naming the door and kinds. The
+    Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only, `blanked: true`: the message was sent with the value blanked, not refused) so there is something to read. Not released.
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
     prompt injection row.
 

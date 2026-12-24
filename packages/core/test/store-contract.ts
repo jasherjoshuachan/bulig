@@ -437,12 +437,18 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
 
       it('renews only for the current holder and generation, and a renewal moves the end out', async () => {
         const { store } = await fresh();
-        const a = await store.acquireLease('a', TTL);
-        expect(await store.renewLease('a', a.generation + 1, 60_000)).toBe(false);
-        expect(await store.renewLease('b', a.generation, 60_000)).toBe(false);
-        expect(await store.renewLease('a', a.generation, 60_000)).toBe(true);
-        await sleep(SHORT_WAIT); // would have run out without the renewal
-        await expect(store.acquireLease('b', 60_000)).rejects.toBeInstanceOf(LeaseHeldError);
+        // A long first lease, and the new end read from what a refused holder is told: nothing here races the clock.
+        const a = await store.acquireLease('a', 60_000);
+        expect(await store.renewLease('a', a.generation + 1, 600_000)).toBe(false);
+        expect(await store.renewLease('b', a.generation, 600_000)).toBe(false);
+        const end = async () => {
+          const held = await store.acquireLease('b', 60_000).catch((e: unknown) => e);
+          expect(held).toBeInstanceOf(LeaseHeldError);
+          return (held as LeaseHeldError).expiresAt!.getTime();
+        };
+        const before = await end();
+        expect(await store.renewLease('a', a.generation, 600_000)).toBe(true);
+        expect((await end()) - before).toBeGreaterThan(500_000);
       });
 
       it('lets the next holder in at once after a release, and the number still goes up', async () => {
@@ -504,8 +510,12 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
     });
 
     describe('claims (ADR 0010)', () => {
-      const TTL = 250; // long enough that a slow moment on a busy machine does not end it early, short enough to wait out
-      const SHORT_WAIT = TTL + 150;
+      const TTL = 60_000; // far longer than any stall: a test ends its lease itself, with runOut
+      /** End a lease now: renew it for 1 ms and let that pass. */
+      const runOut = async (store: Store, holder: string, generation: number) => {
+        expect(await store.renewLease(holder, generation, 1)).toBe(true);
+        await sleep(50);
+      };
       /** Run `fn` as a task of a queue fenced with this lease, the way the kernel does. */
       const fenced = (store: Store, holder: string, generation: number) => {
         const queue = new StoreQueue(store);
@@ -547,7 +557,7 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
         const job = await store.createJob({ repo: 'r', title: 't' });
         const one = (await store.acquireLease('a', TTL)).generation;
         const old = await fenced(store, 'a', one).run('start', (tx) => tx.startStage(job.id, 'build'));
-        await new Promise((r) => setTimeout(r, SHORT_WAIT));
+        await runOut(store, 'a', one);
         const two = (await store.acquireLease('b', 60_000)).generation;
         expect(two).toBeGreaterThan(one);
         const next = await fenced(store, 'b', two).run('start', (tx) => tx.startStage(job.id, 'build'));
@@ -591,7 +601,7 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
         const a = await store.acquireLease('a', TTL);
         const job = await store.createJob({ repo: 'r', title: 't' });
         const old = await fenced(store, 'a', a.generation).run('start', (tx) => tx.startStage(job.id, 'build'));
-        await sleep(SHORT_WAIT);
+        await runOut(store, 'a', a.generation);
         const b = await store.acquireLease('b', 60_000);
         const taken = await fenced(store, 'b', b.generation).run('take over', (tx) => tx.startStage(job.id, 'build'));
         expect(taken.attempt).toBe(2);
@@ -608,7 +618,7 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
         const a = await store.acquireLease('a', TTL);
         const job = await store.createJob({ repo: 'r', title: 't' });
         const old = await fenced(store, 'a', a.generation).run('start', (tx) => tx.startStage(job.id, 'build'));
-        await sleep(SHORT_WAIT);
+        await runOut(store, 'a', a.generation);
         const b = await store.acquireLease('b', 60_000);
         const next = await fenced(store, 'b', b.generation).run('take over', (tx) => tx.startStage(job.id, 'build'));
         // A late finish for attempt 1 that got past the lease check (it is not fenced here) still bounces off the claim.
@@ -624,7 +634,7 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
         const a = await store.acquireLease('a', TTL);
         const job = await store.createJob({ repo: 'r', title: 't' });
         const left = await fenced(store, 'a', a.generation).run('start', (tx) => tx.startStage(job.id, 'build'));
-        await sleep(SHORT_WAIT);
+        await runOut(store, 'a', a.generation);
         const b = await store.acquireLease('b', 60_000);
         const closed = await fenced(store, 'b', b.generation).run('close', (tx) => tx.finishStage(left.id, 'failed', { interrupted: true }));
         expect(closed.status).toBe('failed');
@@ -660,7 +670,7 @@ export function describeStoreContract(name: string, make: () => Promise<StoreHan
         const a = await store.acquireLease('a', TTL);
         const queue = fenced(store, 'a', a.generation);
         await queue.run('before', (tx) => tx.createJob({ repo: 'r', title: 'ok while it holds the lease' }));
-        await sleep(SHORT_WAIT);
+        await runOut(store, 'a', a.generation);
         await store.acquireLease('b', 60_000);
         const late = queue.run('late', (tx) => tx.createJob({ repo: 'r', title: 'late' }));
         await expect(late).rejects.toBeInstanceOf(StoreBrokenError);

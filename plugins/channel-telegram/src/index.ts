@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
-import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText, parseVerdict } from '@bulig/text';
 import { buildCard, chunkLines } from './card.ts';
 
@@ -450,7 +450,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
       subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT],
-      emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested'],
+      emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
 
@@ -493,8 +493,22 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // ADR 0017 point 5, the output door: what this side holds is the bot token, the kernel's canaries and the canary marker. A hit is
       // blanked in place, so the message still goes out and the person sees that something was held back. Never logged: only that it was.
       const heldHere: BlankOptions = { known: [token], canaries: (canaries as string[] | undefined) ?? [] };
-      /** The text with every hit blanked, not yet cut. */
-      const blankText = (text: string): string => {
+      // A blanked canary is recorded as kinds only, so the watchdog can page (ADR 0017, Decision 5). The same kinds for the same
+      // job again within ten minutes are not recorded: one card is screened field by field and sent again.
+      const recorded = new Map<string, number>();
+      const record = (text: string, jobId: string | undefined) => {
+        try {
+          const kinds = canaryKindsIn(text, heldHere.canaries);
+          const key = `${jobId ?? ''} ${kinds.join(',')}`;
+          if (!kinds.length || Date.now() - (recorded.get(key) ?? 0) < 600_000) return;
+          ctx.emit('output.screened', { screen: { blanked: true, kinds, fields: [] } }, jobId || undefined);
+          recorded.set(key, Date.now());
+        } catch {
+          ctx.log.warn('channel-telegram: a blanked canary could not be recorded');
+        }
+      };
+      /** The text with every hit blanked, not yet cut. `jobId` is the job the text is about, if any: a hit is recorded under it. */
+      const blankText = (text: string, jobId?: string): string => {
         if (options.screen === false) return text;
         let r: BlankResult;
         try {
@@ -504,12 +518,13 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           r = { text: UNCHECKED_TEXT, blanked: true, unchecked: true };
         }
         if (r.blanked) ctx.log.warn(r.unchecked ? 'channel-telegram: the screen could not check an outgoing message, so it was held back whole' : 'channel-telegram: blanked a held value in an outgoing message');
+        if (r.blanked && !r.unchecked) record(text, jobId);
         return r.text;
       };
       /** Every string of a payload blanked whole, before any field is cut to fit a line (a cut inside a value would leave a piece). */
-      const blankAll = <T,>(v: T): T => mapStrings(v, blankText);
+      const blankAll = <T,>(v: T, jobId?: string): T => mapStrings(v, (t) => blankText(t, jobId));
       /** The last screen, on the finished message, then the cut to fit. */
-      const shown = (text: string): string => clip(blankText(text));
+      const shown = (text: string, jobId?: string): string => clip(blankText(text, jobId));
 
       const sleep = options.sleep ?? defaultSleep;
       const base = {
@@ -549,7 +564,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
       const sayJob = (jobId: string | undefined, text: string, extra: Record<string, unknown> = {}) =>
         later(async () => {
-          for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: shown(text), ...extra });
+          for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: shown(text, jobId), ...extra });
         });
 
       drain = async () => {
@@ -569,14 +584,14 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (!wait) return;
           clearTimeout(wait.timer);
           memoryWaits.delete(p.ref as string);
-          say([wait.chat], memoryReply(e.type, blankAll(p), wait.asked));
+          say([wait.chat], memoryReply(e.type, blankAll(p, e.jobId), wait.asked));
         });
       }
 
       // A monitor check changed state (ADR 0016 point 7): one short line to every allowed chat. Believed only from the monitor plugin.
       ctx.on(MONITOR_EVENT, (e) => {
         if (e.source !== MONITOR_PLUGIN) return;
-        const line = monitorLine(blankAll(e.payload));
+        const line = monitorLine(blankAll(e.payload, e.jobId));
         if (line) say(allowed, line);
         else ctx.log.warn('channel-telegram: a monitor.changed event did not have the shape the monitor gives it, so it was not posted');
       });
@@ -585,7 +600,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         ctx.on(pattern, (e) => {
           if (e.type === 'kernel.started') return queueResend();
           if (e.type === 'approval.requested') return askForApproval(e);
-          const line = progressLine({ ...e, payload: blankAll(e.payload) });
+          const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
           if (line) sayJob(e.jobId, line);
         });
       }
@@ -624,7 +639,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
        * that did not is logged, and the card is sent again later (see resendCards), to every chat.
        */
       async function deliverCard(jobId: string, raw: Record<string, unknown>): Promise<boolean> {
-        const p = blankAll(raw);
+        const p = blankAll(raw, jobId);
         const kind = String(p.kind);
         const stageId = String(p.stageId);
         const buttons = {
@@ -646,7 +661,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           // Every piece but the last goes without buttons. If one fails to send, the buttons are withheld in that chat: a job must not be
           // approvable when the approver could not see what it may change.
           try {
-            for (const [i, piece] of pieces.slice(0, -1).entries()) await api.call('sendMessage', { chat_id, text: shown(label(piece, i)) });
+            for (const [i, piece] of pieces.slice(0, -1).entries()) await api.call('sendMessage', { chat_id, text: shown(label(piece, i), jobId) });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: part of the approval card did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
@@ -656,7 +671,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             continue;
           }
           try {
-            await api.call('sendMessage', { chat_id, text: shown(label(pieces[pieces.length - 1]!, pieces.length - 1)), ...buttons });
+            await api.call('sendMessage', { chat_id, text: shown(label(pieces[pieces.length - 1]!, pieces.length - 1), jobId), ...buttons });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
@@ -753,7 +768,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
       const jobLine = async (j: Job): Promise<string> => {
         const wait = await waitingFor(j);
-        return `${short(j.id)}  ${aliasOf(j.repo)}  ${human(j.status)}  ${ago(now() - Date.parse(j.createdAt))}  ${one(blankText(j.title), 80)}${wait ? `\n    waiting for your ${wait}` : ''}`;
+        return `${short(j.id)}  ${aliasOf(j.repo)}  ${human(j.status)}  ${ago(now() - Date.parse(j.createdAt))}  ${one(blankText(j.title, j.id), 80)}${wait ? `\n    waiting for your ${wait}` : ''}`;
       };
 
       function stageLine(s: Stage): string {
@@ -844,7 +859,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         try {
           const job = await createFor(chat, { repo, title, ...(body && { body }) });
           await ctx.state.set(`chat:${job.id}`, chat);
-          say([chat], `Job ${short(job.id)} started: ${title}\nRepo ${alias}. Send /status ${short(job.id)} any time.`);
+          say([chat], `Job ${short(job.id)} started: ${blankText(title, job.id)}\nRepo ${alias}. Send /status ${short(job.id)} any time.`);
         } catch (err) {
           say([chat], `Could not start the job: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -861,9 +876,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const job = await findJob(chat, arg);
         if (typeof job === 'string') return say([chat], job);
         const waiting = await waitingFor(job);
-        const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(blankText(job.title), 200), job.repo];
+        const lines = [`${short(job.id)}  ${human(job.status)}  ${ago(now() - Date.parse(job.createdAt))}`, one(blankText(job.title, job.id), 200), job.repo];
         if (waiting) lines.push(`Waiting for your ${waiting}.`);
-        const eyes = eyesOutcome(blankAll(await ctx.jobs.stages(job.id)));
+        const eyes = eyesOutcome(blankAll(await ctx.jobs.stages(job.id), job.id));
         if (eyes) lines.push(eyes);
         say([chat], lines.join('\n'));
         // A person who cannot find the card gets it again here, with buttons for the stage that is open now.
@@ -883,7 +898,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const job = await findJob(chat, arg);
         if (typeof job === 'string') return say([chat], job);
         const stages = await ctx.jobs.stages(job.id);
-        say([chat], [`${short(job.id)}  ${human(job.status)}  ${job.title}`, ...stages.map(stageLine)].join('\n'));
+        say([chat], [`${short(job.id)}  ${human(job.status)}  ${blankText(job.title, job.id)}`, ...stages.map(stageLine)].join('\n'));
       }
 
       async function cancel(chat: number, arg: string): Promise<void> {
@@ -978,7 +993,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const earlier = (await Promise.all(((await ctx.state.get<string[]>(`retries:${old.id}`)) ?? []).map((id) => ctx.jobs.get(id)))).filter((j): j is Job => !!j);
         const blocking = earlier.reverse().find((j) => j.status !== 'failed' && j.status !== 'cancelled');
         if (blocking) return say([chat], `Job ${short(blocking.id)} already retried this one and is ${human(blocking.status)}. Use /status ${short(blocking.id)}.`);
-        if (!existsSync(old.repo)) return say([chat], `The repo for job ${short(old.id)} is not on this machine any more: ${one(blankText(old.repo), 200)}`);
+        if (!existsSync(old.repo)) return say([chat], `The repo for job ${short(old.id)} is not on this machine any more: ${one(blankText(old.repo, old.id), 200)}`);
         try {
           // Written before the job exists, so a crash between creating it and saving its link can be found and healed (see adoptUnlinkedRetry).
           await ctx.state.set(`retry-pending:${old.id}`, { at: new Date().toISOString(), chat });
@@ -996,7 +1011,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             throw err;
           }
           await linkRetry(job.id, old.id, chat);
-          say([chat], `Job ${short(job.id)} started from ${short(old.id)}: ${one(blankText(old.title), 200)}\nRepo ${aliasOf(old.repo)}. It will plan first and ask for your plan approval.`);
+          say([chat], `Job ${short(job.id)} started from ${short(old.id)}: ${one(blankText(old.title, old.id), 200)}\nRepo ${aliasOf(old.repo)}. It will plan first and ask for your plan approval.`);
         } catch (err) {
           say([chat], `Could not start the job: ${err instanceof Error ? err.message : String(err)}`);
         }

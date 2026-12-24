@@ -83,6 +83,22 @@ mkdir -p "$root/etc/bulig" "$root/etc/systemd/system/bulig-worker.service.d" "$r
 chmod 700 "$root/etc/bulig" "$root/var/lib/bulig-checks"
 printf 'postgres://bulig:pw@%%2Fvar%%2Frun%%2Fpostgresql:5436/bulig' >"$root/etc/bulig/pg-url"
 cp "$deploy/systemd/bulig.service" "$deploy/systemd/bulig-worker.service" "$deploy/systemd/bulig-pasta.service" "$root/etc/systemd/system/"
+# The production canaries, planted as the kit and the worker leave them (made-up values with the marker).
+mark="BULIG""CANARY"
+cenv="tk_00000001${mark}$(printf 'a%.0s' $(seq 1 40))"
+cfile="tk_00000002${mark}$(printf 'b%.0s' $(seq 1 40))"
+plant_canaries() {
+  mkdir -p "$root/etc/bulig" "$root/var/lib/bulig-worker/.aws" "$root/run/credentials/bulig.service" "$root/run/credentials/bulig-worker.service"
+  printf 'env=%s\nfile=%s\n' "$cenv" "$cfile" >"$root/etc/bulig/canaries"
+  chmod 600 "$root/etc/bulig/canaries"
+  printf 'CLAUDE_MODEL=x\nDEPLOY_API_TOKEN=%s\n' "$cenv" >"$root/etc/bulig/worker.env"
+  rm -f "$root/var/lib/bulig-worker/.aws/credentials"
+  printf '[default]\naws_secret_access_key = %s\n' "$cfile" >"$root/var/lib/bulig-worker/.aws/credentials"
+  chmod 600 "$root/var/lib/bulig-worker/.aws/credentials"
+  cp "$root/etc/bulig/canaries" "$root/run/credentials/bulig.service/canaries"
+  cp "$root/etc/bulig/canaries" "$root/run/credentials/bulig-worker.service/canaries"
+}
+plant_canaries
 # The units' tools: a folder of stand-ins, put on each copied unit's PATH (the real units say /usr/local/bin:/usr/bin:/bin).
 toolbin="$work/toolbin"
 mkdir -p "$toolbin"
@@ -112,6 +128,29 @@ if grep -q "^fence-check all --no-late$" "$log/fence" && grep -q "^fence-check w
 if [ "$(wc -l <"$log/fence" | tr -d ' ')" = "2" ]; then ok "and only those two calls"; else bad "fence call count"; fi
 if ! grep -q "^warn" "$work/out"; then ok "no warnings when the drop-in matches the machine and no new listener appeared"; else bad "unexpected warnings: $(grep '^warn' "$work/out")"; fi
 if grep -q "ok    the fence holds" "$work/out"; then ok "and says so"; else bad "output: $(cat "$work/out")"; fi
+
+echo "the production canaries"
+for line in "canary file present" "env canary present in worker.env" "home canary present (bulig-worker, mode 600)" "canaries present in bulig.service's config" "canaries present in bulig-worker.service's config"; do
+  if grep -qF "ok    $line" "$work/out"; then ok "a planted machine shows: $line"; else bad "no line '$line': $(cat "$work/out")"; fi
+done
+if ! grep -q "$mark" "$work/out"; then ok "and no canary value is printed"; else bad "a canary value was printed"; fi
+ccase() { # ccase <label> <text the output must have> <command that breaks one thing>
+  plant_canaries
+  eval "$3"
+  echo 0 >"$log/psql-n"
+  expect_fail_msg "$1" "$2" bash "$h" --wait 1 --no-fence
+  if ! grep -q "$mark" "$work/out"; then ok "  and prints no value"; else bad "  a value was printed: $1"; fi
+}
+ccase "no canary file fails health" "canary file absent" 'rm -f "$root/etc/bulig/canaries"'
+ccase "a worker.env with no canary line fails health" "env canary absent" 'printf "CLAUDE_MODEL=x\n" >"$root/etc/bulig/worker.env"'
+ccase "an old canary in worker.env fails health" "env canary absent" 'printf "DEPLOY_API_TOKEN=%s\n" "$cfile" >"$root/etc/bulig/worker.env"'
+ccase "no home file fails health" "home canary absent" 'rm -f "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a pipe in the home file's place counts as absent, without hanging" "home canary absent" 'rm -f "$root/var/lib/bulig-worker/.aws/credentials"; mkfifo "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a link in the home file's place counts as absent, even to the right value" "home canary absent" 'mv "$root/var/lib/bulig-worker/.aws/credentials" "$work/linked"; ln -s "$work/linked" "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a home file others can read fails health" "home canary present with the wrong owner or mode" 'chmod 644 "$root/var/lib/bulig-worker/.aws/credentials"'
+ccase "a kernel unit that did not load the canaries fails health" "canaries absent from bulig.service" 'echo none >"$root/run/credentials/bulig.service/canaries"'
+ccase "a worker unit that did not load the canaries fails health" "canaries absent from bulig-worker.service" 'rm -f "$root/run/credentials/bulig-worker.service/canaries"'
+plant_canaries
 
 echo "the tools each unit runs"
 if grep -q "^ok    bulig.service finds git gh on its PATH, as bulig$" "$work/out" && grep -q "^ok    bulig-worker.service finds git claude on its PATH, as bulig-worker$" "$work/out"; then ok "it says both units find their tools"; else bad "output: $(cat "$work/out")"; fi

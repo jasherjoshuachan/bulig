@@ -242,15 +242,19 @@ for (const adapter of ADAPTERS) {
             ctx.on('x.*', (e) => void delivered.push(e.type));
           },
         });
+        const late = gate();
         let slowNext = false;
         // The write of x.lost reaches the store and then answers late: past the deadline.
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), 900) : 0) });
+        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
-        const lost = box.ctx!.emit('x.lost', null);
-        void lost;
+        box.ctx!.emit('x.lost', null);
         box.ctx!.emit('x.kept', null);
+        await late.entered;
+        await past(300);
+        late.release();
         await k.bus.idle();
         expect(delivered).toEqual(['x.kept']);
         expect(types(await k.bus.replay(), 'x.')).toEqual(['x.kept']);

@@ -248,8 +248,17 @@ export const openApproval = async (k: Kernel, jobId: string): Promise<string | u
 export const types = async (k: Kernel, jobId: string) => (await k.history(jobId)).map((e) => e.type);
 export const stageNames = async (k: Kernel, jobId: string) => (await k.jobs.stages(jobId)).map((s) => `${s.name}:${s.status}`);
 
-/** Wait until every handler has finished. Plugin job calls are async, so the pipeline needs a few ticks to come to rest after a trigger. */
-export const settle = (k: Kernel): Promise<void> => k.bus.idle();
+/**
+ * Wait until every handler has finished. Plugin job calls are async, so the pipeline needs a few ticks to come to rest after a trigger.
+ * `bus.idle()` returns without a word when its time is up (10 s by default), which on a busy machine left a test looking at a job that was
+ * still moving. So this waits far longer than the work takes, and says so if even that was not enough.
+ */
+export async function settle(k: Kernel, ms = 50_000): Promise<void> {
+  const began = performance.now();
+  await k.bus.idle(ms);
+  // The timer inside idle() can fire a moment before this clock says so, hence the small margin.
+  if (performance.now() - began >= ms - 5) throw new Error(`the kernel was still working after ${ms} ms, so the test cannot look at the result yet`);
+}
 
 /** How the fake Eyes answer each request after a merge (ADR 0015). 'hang' never answers, as a process that died would. */
 export interface EyesBehaviour {

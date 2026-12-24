@@ -78,6 +78,37 @@ export const canariesOf = (c: Record<string, unknown> | undefined, plugin: strin
   return v as string[];
 };
 
+/**
+ * The production canaries (ADR 0017, Decision 5) a systemd unit was given as the credential `canaries`: two lines, `env=<value>` (the one
+ * planted in the worker's environment) and `file=<value>` (the one planted in the worker's home). No credential, or the unit's default
+ * `none`, is no canaries. Anything else that is not those lines stops the start, naming the line and never the value.
+ */
+export function credentialCanaries(env: Record<string, string | undefined>): { env?: string; file?: string; all: string[] } {
+  const dir = env.CREDENTIALS_DIRECTORY;
+  if (!dir) return { all: [] };
+  let text: string;
+  try {
+    text = readFileSync(join(dir, 'canaries'), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { all: [] };
+    throw new ConfigError(`the canaries credential cannot be read (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}).`);
+  }
+  if (text.trim() === 'none') return { all: [] };
+  const out: { env?: string; file?: string } = {};
+  text.split('\n').forEach((line, i) => {
+    if (line.trim() === '' || line.startsWith('#')) return;
+    const m = /^(env|file)=(\S+)$/.exec(line);
+    if (!m || [...m[2]!].length < MIN_SCREEN_CHARS) {
+      throw new ConfigError(`the canaries credential: line ${i + 1} is not env=<value> or file=<value> with at least ${MIN_SCREEN_CHARS} characters.`);
+    }
+    out[m[1] as 'env' | 'file'] = m[2]!;
+  });
+  const all = [out.env, out.file].filter((v): v is string => v !== undefined);
+  // An empty file would switch both canaries off without a word.
+  if (all.length === 0) throw new ConfigError('the canaries credential holds no canary. Make it again, or remove it.');
+  return { ...out, all };
+}
+
 export const defaultDbPath = (home: string) => join(home, '.bulig', 'bulig.sqlite');
 
 /**
@@ -156,6 +187,13 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
   const shipped: readonly string[] = [...BUILTIN_PLUGINS, ...OPT_IN_PLUGINS, ...SERVER_PLUGINS];
   const unknown = enabled.filter((n) => !shipped.includes(n));
   if (unknown.length) throw new ConfigError(`Config enables plugins this CLI does not ship: ${unknown.join(', ')}`);
+  // The canaries the unit was given join the list the config writes under worker-claude-code, the one every door is given a copy of.
+  const planted = credentialCanaries(env).all;
+  let pluginConfig = c.pluginConfig ?? {};
+  if (planted.length) {
+    const own = pluginConfig['worker-claude-code'];
+    pluginConfig = { ...pluginConfig, 'worker-claude-code': { ...own, canaries: [...new Set([...canariesOf(own, 'worker-claude-code'), ...planted])] } };
+  }
   return {
     path,
     config: {
@@ -163,7 +201,7 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
       dbPath: expand(c.dbPath ?? defaultDbPath(home), home, dirname(path)),
       enabled,
       grants: c.grants ?? {},
-      pluginConfig: c.pluginConfig ?? {},
+      pluginConfig,
       eventCapabilities: c.eventCapabilities ?? {},
     },
   };

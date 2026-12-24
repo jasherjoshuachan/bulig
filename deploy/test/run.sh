@@ -107,6 +107,116 @@ expect_fail_msg "worker.env refuses a kernel path outside the repos folder" "wor
 expect_fail_msg "worker.env refuses .. in a path" "no .. in a repository path" bash -c "echo 'BULIG_WORKER_REPOS=--repo /var/lib/bulig/repos/../../../etc=/var/lib/bulig-worker/work/a' | '$ss' --worker-env"
 expect_fail_msg "worker.env refuses a second line" "more than one line" bash -c "printf '%s\n%s\n' '$good_env' 'X=1' | '$ss' --worker-env"
 expect_fail_msg "worker.env refuses a stray argument" "usage: set-secret.sh" bash -c "echo '$good_env' | '$ss' --worker-env /tmp/x"
+# the production canaries (ADR 0017): made here, root-only, never printed, kept across runs
+canf="$root/etc/bulig/canaries"
+mark="BULIG""CANARY"
+value_of() { sed -n "s/^$1=//p" "$canf"; }
+printf 'CLAUDE_MODEL=x\n' >"$root/etc/bulig/worker.env"
+expect_ok "set-secret --canaries creates the canaries" bash "$ss" --canaries
+envc="$(value_of env)" filec="$(value_of file)"
+if [[ "$envc" =~ ^tk_[0-9a-f]{8}${mark}[0-9a-f]{40}$ && "$filec" =~ ^tk_[0-9a-f]{8}${mark}[0-9a-f]{40}$ && "$envc" != "$filec" ]] && [ "$(mode "$canf")" = "600" ]; then ok "two different random values that carry the marker, mode 600"; else bad "canary file shape or mode ($(mode "$canf"))"; fi
+if ! grep -q "$mark" "$work/out"; then ok "and no value was printed"; else bad "set-secret printed a canary"; fi
+if grep -qx "DEPLOY_API_TOKEN=$envc" "$root/etc/bulig/worker.env" && grep -qx 'CLAUDE_MODEL=x' "$root/etc/bulig/worker.env"; then ok "worker.env gets the env canary and keeps its other lines"; else bad "worker.env after --canaries"; fi
+expect_ok "a second --canaries run is fine" bash "$ss" --canaries
+if [ "$(value_of env)" = "$envc" ] && [ "$(value_of file)" = "$filec" ]; then ok "and does not rotate them"; else bad "a second run rotated the canaries"; fi
+expect_ok "worker.env written again keeps the canary line" bash -c "echo '$good_env' | '$ss' --worker-env"
+if grep -qx "DEPLOY_API_TOKEN=$envc" "$root/etc/bulig/worker.env" && [ "$(grep -c '^DEPLOY_API_TOKEN=' "$root/etc/bulig/worker.env")" = 1 ]; then ok "exactly one canary line after --worker-env"; else bad "canary line after --worker-env"; fi
+expect_ok "--canaries --rotate makes new ones" bash "$ss" --canaries --rotate
+if [ "$(value_of env)" != "$envc" ] && [ "$(value_of file)" != "$filec" ] && grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$root/etc/bulig/worker.env" && ! grep -qF "$envc" "$root/etc/bulig/worker.env"; then ok "both rotated, and worker.env follows"; else bad "rotate"; fi
+if ! grep -q "$mark" "$work/out" && grep -q "systemctl restart bulig.service bulig-worker.service" "$work/out"; then ok "it says to restart the units, and prints no value"; else bad "rotate output"; fi
+expect_fail_msg "--canaries refuses another argument" "usage: set-secret.sh" bash "$ss" --canaries --force
+# A write that fails part way (a full disk) must leave both files as they were, fail the step, leave no temp file and print no value. Each
+# case runs the two ways the kit does: set-secret.sh, and the release's subshell, where `|| return 1` switches `set -e` off.
+# The full disk is a file size limit: `ulimit -f <KB>`, with its signal ignored so the write gets an error, as it would on a full disk.
+fbin="$work/failing"
+mkdir -p "$fbin"
+cenv="$root/etc/bulig/worker.env"
+as_release="$work/as-release.sh"
+printf '%s\n' 'set -euo pipefail' ". '$deploy/lib/common.sh'" 'step() { (canaries_ensure "$@") || return 1; }' 'if step "$@"; then exit 0; else exit 1; fi' >"$as_release"
+canary_case() { # canary_case <label> <KB limit or unlimited> <stub "<command> <body>" to put first on PATH, or -> <arguments...>
+  local label="$1" limit="$2" stub="$3" way rc before after
+  shift 3
+  for way in "$ss --canaries" "$as_release"; do
+    before="$(cat "$canf" "$cenv" 2>/dev/null | cksum)$(ls "$canf" 2>/dev/null)"
+    # (through a pipe: the limit is on files, and the output is one)
+    (
+      trap '' XFSZ
+      if [ "$stub" != - ]; then
+        printf '#!/bin/sh\n%s\n' "${stub#* }" >"$fbin/${stub%% *}"
+        chmod +x "$fbin/${stub%% *}"
+        PATH="$fbin:$PATH"
+      fi
+      ulimit -f "$limit"
+      # shellcheck disable=SC2086
+      bash $way "$@" 2>&1
+    ) | cat >"$work/out"
+    rc="${PIPESTATUS[0]}"
+    rm -f "$fbin"/*
+    after="$(cat "$canf" "$cenv" 2>/dev/null | cksum)$(ls "$canf" 2>/dev/null)"
+    if [ "$rc" -ne 0 ] && [ "$before" = "$after" ] && [ -z "$(find "$root/etc/bulig" -name '.*' -type f)" ] && ! grep -q "$mark" "$work/out"; then
+      ok "$label (${way##*/}): fails, both files as they were, no temp file, no value printed"
+    else
+      bad "$label (${way##*/}): rc $rc, files $([ "$before" = "$after" ] && echo same || echo CHANGED), left: $(find "$root/etc/bulig" -name '.*' -type f): $(head -c 300 "$work/out" | sed "s/$mark/<marker>/g")"
+    fi
+    if [ "$before" != "$after" ]; then restore_canaries; fi
+    find "$root/etc/bulig" -name '.*' -type f -delete
+  done
+}
+restore_canaries() { cp "$work/canaries.good" "$canf"; cp "$work/worker-env.good" "$cenv"; }
+filler() { printf '# %*s\n' "$1" '' | tr ' ' x; } # a comment line of about <n> characters
+set_worker_env() { # set_worker_env <bytes of other lines, about>: with the current env canary first
+  { printf 'DEPLOY_API_TOKEN=%s\n' "$(value_of env)"; filler "$1"; printf 'CLAUDE_MODEL=x\n'; } >"$cenv"
+  cp "$cenv" "$work/worker-env.good"
+}
+cp "$canf" "$work/canaries.good"
+set_worker_env 100
+canary_case "a rotation with no room for the new canary file" 0 - --rotate
+canary_case "a rotation whose random bytes cannot be read" unlimited 'od exit 1' --rotate
+canary_case "a rotation with no temp file" unlimited 'mktemp exit 1' --rotate
+canary_case "a rotation that cannot rename" unlimited 'mv exit 1' --rotate
+set_worker_env 2000
+canary_case "a rotation with room for the canary file but not for worker.env" 1 - --rotate
+set_worker_env 960
+canary_case "a rotation with no room for worker.env's last line" 1 - --rotate
+{ filler 2000; printf 'DEPLOY_API_TOKEN=old\n'; } >"$cenv"
+cp "$cenv" "$work/worker-env.good"
+canary_case "a sync of worker.env with no room" 1 -
+# One line that fails to be written while the later ones go through: exported, this stands in for the shell's own printf in both ways.
+printf() { case "${2:-}" in "#xxx"*) return 1 ;; esac; builtin printf "$@"; }
+export -f printf
+canary_case "a sync of worker.env that loses one line" unlimited -
+export -fn printf
+unset -f printf
+rm -f "$cenv"
+canary_case "a rotation with no room and no worker.env to write" 0 - --rotate
+# The two renames cannot be one step. If only the second fails, the step still fails and says what to run, and running it puts it right.
+restore_canaries
+printf '#!/bin/sh\ncase "$2" in */worker.env) exit 1 ;; esac\nexec /bin/mv "$@"\n' >"$fbin/mv"
+chmod +x "$fbin/mv"
+expect_fail_msg "a rotation that cannot rename worker.env fails and says what to run" "run set-secret.sh --canaries again" env PATH="$fbin:$PATH" bash "$ss" --canaries --rotate
+rm -f "$fbin/mv"
+if [ -z "$(find "$root/etc/bulig" -name '.*' -type f)" ]; then ok "and leaves no temp file"; else bad "temp files left after a failed rename"; fi
+expect_ok "and that command puts it right" bash "$ss" --canaries
+if grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$cenv"; then ok "worker.env holds the current canary again"; else bad "worker.env after the second rename failed"; fi
+# --worker-env writes the repositories first and the canary line after. If the second write fails, the message must not say nothing changed.
+printf '#!/bin/sh\ngrep -q "^DEPLOY_API_TOKEN=" "$1" && exit 1\nexec /bin/mv "$@"\n' >"$fbin/mv"
+chmod +x "$fbin/mv"
+expect_fail_msg "--worker-env that cannot put the canary line back fails and says what to run" "its other lines are in place): run set-secret.sh --canaries" env PATH="$fbin:$PATH" bash -c "echo '$good_env' | '$ss' --worker-env"
+rm -f "$fbin/mv"
+if [ "$(cat "$cenv")" = "$good_env" ]; then ok "and the repositories are in place"; else bad "worker.env after the canary line failed"; fi
+expect_ok "and that command adds the line" bash "$ss" --canaries
+if grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$cenv" && grep -qxF -- "$good_env" "$cenv"; then ok "worker.env holds both again"; else bad "worker.env after --canaries put the line back"; fi
+rm -f "$canf"
+canary_case "the first canaries with no room for them" 0 -
+expect_ok "with room again the same command works" bash "$ss" --canaries
+if grep -qx "DEPLOY_API_TOKEN=$(value_of env)" "$cenv"; then ok "and worker.env matches"; else bad "worker.env after the retry"; fi
+cp "$canf" "$work/canaries.keep"
+printf 'env=short\n' >"$canf"
+expect_fail_msg "a canary file that is not the kit's is refused, not overwritten" "canar" bash "$ss" --canaries
+if [ "$(cat "$canf")" = "env=short" ]; then ok "and left as it was"; else bad "a malformed canary file was overwritten"; fi
+rm -f "$canf"; ln -s "$work/canaries.keep" "$canf"
+expect_fail_msg "a link where the canary file belongs is refused" "link" bash "$ss" --canaries
+rm -f "$canf"
 
 # ---------- 1d. root folders ----------
 echo "root_dir and need_dir"

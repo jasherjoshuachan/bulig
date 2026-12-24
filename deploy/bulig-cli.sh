@@ -48,11 +48,14 @@ add_creds() {
     if [ -e "$BULIG_CRED_DIR/$file" ]; then creds+=(-p "LoadCredential=$name:$BULIG_CRED_DIR/$file"); else echo "bulig-cli: note: $BULIG_CRED_DIR/$file does not exist, so credential $name is not loaded" >&2; fi
   done
 }
+# (only when it exists: a missing canary file is not worth a note)
+canary_cred=()
+if [ -e "$BULIG_CANARY_FILE" ]; then canary_cred=("canaries:canaries"); fi
 case "$role" in
   kernel)
     cli_fence_props kernel
     cli_harden_props kernel
-    add_creds config:config.json pg-url:pg-url gh-token:gh-token worker-tokens:worker-tokens
+    add_creds config:config.json pg-url:pg-url gh-token:gh-token worker-tokens:worker-tokens ${canary_cred[@]+"${canary_cred[@]}"}
     spec=(--uid=bulig --gid=bulig --unit="bulig-cli-kernel-$$" -p MemoryMax=1G -p CPUQuota=100% -p StateDirectory=bulig
       --setenv=HOME=/var/lib/bulig --setenv=PATH="/usr/local/bin:/usr/bin:/bin") ;;
   worker)
@@ -61,7 +64,7 @@ case "$role" in
     [ -e "$R$BULIG_NETNS_PATH" ] || die "$BULIG_NETNS_PATH does not exist: start the worker's network first (systemctl start bulig-pasta.service, which starts bulig-netns.service; RUNBOOK, step 4)"
     cli_fence_props worker
     cli_harden_props worker
-    add_creds claude-token:claude-token worker-token:worker-token github-read-token:github-read-token
+    add_creds claude-token:claude-token worker-token:worker-token github-read-token:github-read-token ${canary_cred[@]+"${canary_cred[@]}"}
     spec=(--uid=bulig-worker --gid=bulig-worker --unit="bulig-cli-worker-$$" -p MemoryMax=2G -p CPUQuota=200% -p StateDirectory=bulig-worker
       --setenv=HOME=/var/lib/bulig-worker --setenv=PATH="/usr/local/bin:/usr/bin:/bin") ;;
   *) die "--as must be kernel or worker" ;;

@@ -592,6 +592,14 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
 }
 
 /**
+ * Which of the two canary kinds are in `text` (ADR 0017, Decision 5): what an output door records after it blanked something, so the
+ * watchdog can page. Kinds only, never the text. A value this side holds that is no canary is not counted.
+ */
+export function canaryKindsIn(text: string, canaries: readonly string[] = []): ('canary' | 'canary-marker')[] {
+  return screen(text, { canaries }).kinds.filter((k): k is 'canary' | 'canary-marker' => k === 'canary' || k === 'canary-marker');
+}
+
+/**
  * `value` with `fn` applied to every string in it: strings, arrays and plain objects, to a bounded depth (anything deeper or of
  * another kind is left as it is). Keys are kept. For an output door that cuts fields to fit (a line of 300 characters): the door
  * blanks every field whole first, with this, so a cut can never land inside a value and leave a piece of it.

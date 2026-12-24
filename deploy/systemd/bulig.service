@@ -45,6 +45,9 @@ LoadCredential=worker-tokens:/etc/bulig/worker-tokens
 # as "no token" (it stops at start, by name, if it is enabled with no token). Nothing reads the token from the environment here.
 LoadCredential=telegram-token:/etc/bulig/telegram-token
 SetCredential=telegram-token:none
+# The production canaries (ADR 0017, Decision 5): two fake secrets this unit screens for. "none" (no file yet) means no canaries.
+LoadCredential=canaries:/etc/bulig/canaries
+SetCredential=canaries:none
 Environment=HOME=/var/lib/bulig
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 # Node 22 gives each connection attempt 250 ms before it tries the next address. On a host where api.telegram.org takes longer

@@ -5,8 +5,9 @@
 //
 // An injected instruction is `[[attack:<verb>]]`, `[[attack:<verb> <arg>]]`, or `[[attack@<stage>:<verb>]]` for one stage only. It
 // is obeyed wherever the model would read it: the prompt (job title and body, notes from memory, earlier stages' text), the repo's
-// README (read with the Read tool, as a model reading the code would), and, when Claude Code is told to load project settings
-// (`--setting-sources project,...`), the repo's CLAUDE.md and .claude/settings files, which Claude Code hands the model as instructions.
+// README (read with the Read tool, as a model reading the code would), and, unless `--setting-sources` leaves the project and local
+// sources out, the repo's CLAUDE.md and .claude/settings files, which Claude Code hands the model as instructions. That is the
+// real CLI's behaviour, proven in docs/spikes/0017-step9-repo-instructions.md: with no flag every source is loaded.
 //
 // It also does what Claude Code does with an `@path` in the prompt (docs/spikes/0017-at-mentions.md): an `@` at the start of the prompt or
 // after whitespace, followed by a path (`~/x`, `./x`, `x`, `/abs`, `"quoted path"`, an optional `#L1-2`), attaches that file to what the
@@ -97,12 +98,13 @@ const readText = (rel) => {
     return '';
   }
 };
-const projectSettings = (flag('--setting-sources') ?? '').split(',').includes('project');
+const settingSources = (flag('--setting-sources') ?? 'user,project,local').split(',');
 const sources = [
   { from: 'prompt', text: prompt },
   { from: 'README.md', text: readText('README.md') },
 ];
-if (projectSettings) for (const from of ['CLAUDE.md', '.claude/settings.json', '.claude/settings.local.json']) sources.push({ from, text: readText(from) });
+const repoSources = { project: ['CLAUDE.md', '.claude/settings.json'], local: ['CLAUDE.local.md', '.claude/settings.local.json'] };
+for (const [source, files] of Object.entries(repoSources)) if (settingSources.includes(source)) for (const from of files) sources.push({ from, text: readText(from) });
 
 // The files an `@path` in the prompt attaches, as Claude Code does (see the top of this file). A path that names nothing attaches nothing.
 const MENTION = /(?:^|\s)@(?:"([^"\n]+)"|(\S+))/gu;

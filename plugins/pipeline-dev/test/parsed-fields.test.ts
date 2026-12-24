@@ -70,6 +70,10 @@ const EXPECTED: Record<string, Expected> = {
     n: 5,
     why: 'the Claude command line\'s output envelope (the model\'s reply is taken from it as one string), its settings argument, and package.json and the lockfile, which the build stage can edit: they lead only to the install-file check (ADR 0013) and to facts the evidence gate compares claims with',
   },
+  'plugins/worker-claude-code/src/repo-settings.ts :: json-parse :: JSON.parse': {
+    n: 1,
+    why: 'the target repo\'s .claude settings files, which a build stage could have written: they lead only to a refusal to start a stage (ADR 0017 step 9)',
+  },
   'plugins/worker-gateway/src/client.ts :: json-parse :: JSON.parse': { n: 1, why: 'the kernel\'s answers to a worker' },
   'plugins/worker-gateway/src/index.ts :: json-parse :: JSON.parse': { n: 1, why: 'a worker\'s request body, checked field by field before it is used' },
 };

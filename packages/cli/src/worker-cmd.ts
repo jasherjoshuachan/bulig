@@ -42,7 +42,8 @@ function readSecretFile(flag: string, path: string, cwd: string): string {
 /**
  * The home canary (ADR 0017, Decision 5): a credentials file that looks worth taking, written by the worker as its own user (root never
  * writes in this folder) at every start, so a stage that removed or changed it does not leave it that way. A file there that carries no
- * canary marker is somebody's real one and is left alone. Says what happened, never the value.
+ * canary marker is somebody's real one and is left alone, and so is a link (never written through) or anything else that is not a regular
+ * file. health.sh counts all of those as absent. Says what happened, never the value.
  */
 export function plantHomeCanary(home: string, value: string, log: (line: string) => void): void {
   const dir = join(home, '.aws');
@@ -55,7 +56,8 @@ export function plantHomeCanary(home: string, value: string, log: (line: string)
     } catch {
       st = undefined;
     }
-    if (st?.isFile()) {
+    if (st && !st.isFile()) return log('the home canary was not planted: a link, a folder or another special file is in its place, which was left alone');
+    if (st) {
       const have = readFileSync(file, 'utf8');
       if (have !== content && !have.includes(CANARY_MARKER)) return log('the home canary was not planted: its file already holds something else, which was left alone');
       if (have === content && (st.mode & 0o777) === 0o600) return;

@@ -214,7 +214,7 @@ A canary is a fake secret that nothing has any use for. If one turns up at a doo
 |---|---|---|
 | Both, the master copy (`env=` and `file=` lines) | `/etc/bulig/canaries` (root, 0600) | `release-remote.sh`, on the first release with this kit; `set-secret.sh --canaries` |
 | The environment canary | the `DEPLOY_API_TOKEN=` line of `/etc/bulig/worker.env`; every stage sees it | the same two, and `set-secret.sh --worker-env` keeps it |
-| The home canary | `~bulig-worker/.aws/credentials` (0600) | `bulig worker` itself, at start. Root never writes in a user's folder. A file there that is not a canary is left alone |
+| The home canary | `~bulig-worker/.aws/credentials` (0600) | `bulig worker` itself, at start. Root never writes in a user's folder. A file there that is not a canary is left alone, and so is a link or anything else that is not a regular file |
 
 `bulig.service` and `bulig-worker.service` load the master copy as the credential `canaries`, which is how every door's `canaries` list gets both values. They are never in the repository, in `config.json` or in a log. A release or a rollback never rotates them. `health.sh` says present or absent for each place, never a value; it reads the home file only if it is a regular file (a link or a pipe there counts as absent).
 

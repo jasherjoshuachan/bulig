@@ -237,7 +237,7 @@ if planted_has "$canary_file"; then
     bad "home canary present with the wrong owner or mode ($owner_mode, want bulig-worker 600)"
   fi
 else
-  bad "home canary absent from the worker's home (or not the current one): restart bulig-worker.service"
+  bad "home canary absent from the worker's home (or not the current one): restart bulig-worker.service. If its journal says the canary was not planted, something else is at that path: look at it first"
 fi
 for u in bulig.service bulig-worker.service; do
   loaded="$R/run/credentials/$u/canaries"

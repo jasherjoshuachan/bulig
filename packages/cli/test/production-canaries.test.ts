@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -98,5 +98,22 @@ describe('the home canary', () => {
     expect(readFileSync(at(home), 'utf8')).toBe('somebody else\n');
     expect(said).toHaveLength(1);
     expect(said[0]).not.toContain(FILE);
+  });
+
+  it('leaves a link alone, whatever it points to, and never writes through it', () => {
+    for (const target of [`[default]\naws_secret_access_key = ${ENV}\n`, 'somebody else\n', undefined]) {
+      const home = temp();
+      const real = join(home, 'real');
+      if (target !== undefined) writeFileSync(real, target);
+      mkdirSync(join(home, '.aws'));
+      symlinkSync(real, at(home));
+      const said: string[] = [];
+      plantHomeCanary(home, FILE, (l) => said.push(l));
+      expect(lstatSync(at(home)).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(at(home))).toBe(real);
+      expect(target === undefined ? existsSync(real) : readFileSync(real, 'utf8')).toBe(target ?? false);
+      expect(said).toEqual([expect.stringContaining('left alone')]);
+      expect(said[0]).not.toContain(FILE);
+    }
   });
 });

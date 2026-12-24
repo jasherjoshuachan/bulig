@@ -5,7 +5,10 @@ import { isLoopbackOrTailnet, isWildcard, NETNS_GATEWAY } from './address.ts';
 import { readCredential } from '@bulig/worker-claude-code';
 import { z } from 'zod';
 
-/** How long a worker waits for a claim to answer. A claim is held open for less than this, with room to spare. */
+/**
+ * How long a worker waits for a claim to answer. The claim window is shorter than this, with room to spare. Packing the job folder can
+ * keep a picked claim open past its window; if that goes past this time too, the worker hangs up and the stage waits for the next claim.
+ */
 export const CLIENT_CLAIM_TIMEOUT_MS = 60_000;
 export const MAX_CLAIM_WAIT_MS = CLIENT_CLAIM_TIMEOUT_MS - 15_000;
 

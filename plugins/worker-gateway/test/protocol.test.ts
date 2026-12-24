@@ -36,8 +36,8 @@ for (const adapter of ADAPTERS) {
         return { job, cwd: addWorktree(world.repo, job.id) };
       };
       const claim = (token: string | undefined, workerId = 'mac', slots = 2) => post(boot.url, '/claim', token, { workerId, slots });
-      // A claim for a stage that is known to be waiting. On a loaded machine packing the repository can outlast one claim window (the
-      // stage is then queued again and the answer is 204), so ask again, for as long as a test can reasonably wait.
+      // A claim for a stage that is known to be waiting. On a loaded machine queueing the stage can outlast one claim window (the
+      // answer is then 204), so ask again, for as long as a test can reasonably wait.
       const take = async (token: string | undefined, workerId = 'mac', slots = 2) => {
         const until = Date.now() + 40_000;
         let res = await claim(token, workerId, slots);
@@ -71,6 +71,57 @@ for (const adapter of ADAPTERS) {
       expect((await post(r.url, '/claim', TOKENS.mac, '{not json')).status).toBe(400);
       const res = await fetch(`${r.url}/claim`, { headers: { authorization: `Bearer ${TOKENS.mac}` } });
       expect(res.status).toBe(404); // GET is not a route
+    });
+
+    it('keeps a claim open while its stage is being packed, however long that takes, and packs it once', async () => {
+      // The claim window is 50 ms and the packing outlasts it many times. Before, the claim ended (204) and the pack was thrown away,
+      // so every later claim started it again: with packing always slower than the window, the stage was never handed out.
+      let packs = 0;
+      const r = await rig({
+        gateway: { claimWaitMs: 50 },
+        hooks: {
+          whilePacking: async () => {
+            packs++;
+            await sleep(500);
+          },
+        },
+      });
+      const { job, cwd } = await r.newJob();
+      const stageId = await r.driver.ask(job, cwd, 'plan');
+      let got = await r.claim(TOKENS.mac);
+      // An early claim may end before the stage is queued. One that ends after packing began is the bug.
+      while (got.status === 204 && packs === 0) got = await r.claim(TOKENS.mac);
+      expect(got.status).toBe(200);
+      expect(got.json.stageId).toBe(stageId);
+      expect(packs).toBe(1);
+    });
+
+    it('offers the stage again, and says so, when the worker hangs up while it is being packed', async () => {
+      const warns: string[] = [];
+      let packing!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((res) => (packing = res));
+      const held = new Promise<void>((res) => (release = res));
+      const logger = { debug() {}, info() {}, warn: (m: string) => void warns.push(m), error() {} };
+      const r = await rig({ hooks: { whilePacking: () => (packing(), held) }, kernel: { logger } });
+      const { job, cwd } = await r.newJob();
+      const stageId = await r.driver.ask(job, cwd, 'plan');
+      const gone = new AbortController();
+      const body = JSON.stringify({ workerId: 'mac', slots: 2 });
+      const first = (async () => {
+        for (;;) {
+          const res = await fetch(`${r.url}/claim`, { method: 'POST', headers: { authorization: `Bearer ${TOKENS.mac}` }, body, signal: gone.signal });
+          if (res.status !== 204) return 'answered';
+        }
+      })().catch(() => 'hung up');
+      await started;
+      gone.abort();
+      expect(await first).toBe('hung up');
+      await sleep(200); // the kernel sees the closed connection
+      release();
+      const got = await r.take(TOKENS.mac);
+      expect(got.json.stageId).toBe(stageId);
+      expect(warns.join('\n')).toMatch(/hung up while .*plan.* was being packed/);
     });
 
     it('a worker takes a stage, says it is alive, and hands back the result: one stage.completed, as the in-process worker would send', async () => {
@@ -470,7 +521,7 @@ for (const adapter of ADAPTERS) {
         expect((await r.claim(TOKENS.mac)).status).toBe(204);
         // pi has the repository but says it only has another one
         expect((await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: ['/not/this'] })).status).toBe(204);
-        // as take(), but naming the repository it has: a claim window can end while the repository is still being packed
+        // as take(), but naming the repository it has: a claim window can end before the stage is queued
         const until = Date.now() + 40_000;
         let named = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: [r.world.repo] });
         while (named.status === 204 && Date.now() < until) named = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: [r.world.repo] });

@@ -23,7 +23,7 @@ async function rigWith(opts: Pick<BootOptions, 'hooks'>) {
     return { job, cwd: addWorktree(world.repo, job.id) };
   };
   const take = async () => {
-    // A claim window can end (204) while a busy machine is still packing the repository, so ask again.
+    // A claim window can end (204) before a busy machine has queued the stage, so ask again.
     for (const until = Date.now() + 40_000; Date.now() < until; ) {
       const res = await post(boot.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 2 });
       if (res.status !== 204) return res.json;

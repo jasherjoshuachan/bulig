@@ -175,6 +175,12 @@ export interface BootOptions {
 export async function bootGateway(store: Store, o: BootOptions = {}) {
   const gateway = createGateway({ ...(o.compare && { compare: o.compare }), ...o.hooks, env: o.env ?? { BULIG_TOKEN_MAC: TOKENS.mac, BULIG_TOKEN_PI: TOKENS.pi } });
   const extra = o.plugins ?? [];
+  /** What the kernel and its plugins warned about, so a test that times out can say why. */
+  const log: string[] = [];
+  const keep = (level: string) => (m: string) => {
+    log.push(`${level} ${m}`);
+    if (process.env.GW_DEBUG) console.log(level, m);
+  };
   const k = createKernel({
     store,
     plugins: [gateway, ...extra],
@@ -192,7 +198,7 @@ export async function bootGateway(store: Store, o: BootOptions = {}) {
       },
       ...o.pluginConfig,
     },
-    logger: process.env.GW_DEBUG ? { debug() {}, info() {}, warn: (m: string) => console.log('WARN', m), error: (m: string) => console.log('ERROR', m) } : { debug() {}, info() {}, warn() {}, error: () => {} },
+    logger: { debug() {}, info() {}, warn: keep('WARN'), error: keep('ERROR') },
     leaseHeartbeatMs: 1000,
     leaseTtlMs: 9000,
     ...o.kernel,
@@ -201,7 +207,7 @@ export async function bootGateway(store: Store, o: BootOptions = {}) {
   await k.start();
   const at = gateway.addresses()[0]!;
   const url = `http://${at.address}:${at.port}`;
-  return { k, gateway, url };
+  return { k, gateway, url, log };
 }
 
 export async function post(url: string, path: string, token: string | undefined, body: unknown): Promise<{ status: number; json: any }> {
@@ -303,7 +309,10 @@ export async function bootPipeline(store: Store, o: { local?: boolean; gateway?:
   };
   const startJob = async (title = 'Add multiply function') => {
     const job = await boot.k.jobs.create({ repo: world.repo, title, body: 'Add src/multiply.js exporting multiply(a,b)' });
-    await waitFor(() => human.asking(job.id, 'plan'), 60_000, 'the plan question');
+    await waitFor(() => human.asking(job.id, 'plan'), 60_000, 'the plan question').catch(async (err: Error) => {
+      const state = await Promise.all([boot.k.jobs.get(job.id), boot.k.jobs.stages(job.id)]).catch((e: unknown) => String(e));
+      throw new Error(`${err.message}\njob and stages: ${JSON.stringify(state)}\nlog:\n${boot.log.join('\n')}`);
+    });
     return job;
   };
   return { k: boot.k, url: boot.url, world, human, events, remote, startJob };

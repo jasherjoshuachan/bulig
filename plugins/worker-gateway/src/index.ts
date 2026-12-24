@@ -42,6 +42,8 @@ export interface GatewayOptions {
   afterFenceRead?: (stageId: string) => Promise<void> | void;
   /** For tests: called after a worker's changes were applied and before the result is written. Throwing makes the write fail. */
   afterApply?: (stageId: string) => Promise<void> | void;
+  /** For tests: called while a stage is being packed for a worker's claim. Lets a test make the packing slow. */
+  whilePacking?: (stageId: string) => Promise<void> | void;
   /** For tests: the most changed files listed on stage.completed. Default MAX_CHANGED_PATHS. */
   changedPathsCap?: number;
   /**
@@ -216,30 +218,52 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
         return { repo: p.project, base, ...(patch.length > 0 && { patch: patch.toString('base64') }) };
       }
 
+      /**
+       * Pack a stage and hand it to the worker whose claim was picked for it. The claim is held open until that is done, however long the
+       * packing takes. It used to end with its window (claimWaitMs), and the pack was thrown away: with packing slower than the window,
+       * every claim started it again and the stage was never handed out. The worker's own timeout still bounds it (CLIENT_CLAIM_TIMEOUT_MS).
+       */
       async function assignRemote(p: Pending, w: Waiter): Promise<void> {
+        // The claim may have run out while the record was read: nothing is packed for it.
+        if (gone(w)) {
+          sched.requeue(p);
+          return;
+        }
+        clearTimeout(w.timer);
+        try {
+          await packAndOffer(p, w);
+        } finally {
+          // Its window is no longer timed, so a claim that got no stage is answered here. The worker asks again.
+          reply(w, 204);
+        }
+      }
+
+      const gone = (w: Waiter): boolean => w.done || w.res.destroyed;
+
+      /** The stage waits for the next claim. Said in the log: packing that always outlasts the worker's patience would otherwise repeat in silence. */
+      function requeueHungUp(p: Pending, w: Waiter): void {
+        sched.requeue(p);
+        if (!stopped) ctx.log.warn(`worker-gateway: worker "${w.workerId}" hung up while ${p.stage} (${p.key}) of job ${p.jobId} was being packed, so it waits for the next claim`);
+      }
+
+      async function packAndOffer(p: Pending, w: Waiter): Promise<void> {
         let workspace: Assignment['workspace'];
         try {
           workspace = await workspaceFor(p);
+          await options.whilePacking?.(p.key);
         } catch (err) {
           await failStage(p, `could not pack the repository for a remote worker: ${msg(err)}`);
           return;
         }
-        // The worker may have hung up while the repository was being packed.
-        if (w.done || w.res.destroyed) {
-          sched.requeue(p);
-          return;
-        }
+        if (gone(w)) return requeueHungUp(p, w);
         const row = await stageRow(p.jobId, p.key).catch(() => undefined);
         if (!row || row.status !== 'running' || row.attempt !== p.attempt || row.claimGeneration === undefined) {
           ctx.log.warn(`worker-gateway: stage ${p.stage} (${p.key}) of job ${p.jobId} closed while it was being packed, so it was not offered`);
           return;
         }
-        // The claim may have run out while the record was read. No await from here to the reply: a stage must never be held for a
+        // The worker may have hung up while the record was read. No await from here to the reply: a stage must never be held for a
         // worker that is not going to hear about it.
-        if (w.done || w.res.destroyed) {
-          sched.requeue(p);
-          return;
-        }
+        if (gone(w)) return requeueHungUp(p, w);
         const a: Active = { workerId: w.workerId, pending: p, generation: row.claimGeneration, lastBeat: Date.now(), applied: false, finishing: false, lost: false, base: workspace.base };
         sched.hold(a);
         const assignment: Assignment = {

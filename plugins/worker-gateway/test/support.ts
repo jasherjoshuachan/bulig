@@ -168,7 +168,7 @@ export interface BootOptions {
   compare?: (a: Buffer, b: Buffer) => boolean;
   env?: Record<string, string | undefined>;
   enabled?: string[];
-  hooks?: { afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
+  hooks?: { whilePacking?: (stageId: string) => Promise<void> | void; afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
 }
 
 /** A kernel with the gateway on an OS-chosen port on 127.0.0.1, and the plugins a test adds. */

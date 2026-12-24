@@ -13,7 +13,7 @@ Off by default. Enable it for `bulig serve` only: `"enabled": [..., "worker-gate
 | `workers` | none | `{ "<id>": { tokenEnv, tokenFile, credential, slots, projects } }`. A token comes from a `credential` (a file in `$CREDENTIALS_DIRECTORY` with `id=token` lines, as systemd `LoadCredential=` makes), a `tokenFile` (one token; any group or other permission is refused), or the variable `tokenEnv` names. A file wins over the variable. |
 | `localSlots` | `2` | Stages the in-process worker may run at once. `0` sends everything to remote workers. |
 | `workerSlots` | `2` | Default cap per remote worker. |
-| `claimWaitMs` | `25000` | How long a claim is held open before it answers `204`. |
+| `claimWaitMs` | `25000` | How long a claim is held open before it answers `204`. A claim that has been picked for a stage stays open until the stage is packed. |
 | `heartbeatMs` / `heartbeatTimeoutMs` | `10000` / `30000` | Workers beat every `heartbeatMs`. Silent for `heartbeatTimeoutMs` and the stage is taken back. |
 | `maxPatchBytes` | 8 MiB | Largest patch either way. |
 

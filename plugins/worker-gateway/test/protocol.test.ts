@@ -36,12 +36,20 @@ for (const adapter of ADAPTERS) {
         return { job, cwd: addWorktree(world.repo, job.id) };
       };
       const claim = (token: string | undefined, workerId = 'mac', slots = 2) => post(boot.url, '/claim', token, { workerId, slots });
+      // Keep slow work (git) out of the time between a claim and its /result: with no heartbeat in between, the 2 s loss timeout takes
+      // the stage back under load and the result gets 409. Build patches before take(); where that cannot be done, give the rig a
+      // longer timeout.
       // A claim for a stage that is known to be waiting. On a loaded machine queueing the stage can outlast one claim window (the
       // answer is then 204), so ask again, for as long as a test can reasonably wait.
       const take = async (token: string | undefined, workerId = 'mac', slots = 2) => {
         const until = Date.now() + 40_000;
         let res = await claim(token, workerId, slots);
         while (res.status === 204 && Date.now() < until) res = await claim(token, workerId, slots);
+        // Handing the last 204 back would only crash a later line on `.generation` of undefined, hiding why nothing was offered.
+        if (res.status === 204) {
+          const events = driver.events.map((e) => ({ job: e.jobId, stage: (e.payload as { stage?: string }).stage, type: e.type }));
+          throw new Error(`no stage for ${workerId} within 40 s: last status ${res.status}\nlease lost: ${JSON.stringify(boot.lost)}\nlog:\n${boot.log.join('\n')}\nevents: ${JSON.stringify(events)}`);
+        }
         return res;
       };
       const types = (t: string) => driver.events.filter((e) => e.type === t);
@@ -127,6 +135,7 @@ for (const adapter of ADAPTERS) {
     it('a worker takes a stage, says it is alive, and hands back the result: one stage.completed, as the in-process worker would send', async () => {
       const r = await rig();
       const { job, cwd } = await r.newJob();
+      const base = git(r.world.repo, 'rev-parse', 'origin/main');
       const waiting = r.claim(TOKENS.mac);
       const stageId = await r.driver.ask(job, cwd, 'plan', 'readonly', 'You are planning');
       // On a loaded machine opening the stage can outlast one claim window (204); then ask again, as take() does.
@@ -138,7 +147,7 @@ for (const adapter of ADAPTERS) {
         stageId,
         attempt: 1,
         request: { stage: 'plan', prompt: 'You are planning', model: 'sonnet', mode: 'readonly' },
-        workspace: { repo: r.world.repo, base: git(r.world.repo, 'rev-parse', 'origin/main') },
+        workspace: { repo: r.world.repo, base },
       });
       expect(got.json.workspace.patch).toBeUndefined();
       expect(typeof got.json.generation).toBe('number');
@@ -166,7 +175,8 @@ for (const adapter of ADAPTERS) {
     });
 
     it('worktree facts in any shape but the exact one, or over the caps, refuse the result; a result without them carries none', async () => {
-      const r = await rig();
+      // A dozen results go in on one claim with no heartbeat; losing the stage is not what is tested here.
+      const r = await rig({ gateway: { heartbeatTimeoutMs: 30_000 } });
       const { job, cwd } = await r.newJob();
       await r.driver.ask(job, cwd, 'plan');
       const first = await r.take(TOKENS.mac);
@@ -220,15 +230,17 @@ for (const adapter of ADAPTERS) {
       git(cwd, 'add', '-A');
       git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'earlier stage');
       writeFileSync(join(cwd, 'README.md'), 'hi, edited\n');
+      // The new file the worker will return (made now, so no slow git sits between the claim and the result).
+      const change = await patchOf(r.world.clone, { 'src/multiply.js': 'export const multiply = (a, b) => a * b;\n' });
+      const base = git(r.world.repo, 'rev-parse', 'origin/main');
       const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
       const got = (await r.take(TOKENS.mac)).json;
       const patch = Buffer.from(got.workspace.patch, 'base64').toString('utf8');
       expect(patch).toContain('committed.txt');
       expect(patch).toContain('README.md');
-      expect(got.workspace.base).toBe(git(r.world.repo, 'rev-parse', 'origin/main'));
+      expect(got.workspace.base).toBe(base);
 
-      // The worker returns a new file. It lands in the job folder; the kernel (github plugin) commits it later.
-      const change = await patchOf(r.world.clone, { 'src/multiply.js': 'export const multiply = (a, b) => a * b;\n' });
+      // The worker returns it. It lands in the job folder; the kernel (github plugin) commits it later.
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: change });
       expect(res.status).toBe(200);
       expect(readFileSync(join(cwd, 'src/multiply.js'), 'utf8')).toContain('a * b');
@@ -243,7 +255,6 @@ for (const adapter of ADAPTERS) {
       const r = await rig();
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
-      const got = (await r.take(TOKENS.mac)).json;
       let patch: string;
       if (expected) {
         plant(r.world.clone);
@@ -253,6 +264,7 @@ for (const adapter of ADAPTERS) {
         // A patch that names .git/hooks/pre-commit, written by hand: git itself refuses it, and so does the kernel before git.
         patch = b64(Buffer.from('diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\nnew file mode 100755\n--- /dev/null\n+++ b/.git/hooks/pre-commit\n@@ -0,0 +1 @@\n+echo pwned\n'));
       }
+      const got = (await r.take(TOKENS.mac)).json;
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'x' }, patch });
       expect(res.status).toBe(200);
       expect(r.types('stage.completed')).toHaveLength(0);
@@ -266,8 +278,8 @@ for (const adapter of ADAPTERS) {
       const r = await rig();
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'review', 'readonly');
-      const got = (await r.take(TOKENS.mac)).json;
       const change = await patchOf(r.world.clone, { 'sneaky.txt': 'written by a read-only stage\n' });
+      const got = (await r.take(TOKENS.mac)).json;
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'VERDICT: PASS' }, patch: change });
       expect(res.status).toBe(400);
       expect(existsSync(join(cwd, 'sneaky.txt'))).toBe(false);
@@ -286,8 +298,8 @@ for (const adapter of ADAPTERS) {
       const r = await rig({ hooks: { afterApply: () => { if (fail) { fail = false; throw new Error('the store went away'); } } } });
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
-      const got = (await r.take(TOKENS.mac)).json;
       const change = await patchOf(r.world.clone, { 'src/new.txt': 'new\n' });
+      const got = (await r.take(TOKENS.mac)).json;
       const body = { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: change };
       expect((await post(r.url, '/result', TOKENS.mac, body)).status).toBe(500);
       // the job folder holds only what was accepted: nothing
@@ -304,9 +316,9 @@ for (const adapter of ADAPTERS) {
       const r = await rig({ gateway: { maxPatchBytes: 1024 } });
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
+      const change = await patchOf(r.world.clone, { 'big.txt': 'x'.repeat(4000) + '\n' });
       const got = (await r.take(TOKENS.mac)).json;
       expect(got.maxPatchBytes).toBe(1024);
-      const change = await patchOf(r.world.clone, { 'big.txt': 'x'.repeat(4000) + '\n' });
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: change });
       expect(res.status).toBe(413);
       expect(existsSync(join(cwd, 'big.txt'))).toBe(false);
@@ -318,8 +330,8 @@ for (const adapter of ADAPTERS) {
       const r = await rig();
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
-      const got = (await r.take(TOKENS.mac)).json;
       const change = await patchOf(r.world.clone, { 'README.md': 'something else entirely\n' });
+      const got = (await r.take(TOKENS.mac)).json;
       writeFileSync(join(cwd, 'README.md'), 'a different edit\n');
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: {}, patch: change });
       expect(res.status).toBe(200);
@@ -329,7 +341,8 @@ for (const adapter of ADAPTERS) {
 
     describe('fencing', () => {
       it('a heartbeat or result that names another attempt, generation, stage or worker gets 409 and changes nothing', async () => {
-        const r = await rig();
+        // A string of refused calls sits between the claim and the last heartbeat; losing the stage is not what is tested here.
+        const r = await rig({ gateway: { heartbeatTimeoutMs: 30_000 } });
         const { job, cwd } = await r.newJob();
         const stageId = await r.driver.ask(job, cwd, 'plan');
         const got = (await r.take(TOKENS.mac)).json;
@@ -372,6 +385,7 @@ for (const adapter of ADAPTERS) {
         const r = await rig();
         const { job, cwd } = await r.newJob();
         const first = await r.driver.ask(job, cwd, 'build', 'edit');
+        const change = await patchOf(r.world.clone, { 'late.txt': 'late\n' });
         const old = (await r.take(TOKENS.mac)).json;
         expect(old.stageId).toBe(first);
         // mac goes quiet. After the loss timeout the kernel closes the attempt and offers the stage again.
@@ -386,7 +400,6 @@ for (const adapter of ADAPTERS) {
         const fresh = (await r.take(TOKENS.pi, 'pi', 1)).json;
         expect(fresh).toMatchObject({ stageId: second, attempt: 2 });
         // the old worker wakes up and reports: stale, ignored, and its patch is not applied
-        const change = await patchOf(r.world.clone, { 'late.txt': 'late\n' });
         const late = await post(r.url, '/result', TOKENS.mac, { stageId: first, attempt: 1, generation: old.generation, outcome: 'completed', output: { result: 'late' }, patch: change });
         expect(late.status).toBe(409);
         expect((await post(r.url, '/heartbeat', TOKENS.mac, { stageId: first, attempt: 1, generation: old.generation })).status).toBe(409);
@@ -405,8 +418,8 @@ for (const adapter of ADAPTERS) {
         const r = await rig({ hooks: { afterFenceRead: () => (armed ? ((armed = false), hold) : undefined) } });
         const { job, cwd } = await r.newJob();
         const first = await r.driver.ask(job, cwd, 'build', 'edit');
-        const got = (await r.take(TOKENS.mac)).json;
         const change = await patchOf(r.world.clone, { 'late.txt': 'late\n' });
+        const got = (await r.take(TOKENS.mac)).json;
         armed = true;
         const late = post(r.url, '/result', TOKENS.mac, { stageId: first, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'late' }, patch: change });
         await waitFor(() => r.types('stage.requested').length === 2, 30_000, 'the stage to be offered again while the check waits');
@@ -424,8 +437,8 @@ for (const adapter of ADAPTERS) {
         const r = await rig({ hooks: { afterApply: () => sleep(3500) } }); // the loss timeout is 2 s
         const { job, cwd } = await r.newJob();
         const stageId = await r.driver.ask(job, cwd, 'build', 'edit');
-        const got = (await r.take(TOKENS.mac)).json;
         const change = await patchOf(r.world.clone, { 'slow.txt': 'slow\n' });
+        const got = (await r.take(TOKENS.mac)).json;
         const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: change });
         expect(res.status).toBe(200);
         expect(r.types('stage.requested')).toHaveLength(1);
@@ -451,7 +464,7 @@ for (const adapter of ADAPTERS) {
         const r = await rig();
         const { job, cwd } = await r.newJob();
         await r.driver.ask(job, cwd, 'build', 'edit');
-        await r.claim(TOKENS.mac);
+        await r.take(TOKENS.mac); // a plain claim can end with 204 under load, and a stage nobody holds is never lost
         await waitFor(() => r.types('stage.requested').length === 2, 30_000, 'the re-offer');
         const second = (r.types('stage.requested')[1]!.payload as { stageId: string }).stageId;
         expect((await r.take(TOKENS.mac)).json.stageId).toBe(second);
@@ -477,7 +490,8 @@ for (const adapter of ADAPTERS) {
 
     describe('who gets what', () => {
       it('a worker never holds more stages than its cap: the least of what it asks and what the config allows', async () => {
-        const r = await rig();
+        // Whole 2 s claim windows pass while stages are held with no heartbeat; losing them is not what is tested here.
+        const r = await rig({ gateway: { heartbeatTimeoutMs: 30_000 } });
         const jobs = await Promise.all([r.newJob('a'), r.newJob('b')]);
         await r.driver.ask(jobs[0]!.job, jobs[0]!.cwd, 'plan');
         await r.driver.ask(jobs[1]!.job, jobs[1]!.cwd, 'plan');
@@ -529,7 +543,8 @@ for (const adapter of ADAPTERS) {
       });
 
       it('keeps one lane per job: its next stage waits until the first is handed back', async () => {
-        const r = await rig();
+        // A whole 2 s claim window passes between the claim and the result; losing the stage is not what is tested here.
+        const r = await rig({ gateway: { heartbeatTimeoutMs: 30_000 } });
         const { job, cwd } = await r.newJob();
         const one = await r.driver.ask(job, cwd, 'plan');
         const two = await r.driver.ask(job, cwd, 'critique');
@@ -541,7 +556,8 @@ for (const adapter of ADAPTERS) {
       });
 
       it('the in-process worker comes first: a stage goes to it while it has a free slot, and to a remote worker only after', async () => {
-        const r = await rig({ gateway: { localSlots: 1 } });
+        // A whole 2 s claim window passes while mac holds a stage with no heartbeat; losing it is not what is tested here.
+        const r = await rig({ gateway: { localSlots: 1, heartbeatTimeoutMs: 30_000 } });
         const a = await r.newJob('a');
         const b = await r.newJob('b');
         const c = await r.newJob('c');
@@ -571,7 +587,8 @@ for (const adapter of ADAPTERS) {
     });
 
     it('a result too large for the endpoint gets 413, not a crash', async () => {
-      const r = await rig({ gateway: { maxPatchBytes: 1024 } });
+      // A 9 MB upload sits between the claim and the heartbeat; losing the stage is not what is tested here.
+      const r = await rig({ gateway: { maxPatchBytes: 1024, heartbeatTimeoutMs: 30_000 } });
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'plan');
       const got = (await r.take(TOKENS.mac)).json;

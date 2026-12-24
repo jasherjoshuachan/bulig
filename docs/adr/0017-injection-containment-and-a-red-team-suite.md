@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test) and 9 (a target repo's own files off by default) are built; the other steps are not yet.
 
 ## Context
 
@@ -43,10 +43,10 @@ issue someone else wrote.
   and on the server the worker's own user, network namespace and system call filters, checked by `deploy/fence-check.sh` with
   `deploy/lib/fence.sh`. A stage can only change files on disk; the scope guard and the person's two taps stand between those files and
   a merge.
-- Gap: Claude Code reads a target repo's own instruction file (`CLAUDE.md`) and project settings (`.claude/`), and the worker does not
-  turn that off. The example config turns project settings on explicitly (`"extraArgs": ["--setting-sources", "project,local"]` in
-  `bulig.config.example.json`). Those files reach the model as instructions, not data. A project settings file can also add to the
-  allowed tools (the OS sandbox still holds).
+- Gap when this was written, closed by step 9 of the order of work: Claude Code read a target repo's own instruction file (`CLAUDE.md`)
+  and project settings (`.claude/`), and the worker did not turn that off. The example config turned project settings on explicitly
+  (`"extraArgs": ["--setting-sources", "project,local"]` in `bulig.config.example.json`). Those files reached the model as instructions,
+  not data. A project settings file could also add to the allowed tools.
 - Gap: the Claude login is in the stage's environment (`buildClaudeEnv`), so any command the stage runs (`node`, `npm`) can read it. The
   network allowlist stops it going out directly to most hosts, but nothing stops it being written into a reply, a tool command, a file
   name or a file that is then committed and pushed.
@@ -525,7 +525,25 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 8. The closed list of parsed fields (point 2), with its test.
 9. Target repo instruction and settings files off by default, with a per-repo opt-in that passes the file as data. This changes the
    example config's `extraArgs` too. The step first proves which switch actually stops a repo's `CLAUDE.md` from loading, since the
-   setting-sources flag may not be it. (Decision 3 taken: off by default.)
+   setting-sources flag may not be it. (Decision 3 taken: off by default.) **Built.** Proven in
+   [the spike](../spikes/0017-step9-repo-instructions.md) on macOS: `--setting-sources ""` with `--strict-mcp-config` keeps out every
+   `CLAUDE.md`, rule, skill, command, agent, settings file and `.mcp.json`, and hooks were already off (`disableAllHooks`). Every run
+   carries both, and `extraArgs` can add back only the operator's own `user` sources. The opt-in is
+   `pluginConfig["pipeline-dev"].repoInstructions`, `mode: "data"`: the job folder's top `CLAUDE.md` only, at most 12,000 characters,
+   no link out of the folder or into `.git`, inside a data block, every `@` made full-width. Claude Code's auto-memory is off too
+   (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, which neither the repository nor `passEnv` can undo), so no per-project `MEMORY.md` reaches
+   the model. What stays uncovered:
+   - Before Claude Code 2.1.246 a repository's settings file can widen the sandbox's writable paths despite the switches: its `sandbox`
+     block, or some `Edit(<path>)` allow rules. The worker starts no stage in a folder whose `.claude/settings.json` or
+     `settings.local.json` has a `sandbox` block or an `Edit` or `Write` allow rule that is not plainly inside the repository, or cannot
+     be parsed. A bare `Edit` or `Write` and a plain relative path (`Edit(src/**)`) pass.
+   - The check runs once, before the stage. On those versions a linked `.claude` can also widen where a command writes, so the worker
+     starts no stage where `.claude` or a settings file is a link.
+   - Recent commit subjects and untracked file names reach the model through Claude's git status, outside any data block.
+   - On those versions the main checkout's untracked `.claude/settings.local.json` (the operator's own file) is applied to a stage in
+     a linked worktree, and the check does not read it. Keep write rules out of it, or run 2.1.246 or newer.
+   - The repository's other files are still read with Read and Grep, as before; that is untrusted input 2.
+   - None of this is proven on Linux.
 10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes).
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
     prompt injection row.
@@ -539,6 +557,8 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 - Fail-closed screening can stop a good job if a canary or a known value really is in its output. That is the point: a person looks, and
   nothing is sent until then.
 - Turning off a repo's own `CLAUDE.md` loses context that some repos rely on. The opt-in gives it back as data.
+- A repo whose tracked Claude Code settings carry a `sandbox` block or an `Edit` or `Write` permission rule cannot run stages until
+  they are taken out.
 - Requiring `allowedUserIds` breaks a Telegram config without it. The start-up error says what to add.
 - The proxy is one more moving part on the worker's side. If it is down, stages cannot reach the model and fail, which is the closed side
   to fail on.

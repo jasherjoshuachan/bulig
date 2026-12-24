@@ -79,6 +79,8 @@ export interface GithubBehaviour {
   commitScreen?: unknown;
   prScreen?: unknown;
   refuseMerge?: (string | undefined)[];
+  /** The job folder worktree.ready names, for a test that needs real files in it. Default a path that does not exist. */
+  cwd?: string;
   failWorktree?: string;
   failPr?: string;
   failCommit?: string;
@@ -134,7 +136,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         sent.push({ type: e.type, payload: e.payload });
         if (b.failWorktree) return ctx.emit('worktree.failed', { error: b.failWorktree }, e.jobId);
         const p = e.payload as { branch: string };
-        ctx.emit('worktree.ready', { cwd: `/fake/wt/${e.jobId}`, branch: p.branch }, e.jobId);
+        ctx.emit('worktree.ready', { cwd: b.cwd ?? `/fake/wt/${e.jobId}`, branch: p.branch }, e.jobId);
       });
       ctx.on('worktree.cleanup.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

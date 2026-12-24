@@ -246,6 +246,7 @@ describe('the remote client screens before it sends', () => {
       expect(child.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
       expect(child.ANTHROPIC_BASE_URL).not.toBe(env.ANTHROPIC_BASE_URL);
       expect(child.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
+      expect(child.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
       expect((JSON.parse(readFileSync(call, 'utf8')) as { status: number }).status).toBe(200);
       // With two set, the API key wins over the file's token (put in CLAUDE_CODE_OAUTH_TOKEN) and goes as x-api-key.
       expect(seen).toHaveLength(1);

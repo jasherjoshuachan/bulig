@@ -17,12 +17,17 @@ const SHAPES = ['a.', 'ab-', 'a ', 'aaaa', 'sk-', 'eyJ.', 'password=', 'Bearer '
 const big = (shape: string) => shape.repeat(Math.ceil(MB / shape.length)).slice(0, MB);
 const NEEDLE = `${'a'.repeat(199)}b`;
 const check: HttpCheck = { type: 'http', name: 'site', url: 'https://example.com/', expectStatus: 200, expectText: NEEDLE, everyMin: 15, timeoutMs: 30_000 };
+/** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+const cpuNow = (): number => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
+};
 const bestOf3 = async (f: () => unknown) => {
   let best = Infinity;
   for (let i = 0; i < 3; i++) {
-    const t = performance.now();
+    const t = cpuNow();
     await f();
-    best = Math.min(best, performance.now() - t);
+    best = Math.min(best, cpuNow() - t);
   }
   return best;
 };

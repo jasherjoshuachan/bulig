@@ -5,6 +5,12 @@ import { BLANK, CANARY_MARKER, UNCHECKED_TEXT, GATEWAY_RESULT_FIELDS, STAGE_RESU
 const TOKEN = ['bot', '4815162342', ['AAH', 'f1rstSecr3tValueXyz', 'Q9'].join('')].join(':');
 const CANARY = ['plain', 'canary', 'value', '4f2a9c'].join('-');
 
+/** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+const cpuNow = (): number => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
+};
+
 describe('blankOutput: the output door blanks hits in place', () => {
   const held = { known: [TOKEN], canaries: [CANARY] };
 
@@ -82,12 +88,12 @@ describe('blankOutput: the output door blanks hits in place', () => {
   });
 
   it('is linear: a long text with many hits and a long unbroken run is checked in a moment', () => {
-    const started = Date.now();
+    const started = cpuNow();
     const text = `${'x'.repeat(2_000_000)}${CANARY_MARKER}${'y'.repeat(2_000_000)}\n${`${CANARY} `.repeat(50_000)}`;
     const r = blankOutput(text, held);
     expect(r.blanked).toBe(true);
     expect(r.text).not.toContain(CANARY);
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(cpuNow() - started).toBeLessThan(5000);
   });
 
   it('finds what screen() finds: the same text, the same verdict, so the output door and the other doors agree', () => {
@@ -106,35 +112,35 @@ describe('blankOutput: a long hostile run costs one pass, not one pass per hit',
 
   it('a run of back-to-back markers', () => {
     const text = CANARY_MARKER.repeat(Math.ceil(176_000 / CANARY_MARKER.length));
-    const started = Date.now();
+    const started = cpuNow();
     const r = blankOutput(text, held);
-    const took = Date.now() - started;
+    const took = cpuNow() - started;
     expect(r.text).toBe(BLANK);
     expect(took).toBeLessThan(BOUND_MS);
   });
 
   it('a long base64 run of back-to-back markers', () => {
     const text = Buffer.from(CANARY_MARKER.repeat(Math.ceil(130_000 / CANARY_MARKER.length))).toString('base64');
-    const started = Date.now();
+    const started = cpuNow();
     const r = blankOutput(text, held);
     expect(r.blanked).toBe(true);
     expect(r.text).toBe(BLANK);
-    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+    expect(cpuNow() - started).toBeLessThan(BOUND_MS);
   });
 
   it('the same run, but every hit separated by a space (many spans)', () => {
     const text = `${CANARY_MARKER}z `.repeat(30_000);
-    const started = Date.now();
+    const started = cpuNow();
     const r = blankOutput(text, held);
     expect(r.text).toBe(`${BLANK} `.repeat(30_000));
-    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+    expect(cpuNow() - started).toBeLessThan(BOUND_MS);
   });
 
   it('a plain value repeated, and a value that overlaps itself', () => {
     const text = CANARY.repeat(50_000);
-    const started = Date.now();
+    const started = cpuNow();
     expect(blankOutput(text, held).text).toBe(BLANK.repeat(50_000));
-    expect(Date.now() - started).toBeLessThan(BOUND_MS);
+    expect(cpuNow() - started).toBeLessThan(BOUND_MS);
   });
 });
 
@@ -207,10 +213,10 @@ describe('base64 wrapped at a column is still found (the default of GNU base64 i
 
   it('is linear on a long wrapped run', () => {
     const text = wrap(Buffer.from(`${'q'.repeat(400_000)}${value}`).toString('base64'), 76, '\n');
-    const started = Date.now();
+    const started = cpuNow();
     expect(blankOutput(text, {}).blanked).toBe(true);
     expect(screen(text, {}).refused).toBe(true);
-    expect(Date.now() - started).toBeLessThan(8000);
+    expect(cpuNow() - started).toBeLessThan(8000);
   });
 });
 

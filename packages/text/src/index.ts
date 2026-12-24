@@ -146,3 +146,10 @@ export function quoteLines(text: string, prefix: string, maxLines: number, maxCh
   const kept = all.slice(0, Math.max(0, maxLines)).map((l) => `${prefix}${flatLine(l, maxChars)}`.trimEnd());
   return { lines: kept, cut: all.length - kept.length };
 }
+
+/** The last `VERDICT: PASS|FAIL` line in a stage's text. Undefined when there is none. */
+export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
+  const all = [...text.matchAll(/^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/gim)];
+  const last = all[all.length - 1];
+  return last ? (last[1]!.toUpperCase() as 'PASS' | 'FAIL') : undefined;
+}

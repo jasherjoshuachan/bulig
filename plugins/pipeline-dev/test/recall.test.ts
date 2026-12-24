@@ -303,12 +303,17 @@ describe('hostile input: 1 MB per note, every step that runs on a recall', () =>
   const BUDGET_MS = 200;
   const SHAPES = ['`', '``\n', 'a ', '​', '\u001b[', ' \t\n', 'é', '\u{1F600}', '- ', '~~~'];
   const big = (shape: string) => shape.repeat(Math.ceil(MB / shape.length)).slice(0, MB);
+  /** CPU time (user + system) this process has used, in ms. Other work taking the cores does not add to it, as it does to the wall clock. */
+  const cpuNow = (): number => {
+    const u = process.cpuUsage();
+    return (u.user + u.system) / 1000;
+  };
   const bestOf3 = (f: () => unknown) => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
-      const t = performance.now();
+      const t = cpuNow();
       f();
-      best = Math.min(best, performance.now() - t);
+      best = Math.min(best, cpuNow() - t);
     }
     return best;
   };

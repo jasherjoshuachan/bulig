@@ -2,11 +2,23 @@ import type { Store, StoreTx } from '../src/index.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Milliseconds to wait, or a promise to wait for: a test that decides for itself when the call goes on (see `gate`). */
+export type Delay = number | Promise<void>;
+
+/** A call held until the test lets it go, so "the store is late" does not depend on how fast the machine is. */
+export function gate() {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((r) => (enter = r));
+  const released = new Promise<void>((r) => (release = r));
+  return { entered, release, hold: (): Promise<void> => (enter(), released) };
+}
+
 export interface SlowOptions {
-  /** Milliseconds a call waits before it reaches the real store. A function sees the method and the call number (from 1). */
-  before?: number | ((method: string, n: number, args: unknown[]) => number);
-  /** Milliseconds the answer waits after the real store has done the work, as a slow network would. */
-  after?: number | ((method: string, n: number, args: unknown[]) => number);
+  /** How long a call waits before it reaches the real store. A function sees the method and the call number (from 1). */
+  before?: number | ((method: string, n: number, args: unknown[]) => Delay);
+  /** How long the answer waits after the real store has done the work, as a slow network would. */
+  after?: number | ((method: string, n: number, args: unknown[]) => Delay);
   /** Return true to make this call never settle. */
   hang?: (method: string, args: unknown[], n: number) => boolean;
 }
@@ -23,7 +35,11 @@ const METHODS = [
   'getState', 'setState', 'listState', 'deleteState', 'appendEvent', 'eventsAfter', 'eventsForJob',
 ] as const;
 
-const at = (v: number | ((m: string, n: number, a: unknown[]) => number) | undefined, m: string, n: number, a: unknown[]) => (typeof v === 'function' ? v(m, n, a) : (v ?? 0));
+const wait = async (v: number | ((m: string, n: number, a: unknown[]) => Delay) | undefined, m: string, n: number, a: unknown[]) => {
+  const d = typeof v === 'function' ? v(m, n, a) : (v ?? 0);
+  if (typeof d !== 'number') await d;
+  else if (d > 0) await sleep(d);
+};
 
 /** Wrap any adapter so every call takes time, or never ends. Used to find the places that only worked because the store was instant. */
 export function slowStore(inner: Store, options: SlowOptions = {}): SlowStore {
@@ -35,14 +51,12 @@ export function slowStore(inner: Store, options: SlowOptions = {}): SlowStore {
     for (const name of METHODS) {
       out[name] = async (...args: unknown[]) => {
         const call = ++n;
-        const wait = at(options.before, name, call, args);
-        if (wait > 0) await sleep(wait);
+        await wait(options.before, name, call, args);
         if (options.hang?.(name, args, call)) return new Promise(() => {});
         wrapped.applied.push(name);
         const result = await (target[name] as (...a: unknown[]) => Promise<unknown>)(...args);
         if (name === 'appendEvent') wrapped.logged.add((result as { id: string }).id);
-        const later = at(options.after, name, call, args);
-        if (later > 0) await sleep(later);
+        await wait(options.after, name, call, args);
         return result;
       };
     }

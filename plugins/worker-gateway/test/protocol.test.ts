@@ -36,13 +36,13 @@ for (const adapter of ADAPTERS) {
         return { job, cwd: addWorktree(world.repo, job.id) };
       };
       const claim = (token: string | undefined, workerId = 'mac', slots = 2) => post(boot.url, '/claim', token, { workerId, slots });
-      // A claim for a stage that is known to be waiting. On a loaded machine packing the repository can outlast one claim window, so ask again.
+      // A claim for a stage that is known to be waiting. On a loaded machine packing the repository can outlast one claim window (the
+      // stage is then queued again and the answer is 204), so ask again, for as long as a test can reasonably wait.
       const take = async (token: string | undefined, workerId = 'mac', slots = 2) => {
-        for (let i = 0; i < 6; i++) {
-          const res = await claim(token, workerId, slots);
-          if (res.status !== 204) return res;
-        }
-        return claim(token, workerId, slots);
+        const until = Date.now() + 40_000;
+        let res = await claim(token, workerId, slots);
+        while (res.status === 204 && Date.now() < until) res = await claim(token, workerId, slots);
+        return res;
       };
       const types = (t: string) => driver.events.filter((e) => e.type === t);
       return { ...boot, world, driver, newJob, claim, take, types };
@@ -156,7 +156,7 @@ for (const adapter of ADAPTERS) {
       const r = await rig();
       const { job, cwd } = await r.newJob();
       const stageId = await r.driver.ask(job, cwd, 'plan');
-      const got = await r.claim(TOKENS.mac);
+      const got = await r.take(TOKENS.mac);
       await post(r.url, '/result', TOKENS.mac, { stageId, attempt: got.json.attempt, outcome: 'failed', output: { error: 'claude exited with code 1' } });
       expect(r.types('stage.failed')[0]!.payload).toMatchObject({ stage: 'plan', error: 'claude exited with code 1', workerId: 'mac' });
     });
@@ -314,7 +314,7 @@ for (const adapter of ADAPTERS) {
         // pi's single slot is free for the next stage
         const next = await r.newJob('next');
         const nextStage = await r.driver.ask(next.job, next.cwd, 'plan');
-        expect((await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1 })).json.stageId).toBe(nextStage);
+        expect((await r.take(TOKENS.pi, 'pi', 1)).json.stageId).toBe(nextStage);
       });
 
       it('after a takeover, the old worker\'s late result gets 409 and is ignored; the new attempt\'s result is the one that counts', async () => {
@@ -431,14 +431,14 @@ for (const adapter of ADAPTERS) {
         await r.driver.ask(jobs[0]!.job, jobs[0]!.cwd, 'plan');
         await r.driver.ask(jobs[1]!.job, jobs[1]!.cwd, 'plan');
         // pi is capped at 1 slot by the config, whatever it asks for
-        const first = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 8 });
+        const first = await r.take(TOKENS.pi, 'pi', 8);
         expect(first.status).toBe(200);
         const t0 = Date.now();
         const second = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 8 });
         expect(second.status).toBe(204);
         expect(Date.now() - t0).toBeGreaterThanOrEqual(1500); // it waited the whole claim window
         // mac asks for one slot only
-        expect((await post(r.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 1 })).status).toBe(200);
+        expect((await r.take(TOKENS.mac, 'mac', 1)).status).toBe(200);
         const none = await post(r.url, '/claim', TOKENS.mac, { workerId: 'mac', slots: 1 });
         expect(none.status).toBe(204);
         // when the first stage is done, pi has room again
@@ -470,7 +470,11 @@ for (const adapter of ADAPTERS) {
         expect((await r.claim(TOKENS.mac)).status).toBe(204);
         // pi has the repository but says it only has another one
         expect((await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: ['/not/this'] })).status).toBe(204);
-        expect((await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: [r.world.repo] })).json.stageId).toBe(stageId);
+        // as take(), but naming the repository it has: a claim window can end while the repository is still being packed
+        const until = Date.now() + 40_000;
+        let named = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: [r.world.repo] });
+        while (named.status === 204 && Date.now() < until) named = await post(r.url, '/claim', TOKENS.pi, { workerId: 'pi', slots: 1, projects: [r.world.repo] });
+        expect(named.json.stageId).toBe(stageId);
       });
 
       it('keeps one lane per job: its next stage waits until the first is handed back', async () => {

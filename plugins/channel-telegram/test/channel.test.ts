@@ -1137,6 +1137,16 @@ describe('stage.checked lines', () => {
   });
 });
 
+describe('stage.completed verdict', () => {
+  const ev = (result: string) => ({ id: 'e', type: 'stage.completed', payload: { stage: 'review', result }, jobId: 'abcdef1234567890', source: 'test', at: '2026-01-01T00:00:00Z' });
+
+  it('shows the last VERDICT line, the one that decides the job', () => {
+    expect(progressLine(ev('VERDICT: PASS\nThen I found a bug.\nVERDICT: FAIL'))).toBe('[abcdef12] review finished: FAIL');
+    expect(progressLine(ev('```\nVERDICT: FAIL\n```\n> verdict: pass'))).toBe('[abcdef12] review finished: PASS');
+    expect(progressLine(ev('The reviewer wrote "VERDICT: PASS".'))).toBe('[abcdef12] review finished');
+  });
+});
+
 describe('/retry does not start a second job for the same one', () => {
   const failedJob = async (title = 'Add multiply', now?: () => number) => {
     const fake = await startFake();

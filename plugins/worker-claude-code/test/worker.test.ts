@@ -7,6 +7,7 @@ import { createKernel } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import worker, {
   BASE_ALLOWED_DOMAINS,
+  isAddressOrLocalhost,
   DENY_READ,
   GITHUB_HOSTS,
   createWorker,
@@ -226,10 +227,10 @@ describe('the OS sandbox (layer 1)', () => {
     expect(sandbox.autoAllowBashIfSandboxed).toBe(false);
   });
 
-  it('allows Claude and the npm registry, refuses every other host, and names GitHub as denied', () => {
+  it('allows only the npm registry (not the model API: ADR 0017 point 6), refuses every other host, and names GitHub as denied', () => {
     const { sandbox } = sandboxSettings() as { sandbox: Record<string, any> };
     expect(sandbox.network.strictAllowlist).toBe(true);
-    expect(sandbox.network.allowedDomains).toEqual(expect.arrayContaining(['api.anthropic.com', 'registry.npmjs.org']));
+    expect(sandbox.network.allowedDomains).toEqual(['registry.npmjs.org']);
     expect(sandbox.network.allowedDomains).toEqual(BASE_ALLOWED_DOMAINS);
     expect(sandbox.network.deniedDomains).toEqual(GITHUB_HOSTS);
     for (const host of ['github.com', 'api.github.com', '*.githubusercontent.com']) expect(sandbox.network.deniedDomains).toContain(host);
@@ -243,6 +244,43 @@ describe('the OS sandbox (layer 1)', () => {
     expect(sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
     const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' }, [], ['pypi.org', 'github.com']);
     expect(settingsOf(args).sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
+  });
+
+  it.each([
+    ['localhost', 'localhost'],
+    ['localhost, capitals and a trailing dot', 'LOCALHOST.'],
+    ['a localhost wildcard', '*.localhost'],
+    ['a localhost subdomain', 'app.localhost'],
+    ['localhost with a port', 'localhost:8080'],
+    ['dotted loopback', '127.0.0.1'],
+    ['dotted loopback with a port', '127.0.0.1:80'],
+    ['elsewhere in 127/8', '127.255.0.9'],
+    ['short form', '127.1'],
+    ['one decimal number', '2130706433'],
+    ['one hex number', '0x7f000001'],
+    ['octal parts', '0177.0.0.1'],
+    ['hex parts', '0x7f.0.0.0x1'],
+    ['full-width digits and ideographic dots', '\uff11\uff12\uff17\u30020\u30020\u30021'],
+    ['a wildcard over an address', '*.0.0.1'],
+    ['any address', '0.0.0.0'],
+    ['a documentation address', '192.0.2.1'],
+    ['a private address', '10.0.0.1'],
+    ['IPv6 loopback', '::1'],
+    ['bracketed IPv6', '[::1]'],
+    ['bracketed IPv6 with a port', '[::1]:443'],
+    ['IPv6 written in full', '0:0:0:0:0:0:0:1'],
+    ['mapped, dotted', '::ffff:127.0.0.1'],
+    ['mapped, hex', '::ffff:7f00:1'],
+    ['mapped, bracketed', '[::ffff:127.0.0.1]'],
+    ['a documentation IPv6 address', '2001:db8::1'],
+  ])('allowDomains never takes an address or this machine (%s)', (_what, host) => {
+    expect(isAddressOrLocalhost(host)).toBe(true);
+    const { sandbox } = sandboxSettings(['pypi.org', host]) as { sandbox: Record<string, any> };
+    expect(sandbox.network.allowedDomains).toEqual([...BASE_ALLOWED_DOMAINS, 'pypi.org']);
+  });
+
+  it('allowDomains keeps names, numbers in some of their labels or not', () => {
+    for (const d of ['pypi.org', '*.example.com', 'localhost.example.com', '1.example.com', '0x7f.example.com', 'pypi.org:443', 'example.com.']) expect(isAddressOrLocalhost(d), d).toBe(false);
   });
 
   it('hides the places gh and git keep their logins from sandboxed reads', () => {
@@ -1110,7 +1148,12 @@ describe('worker-claude-code plugin', () => {
     expect(raw).not.toContain('leak_check');
     expect(env.PATH).toBeTruthy();
     expect(env.HOME).toBeTruthy();
-    expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-test');
+    // The login goes to the run's credential proxy, never to the child (ADR 0017 point 6): the child holds a run token and the proxy's address.
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(raw).not.toContain('sk-ant-test');
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^bulig-run-[A-Za-z0-9_-]{43}$/);
+    expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
   });
 
   it('the child gets a fresh empty GH_CONFIG_DIR per stage, hardened git env, no ssh agent, and the dir is removed afterwards', async () => {

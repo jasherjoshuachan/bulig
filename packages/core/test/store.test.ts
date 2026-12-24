@@ -74,4 +74,19 @@ describe('SqliteStore', () => {
     raw.close();
     await s.close();
   });
+
+  it('a late rollback does not take back a release made after abort() had already ended the transaction', async () => {
+    const s = new SqliteStore(tempDb());
+    const a = await s.acquireLease('a', 60_000);
+    await s
+      .transaction(async () => {
+        expect(await s.renewLease('a', a.generation, 60_000)).toBe(true);
+        s.abort(); // the queue gave up on this transaction
+        await s.releaseLease('a', a.generation); // and the kernel stops
+        throw new Error('the task woke up late');
+      })
+      .catch(() => {});
+    expect((await s.acquireLease('b', 60_000)).generation).toBe(a.generation + 1);
+    await s.close();
+  });
 });

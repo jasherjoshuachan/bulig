@@ -225,7 +225,11 @@ A canary is a fake secret that nothing has any use for. If one turns up at a doo
 **What to do. Treat it as a real leak until you know better.**
 
 1. Stop the worker: `ssh bulig-host 'systemctl stop bulig-worker.service'`.
-2. Read the event: `ssh bulig-host '/usr/local/lib/bulig/current/bulig-cli.sh history <job id>'` (find the job with `status`), and `journalctl -u bulig.service` around the time of the alert. Find what the stage was asked to do and what text it had read (the issue, the repo's files, memory).
+2. Find the hit. This lists the newest ones with their door and job, and no value:
+   ```bash
+   ssh bulig-host "runuser -u postgres -- psql -X -h /var/run/postgresql -p 5436 -d bulig -c \"SELECT seq, at, type, source, job_id, payload->'screen'->'kinds' AS kinds FROM events WHERE payload->'screen'->'kinds' ?| array['canary', 'canary-marker'] ORDER BY seq DESC LIMIT 20\""
+   ```
+   With a job id, read the job: `ssh bulig-host '/usr/local/lib/bulig/current/bulig-cli.sh history <job id>'`. An `output.screened` hit has no job id when the message was not about one job (a monitor line, a reply to a chat command). Then only its time and door say where to look: the chat or the terminal at that time. Either way, read `journalctl -u bulig.service` around it. Find what the stage was asked to do and what text it had read (the issue, the repo's files, memory).
 3. If it was injected text, treat every credential the worker holds or can read as seen (the Claude login, `worker-token`, the read-only GitHub token, `passEnv` values) and replace them.
 4. Rotate the canaries (below), then start the worker again.
 

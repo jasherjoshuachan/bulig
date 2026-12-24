@@ -172,7 +172,7 @@ export interface BootOptions {
 }
 
 /**
- * The kernel's lease for these rigs. None of them is about losing it, and a renewal that has not come back by the next beat ends
+ * The kernel's lease for these rigs. None of them is about losing it (the one test that is overrides the beat), and a renewal that has not come back by the next beat ends
  * the kernel (ADR 0010): a one second beat on Postgres was lost to a single stall of a loaded CI runner, and the test sat silent.
  */
 const LEASE = { leaseHeartbeatMs: 3_000, leaseTtlMs: 30_000 };

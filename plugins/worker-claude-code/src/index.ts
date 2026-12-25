@@ -568,8 +568,7 @@ const inBackground = (target: string): string => (target.endsWith(' &') ? target
  * is not an error, so without this a test run that never ended would be recorded as one that passed.
  */
 const BACKGROUND_REPLY =
-  /^[ \t]*(?:Command (?:running in background with ID\b|did not complete within its\b.{0,60}\bmoved to the background\b|was moved to the background\b|was manually backgrounded\b)|Not started: this same command\b)/;
-const BACKGROUND_LINE = new RegExp(BACKGROUND_REPLY.source, 'm');
+  /^[ \t]*(?:Command (?:running in background with ID\b|did not complete within its\b.{0,60}\bmoved to the background\b|was moved to the background\b|was manually backgrounded\b)|Not started: this same command\b)/m;
 /**
  * What the command had printed by then comes before the notice. The structured result says it all the same, but the messages of a
  * sub-agent have none, so there the notice counts on any line. A run that printed such a line itself is then marked too: a warning
@@ -577,8 +576,9 @@ const BACKGROUND_LINE = new RegExp(BACKGROUND_REPLY.source, 'm');
  */
 const wentToBackground = (msg: object, text: string): boolean => {
   const { tool_use_result: r } = msg as { tool_use_result?: unknown };
-  if (typeof r !== 'object' || r === null) return BACKGROUND_LINE.test(text);
-  return typeof (r as { backgroundTaskId?: unknown }).backgroundTaskId === 'string' || BACKGROUND_REPLY.test(text);
+  const at = text.search(BACKGROUND_REPLY);
+  if (typeof r !== 'object' || r === null) return at >= 0;
+  return typeof (r as { backgroundTaskId?: unknown }).backgroundTaskId === 'string' || at === 0;
 };
 
 function recordOf(tool: string, input: unknown): EvidenceRecord {

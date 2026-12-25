@@ -53,8 +53,13 @@ function readWord(line: string, i: number): { word: Word; end: number } | undefi
 const JOIN_OUTPUT = /^(?:2>&1|1?>&2)(?= |&&|$)/;
 /** `>`, `>>`, `2>` and the like. Not `&>`: a plain `sh` reads that as a background run. */
 const TO_FILE = /^[12]?>>? ?(?=[^ >&|<])/;
-/** Where output may go: nowhere, or a file that no runner or package manager reads. `> scripts/verify.sh` would empty the script first. */
+/** Where output may go: nowhere, or a file no runner reads by itself. `> scripts/verify.sh` would empty the script first. */
 const OUTPUT_FILE = /^(?:\/dev\/null|[\w@./~-]+\.(?:log|txt|out))$/;
+/**
+ * May a runner be handed this word? Not when it can name a file of the kind above: the line may have just written it, as a config
+ * (`-c c.txt`), a list of flags (`tsc @a.txt`) or a test. A wildcard must end in the extension of a source file for the same reason.
+ */
+const handable = (w: string) => !/\/dev\/null|\.(?:log|txt|out)(?!\w)/i.test(w) && (!/[*?[{(]/.test(w) || /\.(?:[cm]?[jt]sx?|py)$/.test(w));
 
 /** The commands of a line joined only by `&&`, each as its words without its redirects, or undefined when the line holds anything else. */
 function readLine(command: string): Word[][] | undefined {
@@ -123,10 +128,13 @@ const isReporter = (v: string) => v.split(',').every((r) => REPORTER.test(r));
 /** A config is a file by its path. jest also takes JSON there, which is not one. */
 const CONFIG_FLAG = /^(?:--config|-c)$/;
 const isFile = (v: string) => /^[\w@./ -]+$/.test(v);
+/** Flags whose value picks tests or packages by their names. No tool opens it as a file, so it may hold any text. */
+const NAME_FLAG = /^(?:-t|--testNamePattern|--grep|-g|--grep-invert|--test-name-pattern|-k|-run|--filter|-F)$/;
 
+/** A path, a name or a pattern. pytest and tsc read a word that starts with `@` as a file of flags, so it starts as a path does. */
+const anyWord = (w: string) => /^[\w./~*]/.test(w) && handable(w);
 /** A word that can only be a path, never a subcommand (`list`, `init`, `help`). */
-const pathLike = (w: string) => /[./]/.test(w);
-const anyWord = () => true;
+const pathLike = (w: string) => anyWord(w) && /[./]/.test(w);
 
 /** Is every flag on the list, with a value where it takes one, and every other word allowed by `operand`? A bare `--` is on no list. */
 function known(args: readonly string[], flags: Flags, operand: (w: string) => boolean): boolean {
@@ -142,6 +150,7 @@ function known(args: readonly string[], flags: Flags, operand: (w: string) => bo
     if (!flags.value.includes(name)) return false;
     const value = eq < 0 ? args[++i] : a.slice(eq + 1);
     if (value === undefined || value.startsWith('-')) return false;
+    if (!NAME_FLAG.test(name) && !handable(value)) return false;
     if (REPORTER_FLAG.test(name) && !isReporter(value)) return false;
     if (CONFIG_FLAG.test(name) && !isFile(value)) return false;
   }
@@ -167,7 +176,7 @@ const NODE_TEST: Flags = {
 };
 const PYTEST: Flags = { value: ['-k', '-m', '--maxfail', '-n', '--tb', '--durations'], bare: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-ra', '--lf', '--ff'] };
 const UNITTEST: Flags = { value: ['-s', '-p', '-t', '-k'], bare: ['-v', '-q', '-f', '-b'] };
-const GO_TEST: Flags = { value: ['-run', '-count', '-timeout', '-p', '-parallel', '-tags'], bare: ['-v', '-race', '-cover', '-short', '-failfast'] };
+const GO_TEST: Flags = { value: ['-run', '-timeout', '-p', '-parallel', '-tags'], bare: ['-count=1', '-v', '-race', '-cover', '-short', '-failfast'] };
 const GO_BUILD: Flags = { value: ['-tags', '-p'], bare: ['-v', '-race'] };
 const CARGO: Flags = {
   value: ['-p', '--package', '--features', '--test', '--bin'],
@@ -182,6 +191,9 @@ const SCRIPT: Flags = {
   bare: ['--run', '--coverage', '--silent', '--verbose', '--runInBand', '--ci', '--noEmit', '--fix'],
 };
 
+/** The runners `pnpm dlx` fetches by their own names. `biome` and `tsc` there are other people's packages. */
+const DLX = /^(?:vitest|jest|mocha|playwright|eslint)$/;
+
 /** What a package's own runner does when it is run by its name (`npx vitest run`, `pnpm exec tsc -p .`), or undefined. */
 function packageProgram([program, ...args]: readonly string[]): RunKind | undefined {
   switch (program) {
@@ -189,15 +201,19 @@ function packageProgram([program, ...args]: readonly string[]): RunKind | undefi
       // Without `run` in front, a first word such as `list` or `init` is a command that runs no test.
       return known(args[0] === 'run' ? args.slice(1) : args, VITEST, args[0] === 'run' ? anyWord : pathLike) ? 'test' : undefined;
     case 'jest':
-      return known(args, JEST, anyWord) ? 'test' : undefined;
+      // `jest help` prints the usage.
+      return known(args, JEST, pathLike) ? 'test' : undefined;
     case 'mocha':
       return known(args, MOCHA, pathLike) ? 'test' : undefined;
     case 'playwright':
       return args[0] === 'test' && known(args.slice(1), PLAYWRIGHT, anyWord) ? 'test' : undefined;
     case 'tsc':
       return known(args, TSC, anyWord) ? 'build' : undefined;
-    case 'eslint':
-      return known(args, ESLINT, anyWord) ? 'build' : undefined;
+    case 'eslint': {
+      // ESLint 8 with no file named checks nothing and exits 0.
+      let named = false;
+      return known(args, ESLINT, (w) => (named = anyWord(w))) && named ? 'build' : undefined;
+    }
     case 'biome':
       return /^(?:check|ci|lint)$/.test(args[0] ?? '') && known(args.slice(1), BIOME, anyWord) ? 'build' : undefined;
     default:
@@ -228,7 +244,7 @@ const MANAGERS: Record<string, Flags> = {
 };
 
 /** What an install may be given: nothing that names a package, a folder or a registry. */
-const INSTALL: Flags = { value: [], bare: ['--no-audit', '--no-fund', '--silent', '-s', '--prefer-offline', '--offline', '--frozen-lockfile', '--ignore-scripts', '--include=dev'] };
+const INSTALL: Flags = { value: [], bare: ['--no-audit', '--no-fund', '--silent', '-s', '--prefer-offline', '--offline', '--frozen-lockfile', '--ignore-scripts', '--include=dev', '--legacy-peer-deps', '--immutable'] };
 
 /** The words from the first one that is not a flag of the manager's own, or undefined when a flag there is not on its list. */
 function afterOwnFlags(args: readonly string[], own: Flags): readonly string[] | undefined {
@@ -252,7 +268,7 @@ function managerKind(manager: string, args: readonly string[]): RunKind | 'safe'
   if (!line) return undefined;
   const [command, ...rest] = line;
   if (command === undefined) return undefined;
-  if (manager !== 'bun' && /^(?:install|i)$/.test(command)) return known(rest, INSTALL, () => false) ? 'safe' : undefined;
+  if (/^(?:install|i)$/.test(command)) return known(rest, INSTALL, () => false) ? 'safe' : undefined;
   if (manager === 'npm' && command === 'ci') return known(rest, INSTALL, () => false) ? 'safe' : undefined;
 
   if (manager === 'npm' && (command === 'exec' || command === 'x')) {
@@ -262,6 +278,7 @@ function managerKind(manager: string, args: readonly string[]): RunKind | 'safe'
   }
   if (manager === 'pnpm' && (command === 'exec' || command === 'dlx')) {
     const { words } = execWords(rest, false);
+    if (command === 'dlx' && !DLX.test(words[0] ?? '')) return undefined;
     return command === 'exec' && words[0] === 'node' ? nodeTest(words.slice(1)) : packageProgram(words);
   }
 
@@ -283,6 +300,8 @@ function managerKind(manager: string, args: readonly string[]): RunKind | 'safe'
     if (program) return program;
     if (manager === 'yarn' && name === 'check') return undefined; // yarn's own command, which looks at the lockfile
   }
+  // With no such script, `bun run test ./x` is the system's own `test ./x`, which passes.
+  if (manager === 'bun' && handed.length) return undefined;
   return known(handed, SCRIPT, pathLike) ? scriptKind(name) : undefined;
 }
 

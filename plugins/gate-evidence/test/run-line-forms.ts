@@ -13,12 +13,15 @@ export const TEST_RUNS: readonly string[] = [
     'bun test', 'bun run test', 'npm exec -- vitest list.test.ts', 'CI=1 npm test', 'NODE_ENV=test FORCE_COLOR=0 npx vitest run', 'TZ=UTC LANG=C LC_ALL=C npm test',
     'NO_COLOR=1 DEBUG=x pnpm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'npm test -- --grep "a|b"', "npx vitest run -t 'x | y'", 'npm test && echo ok',
     "npm test\n", 'npm test 2>&1', 'npm test -- --grep "a #1"',
+    'pnpm --filter "@x/*" test', 'npx jest src/a.test.ts', "npx mocha 'test/**/*.test.js'", 'bun install && bun test', 'npm ci --legacy-peer-deps && npm test', 'yarn install --immutable && yarn test',
+    'go test -count=1 ./...', 'pytest tests/test_a.py::test_x', 'npx vitest run packages/@x/y/a.test.ts', 'npx vitest run -t "reads a.txt (twice)"', 'npm test > check.log 2>&1',
 ];
 
 /** Lines that count as a build, typecheck or lint. */
 export const BUILD_RUNS: readonly string[] = [
     'npm run typecheck', 'pnpm build', 'pnpm typecheck', 'npm run lint', 'npx tsc --noEmit', 'tsc -p .', 'eslint .', 'npm run build', 'pnpm --filter x typecheck',
     'npm run-script lint', 'pnpm exec tsc -p .', 'pnpm exec eslint .', 'yarn build', 'npx tsc --noEmit && echo ok',
+    'npx eslint .', 'npx eslint --max-warnings 0 src', 'npx tsc -p packages/a', 'npx biome check .',
 ];
 
 /**
@@ -118,6 +121,14 @@ export const NOT_RUNS: readonly string[] = [
   'npx vitest run --reporter=./exit.mjs', 'npx mocha --reporter ./exit.cjs', 'npx vitest run --reporter=dot,./exit.mjs', `npx jest --config '{"testMatch":[]}'`, 'npx vitest run -t --help', 'npx tsc --noCheck', 'npx mocha init site', 'npx biome format .', 'yarn check', 'bun build',
   // The name of a variable in quotes, a command built by the shell, a name with a wildcard.
   'npm "$X"', 'npm test $X', 'npm test `x`', 'npm $(echo test)', 'n?m test', 'npm te{st,}', 'npm test <(x)', 'npm test < /dev/null', 'npm test "a', "npm test 'a", 'npm test &&', '&& npm test', 'npm test && && true', '',
+  // Allowlist round 1, each run for real unless noted: exit 0 with the tests or the check not run.
+    'npx jest help', 'npx jest a.test.js help', 'echo --version > a.txt && npx tsc @a.txt', 'echo --version > a.txt && npm run typecheck -- @./a.txt',
+    'echo --collect-only > a.txt && python3 -m pytest @a.txt', 'npx tsc @a', 'pytest @flags', "echo 'process.exit(0)' > c.txt && npx playwright test -c c.txt",
+    'echo x > m.txt && npx mocha --config m.txt', 'echo x > m.txt && npx mocha --config=./m.txt', 'npx eslint', 'npx eslint --ext .js',
+  // The same causes by other ways in (not run): a file the line wrote, a tool that is not there, a count of none.
+    'echo x > a.txt && npx tsc -p a.txt', 'echo x > a.txt && npm run typecheck -- --project a.txt', 'echo x > e.out && npx vitest run --environment ./e.out',
+    'echo x > c.log && npx eslint --cache --cache-location c.log .', 'echo x > c.txt && npx mocha ./c.txt', "echo x > c.txt && npx mocha './c.*'", "echo x > c.txt && npx mocha './{c.txt,a.js}'",
+    'npx tsc -p /dev/null', 'go test -count=0 ./...', 'go test -count 0 ./...', 'pnpm dlx biome check .', 'pnpm dlx tsc', 'bun run test ./x', 'bun run test --coverage',
 ];
 
 /** Real runs this short list does not take. Each costs a warning, never a false pass. */

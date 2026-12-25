@@ -14,7 +14,7 @@ export const TEST_RUNS: readonly string[] = [
     'NO_COLOR=1 DEBUG=x pnpm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'npm test -- --grep "a|b"', "npx vitest run -t 'x | y'", 'npm test && echo ok',
     "npm test\n", 'npm test 2>&1', 'npm test -- --grep "a #1"',
     'pnpm --filter "@x/*" test', 'npx jest src/a.test.ts', "npx mocha 'test/**/*.test.js'", 'bun install && bun test', 'npm ci --legacy-peer-deps && npm test', 'yarn install --immutable && yarn test',
-    'go test -count=1 ./...', 'pytest tests/test_a.py::test_x', 'pytest -k "adds and not slow"', 'npm test -- --testNamePattern adds', 'npx vitest run packages/@x/y/a.test.ts', 'npx vitest run -t "reads a.txt (twice)"', 'npm test > check.log 2>&1',
+    'go test -count=1 ./...', 'pytest tests/test_a.py::test_x', 'pytest -k "adds and not slow"', 'npm test -- --testNamePattern adds', 'npm test -- "src/app/(shop)/[id]/a.test.ts"', 'npm test -- src/@x/a+b.test.ts:12', 'npx vitest run packages/@x/y/a.test.ts', 'npx vitest run -t "reads a.txt (twice)"', 'npm test > check.log 2>&1',
 ];
 
 /** Lines that count as a build, typecheck or lint. */
@@ -133,7 +133,10 @@ export const NOT_RUNS: readonly string[] = [
     'echo test > a.log && echo --collect-only >> a.log && pytest -k @a.log', 'echo --collect-only > a.txt && pytest -k @a.txt', 'python3 -m pytest -k @a.out',
     "echo '[pytest11]' > p.egg-info/entry_points.txt && echo 'a = unittest.__main__' >> p.egg-info/entry_points.txt && python3 -m pytest", 'npm test -- -t src',
   // The same cause by other ways in (not run).
-    'pnpm test -t src', 'npm run build -- -t src', 'yarn test -g src', 'echo x > top_level.txt && pytest',
+    'npm test -- -g src', 'python3 -m unittest discover -t a.log', 'pnpm test -t src', 'npm run build -- -t src', 'yarn test -g src', 'echo x > top_level.txt && pytest',
+  // Allowlist round 3, each run for real with `make` behind the script but the last four: a setting for `make`, not a path.
+    'npm test -- SHELL=/usr/bin/true', 'npm test SHELL=/usr/bin/true', 'npm run build -- SHELL=/usr/bin/true', 'pnpm test SHELL=/usr/bin/true', 'yarn build SHELL=/usr/bin/true',
+    'npm test -- MAKEFLAGS=n/.', 'npm test -- "SHELL=/usr/bin/true"', 'npm test -- SHELL:=/usr/bin/true', 'npm test -- ./a=b', 'yarn test SHELL=/usr/bin/true',
 ];
 
 /** Real runs this short list does not take. Each costs a warning, never a false pass. */

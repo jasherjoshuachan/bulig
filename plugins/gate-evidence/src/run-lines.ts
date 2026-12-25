@@ -136,8 +136,11 @@ const NAME_FLAG = /^(?:-t|--testNamePattern|--grep|-g|--grep-invert|--test-name-
 
 /** A path, a name or a pattern. pytest and tsc read a word that starts with `@` as a file of flags, so it starts as a path does. */
 const anyWord = (w: string) => /^[\w./~*]/.test(w) && handable(w);
-/** A word that can only be a path, never a subcommand (`list`, `init`, `help`). */
-const pathLike = (w: string) => anyWord(w) && /[./]/.test(w);
+/**
+ * A word that can only be a path, never a subcommand (`list`, `init`, `help`). It holds what a path or a pattern is made of. `=` is
+ * not in it: `make` behind a package script takes `SHELL=/usr/bin/true` for a setting, and then runs nothing.
+ */
+const pathLike = (w: string) => anyWord(w) && /[./]/.test(w) && /^[\w./~*?@,+:(){}[\] -]+$/.test(w);
 
 /** Is every flag on the list, with a value where it takes one, and every other word allowed by `operand`? A bare `--` is on no list. */
 function known(args: readonly string[], flags: Flags, operand: (w: string) => boolean): boolean {
@@ -178,7 +181,7 @@ const NODE_TEST: Flags = {
   bare: ['--test', '--experimental-strip-types', '--experimental-test-coverage', '--no-warnings'],
 };
 const PYTEST: Flags = { value: ['-k', '-m', '--maxfail', '-n', '--tb', '--durations'], bare: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-ra', '--lf', '--ff'] };
-const UNITTEST: Flags = { value: ['-s', '-p', '-t', '-k'], bare: ['-v', '-q', '-f', '-b'] };
+const UNITTEST: Flags = { value: ['-s', '-p', '-k'], bare: ['-v', '-q', '-f', '-b'] };
 const GO_TEST: Flags = { value: ['-run', '-timeout', '-p', '-parallel', '-tags'], bare: ['-count=1', '-v', '-race', '-cover', '-short', '-failfast'] };
 const GO_BUILD: Flags = { value: ['-tags', '-p'], bare: ['-v', '-race'] };
 const CARGO: Flags = {

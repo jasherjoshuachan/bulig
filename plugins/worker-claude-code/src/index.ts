@@ -560,7 +560,7 @@ const flatCommand = (v: unknown): string =>
       .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ; '),
   );
 
-/** Marks a command whose end nobody saw, the way a shell writes it. The evidence gate counts no run on a line with a `&` in it. */
+/** Marks a command whose end nobody saw, the way a shell writes it. The evidence gate counts no run on a line with a lone `&` in it. */
 const inBackground = (target: string): string => (target.endsWith(' &') ? target : `${target} &`);
 
 /**

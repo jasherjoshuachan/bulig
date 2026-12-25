@@ -201,6 +201,11 @@ describe('buildArgs', () => {
     expect(allowed.filter((t) => /^(Read|Glob|Grep)\b/.test(t))).toEqual(['Read(./**)', 'Glob(./**)', 'Grep(./**)']);
   });
 
+  it('a read-only stage allows Glob and Grep on its own folder only: a search from above by another name showed the hidden paths', () => {
+    const allowed = listAfter(buildArgs({ stage: 'p', prompt: 'p', model: 'm', mode: 'readonly', cwd: '/x' }), '--allowedTools');
+    expect(allowed.filter((t) => /^(Read|Glob|Grep)\b/.test(t))).toEqual(['Read', 'Glob(./**)', 'Grep(./**)']);
+  });
+
   it.each(['edit', 'readonly'] as const)('%s stages deny Read on every path hidden from commands', (mode) => {
     const denied = listAfter(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' }), '--disallowedTools');
     expect(denied).toEqual(expect.arrayContaining(HIDDEN.map((p) => `Read(${p})`)));

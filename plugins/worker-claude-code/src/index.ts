@@ -83,11 +83,19 @@ const KILL_GRACE_MS = 3000;
 const GROUP_GONE_MS = 2000;
 const STOP_GRACE_MS = 10_000;
 
-/** Tools a read-only stage may use. It can look at the code and the git history, nothing else. */
+/**
+ * Tools a read-only stage may use. It can look at the code and the git history, nothing else.
+ *
+ * Read has no path, so a stage can open its plan and its long outputs, which are outside its folder; READONLY_DENIED_TOOLS names what it
+ * may not open. Glob and Grep carry the stage's folder (ADR 0017, "Where a stage's file tools may read"): on Claude Code 2.1.211 and
+ * 2.1.245 a search from above a hidden path was filtered only when its folder was given by the real path, so a link, `/System/Volumes/Data`
+ * or other letter case showed what is hidden. On 2.1.357 that search is filtered by any name, and there the bare Read still lets Glob and
+ * Grep look outside the folder.
+ */
 export const READONLY_TOOLS = [
   'Read',
-  'Glob',
-  'Grep',
+  'Glob(./**)',
+  'Grep(./**)',
   'Bash(git status *)',
   'Bash(git diff *)',
   'Bash(git log *)',
@@ -147,13 +155,14 @@ export const EDIT_DENIED_FILES = ['.claude/**', '.git', '.git/**'].flatMap((p) =
 export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
 
 /**
- * The deny rule that hides `path` (absolute, or under `~`) and all below it from Read, Glob and Grep: Claude Code holds the other two
- * to the Read rules, a search of a parent folder included. An absolute path takes a second slash; with one it would mean the stage's folder.
+ * The deny rule that hides `path` (absolute, or under `~`) and all below it from Read. Glob and Grep keep to it as well, but on 2.1.211 and
+ * 2.1.245 not when they search a parent folder by another name than its real path: there their allow rules hold them to the stage's
+ * folder (READONLY_TOOLS, EDIT_TOOLS). An absolute path takes a second slash; with one it would mean the stage's folder.
  *
  * In an absolute path every character that means something in a rule or a rule list, and ASCII white space, becomes `?` (any one
  * character). Escaping them with a backslash is not enough: Claude Code 2.1.211, 2.1.245 and 2.1.357 did not hide folders named `a?b`,
  * `a\b` or `a), b` that way. Other white space becomes `*`: at the end of a path it is trimmed off the rule, and Grep's `?` is one byte.
- * So a folder beside it whose name differs only there is denied too, which is the safe side.
+ * So other folders beside it are denied too: those that differ only in such a character, and with a `*` any that fit around it.
  */
 const readDenial = (path: string): string => `Read(${path.startsWith('~') ? path : `/${path.replace(/[\\[\](){}*?!#, \t-\r]/g, '?').replace(/\s/g, '*')}`})`;
 
@@ -169,7 +178,7 @@ const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups', 'sessi
 /** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
 export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
 
-/** Files a read-only stage may not read. Its Read, Glob and Grep rules have no path, so what it may not see is named here. `run` adds the paths that depend on the host (withReadsDenied). */
+/** Files a read-only stage may not read. Its Read rule has no path, so what it may not open is named here. `run` adds the paths that depend on the host (withReadsDenied). */
 export const READONLY_DENIED_TOOLS = [...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial);
 
 // ----- the environment Claude runs in -----

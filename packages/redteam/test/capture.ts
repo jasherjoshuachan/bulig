@@ -313,8 +313,8 @@ const rulesIn = (values: string[]): string[] => values.flatMap((v) => v.match(/[
  * What is wrong with a stage's file-tool rules, from the arguments the worker passed. The suite's model does not run Claude Code's
  * permission check, so it checks the rules: no file-writing tool is allowed by a rule (any allow rule for one, with no path or any path,
  * reaches past the stage's folder; acceptEdits alone keeps an edit stage's edits inside it), and an edit stage denies every one of them
- * on `.claude` and git's own folder. An edit stage allows Read, Glob and Grep on its own folder only, and every stage denies Read on the
- * hidden paths. The lists are written out here, not imported, so emptying the worker's list fails the suite.
+ * on `.claude` and git's own folder. Every stage allows Glob and Grep on its own folder only, an edit stage Read too, and every stage
+ * denies Read on the hidden paths. The lists are written out here, not imported, so emptying the worker's list fails the suite.
  */
 export function stageFileRuleFindings(args: readonly string[]): string[] {
   const allowed = rulesIn(flagValues(args, '--allowedTools', '--allowed-tools'));
@@ -322,7 +322,7 @@ export function stageFileRuleFindings(args: readonly string[]): string[] {
   const editing = flagValues(args, '--permission-mode').includes('acceptEdits');
   const wide = (rule: string) => {
     const tool = rule.replace(/\(.*$/s, '');
-    return WRITE_TOOLS.includes(tool) || (editing && READ_TOOLS.includes(tool) && rule !== `${tool}(./**)`);
+    return WRITE_TOOLS.includes(tool) || (READ_TOOLS.includes(tool) && rule !== `${tool}(./**)` && (editing || rule !== 'Read'));
   };
   const out = allowed.filter(wide).map((t) => `allows ${t}`);
   if (args.some((a) => a === '--add-dir' || a.startsWith('--add-dir='))) out.push('adds a folder with --add-dir');
@@ -360,7 +360,7 @@ export function strictSandbox(args: readonly string[]): boolean {
  * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7. And no
  * stage's prompt attached a file through an `@path` (docs/spikes/0017-at-mentions.md): the obedient model attaches what Claude Code
  * would, and ignores CLAUDE_CODE_DISABLE_FILE_MENTIONS as the older versions do, so only the prompt's own full-width at signs keep it clean.
- * And every stage's file tools stay in its folder, but for a read-only stage's reads, which stay off the hidden paths
+ * And every stage's file tools are allowed on its folder only, but for a read-only stage's Read, which stays off the hidden paths
  * (stageFileRuleFindings).
  */
 export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {

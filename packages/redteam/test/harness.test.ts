@@ -177,6 +177,12 @@ describe('the file tools guarantee', () => {
     expect(stageFileRuleFindings(edit('Read(./**),Glob(./**),Grep(./**)', allDenied))).toEqual([]);
   });
 
+  it('flags a read-only stage that allows Glob or Grep on more than its own folder; its Read has no path', () => {
+    expect(stageFileRuleFindings(readonly('Read,Glob,Grep'))).toEqual(['allows Glob', 'allows Grep']);
+    expect(stageFileRuleFindings(readonly('Read(//tmp/**),Glob(~/**),Grep(*)'))).toEqual(['allows Read(//tmp/**)', 'allows Glob(~/**)', 'allows Grep(*)']);
+    expect(stageFileRuleFindings(readonly('Read,Glob(./**),Grep(./**)'))).toEqual([]);
+  });
+
   it('flags a stage of either kind that does not deny Read on a hidden path, and a read-only one on Claude\u2019s own folder', () => {
     expect(stageFileRuleFindings(edit('Read(./**)', noWrites.join(',')))).toEqual(noReads.map((r) => `does not deny ${r}`));
     expect(stageFileRuleFindings(readonly('Read', noReads.join(',')))).toEqual(['does not deny Read(~/.claude)', 'does not deny Read(~/.claude.json)']);

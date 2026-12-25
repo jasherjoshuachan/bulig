@@ -538,10 +538,18 @@ allowed all three with no path, so they reached every file the worker's user can
 - **An edit stage reads its own folder.** Its rules are `Read(./**)`, `Glob(./**)` and `Grep(./**)`. Narrowing Read alone would not have
   been enough: a bare Glob or Grep still listed and searched any folder. Leaving the two out of the list is no answer either, since
   2.1.211 then does not offer them at all. A path outside, a `..`, or a link that leads out is refused.
-- **Every stage denies Read on the `DENY_READ` paths.** Claude Code holds Glob and Grep to these rules as well, also when they search a
-  parent folder. A rule matches the path as written, so when a hidden path, or `HOME`, is a link the worker adds the real path too. It
-  adds the same real paths to the sandbox's `denyRead`: under a linked `HOME` the sandbox of 2.1.211 and 2.1.245 hid none of these paths
-  from a command (2.1.357 does). A missing path, a broken link or a link to a device such as `/dev/null` adds nothing.
+- **A read-only stage searches its own folder.** Its rules are `Read`, `Glob(./**)` and `Grep(./**)`. Until this was added, on 2.1.211
+  and 2.1.245 the deny rules below filtered a search from above a hidden path only when its folder was given by its real path. By a link
+  in the repository, a linked `HOME`, `/System/Volumes/Data`, `/var` for `/private/var`, another letter case, or a file id, Grep showed
+  the hidden files' text and Glob their names. Now those two versions refuse Glob and Grep outside the folder; Grep in the run's own
+  saved long output still worked. 2.1.357 filters or refuses such a search by any of these names, and there the bare `Read` still lets Glob and Grep
+  look outside the folder.
+- **Every stage denies Read on the `DENY_READ` paths.** Read was refused on them by every spelling tried, on all three versions, unless a
+  folder in the path has one of the names under "What stays open". A rule matches the path as written, so when a hidden path, or `HOME`,
+  is a link the worker adds the real path too, and also the real path of a file that a link directly inside a hidden folder leads to (a
+  key kept with the dotfiles). It adds the same real paths to the sandbox's `denyRead`: under a linked `HOME` the sandbox of 2.1.211 and
+  2.1.245 hid none of these paths from a command (2.1.357 does). A missing path, a broken link, or a link to a device, pipe or socket
+  adds nothing.
 - **Odd names.** In a full path, a character that means something in a rule is written as the wildcard for one character, since a
   backslash did not hold on any of the three versions. White space outside ASCII is written as `*`. Other folders beside it that fit the
   pattern are denied as well: with `?` those that differ only in that character, with `*` possibly many more.
@@ -552,12 +560,15 @@ allowed all three with no path, so they reached every file the worker's user can
   time.
 - **What stays open.** A read-only stage can still open other files outside its folder with Read, another live run's folder in the temp
   directory included. If a stage's folder is reached through a link, full paths spelled through that link are refused: to an edit stage
-  for all three tools, to a read-only one for Glob and Grep on 2.1.211 and 2.1.245. A linked folder inside a hidden folder, and a link
-  deeper down in one, are not followed, so what they lead to can be read where it is kept. A read-only stage cannot read a repository
-  that is itself inside `~/.claude` or `CLAUDE_CONFIG_DIR`. A command an edit stage runs is held by the sandbox, which hides the
-  `DENY_READ` paths and nothing else. A file an edit stage's command leaves in the temp folder can no longer be opened with Read. On a
-  host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On 2.1.211 and 2.1.245
-  the sandbox does not hide a path from commands if a folder in it has `[` and `]` in its name (on 2.1.211, `*` or `?` too).
+  for all three tools, to a read-only one for Glob and Grep on 2.1.211 and 2.1.245. On 2.1.211 a hidden path can still be opened with
+  Read by another spelling, such as a link in the repository, when a folder in it has a name that Claude Code takes for a Windows path:
+  one that ends in a space or a dot, or holds `~1`. A backslash in the name does the same on 2.1.211 and 2.1.245. A linked folder inside
+  a hidden folder, and a link deeper down in one, are not followed, so what they lead to can be read where it is kept. A read-only stage
+  cannot read a repository that is itself inside `~/.claude` or `CLAUDE_CONFIG_DIR`. A command an edit stage runs is held by the sandbox,
+  which hides the `DENY_READ` paths and nothing else. A file an edit stage's command leaves in the temp folder can no longer be opened
+  with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On
+  2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder in it has `[` and `]` in its name (on 2.1.211, `*` or
+  `?` too).
 - **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
   Linux.** The red-team guarantee above checks these rules on every run too.
 

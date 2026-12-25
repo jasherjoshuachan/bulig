@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -433,26 +433,36 @@ function withSandboxPaths(args: readonly string[], list: 'allowWrite' | 'denyRea
 
 /**
  * Where these paths really are, for each one that is a link or is reached through one. A path that is missing, or a link to nothing, is
- * left out: there is nothing to read. So is one that leads to a device: `~/.gitconfig` linked to /dev/null is a common way to switch
+ * left out: there is nothing to read. So is one that leads to anything but a file or a folder (a device, a pipe, a socket): `~/.gitconfig` linked to /dev/null is a common way to switch
  * it off, it holds nothing to hide, and git and most shell commands need /dev/null (hiding it did no harm on macOS; Linux was not tried).
  * `native` gives the name as the disk spells it.
  */
-function realPaths(paths: readonly string[]): string[] {
+function realPaths(paths: readonly string[], folders = true): string[] {
   return paths.flatMap((path) => {
     try {
       const real = realpathSync.native(path);
       const kind = statSync(real);
-      return real !== path && (kind.isFile() || kind.isDirectory()) ? [real] : [];
+      return real !== path && (kind.isFile() || (folders && kind.isDirectory())) ? [real] : [];
     } catch {
       return [];
     }
   });
 }
 
+/** The links directly in this folder: a key kept in a dotfiles folder and linked into `~/.ssh` can be read where it is kept. */
+function linksIn(folder: string): string[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).flatMap((e) => (e.isSymbolicLink() ? [join(folder, e.name)] : []));
+  } catch {
+    return []; // not a folder, or not there
+  }
+}
+
 /**
  * The argument list with the read denials that depend on this host. A Read rule matches the path as it is written, and under a HOME that
  * is a link the sandbox of Claude Code 2.1.211 and 2.1.245 hid nothing (2.1.357 does), so a DENY_READ path that is a link, or is reached
- * through one, is denied where it leads as well: in the --disallowedTools (the first one) and in the sandbox's denyRead, from one list, for every stage. A
+ * through one, is denied where it leads as well, and so is a file that a link directly in one leads to (a linked folder there is not, since
+ * it could be one the stage works in): in the --disallowedTools (the first one) and in the sandbox's denyRead, from one list, for every stage. A
  * read-only stage (plan mode) is also kept out of Claude's own files under HOME and the host's CLAUDE_CONFIG_DIR by their real paths, and
  * out of the login and state files in `claudeDir`, the folder made for this run ('' when there is none). Those are Read rules only.
  * `env` is the child's, before `claudeDir` goes into it.
@@ -462,7 +472,8 @@ export function withReadsDenied(args: readonly string[], env: NodeJS.ProcessEnv,
   if (at === -1 || at + 1 >= args.length) return [...args];
   const readonly = args[args.indexOf('--permission-mode') + 1] === 'plan';
   const underHome = (paths: readonly string[]) => paths.map((p) => p.replace(/^~/, () => env.HOME || homedir()));
-  const hidden = realPaths(underHome(DENY_READ));
+  const named = underHome(DENY_READ);
+  const hidden = [...realPaths(named), ...realPaths(named.flatMap(linksIn), false)];
   const shared = env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [];
   const claude = readonly ? [...shared, ...realPaths([...underHome(CLAUDE_HOME_FILES), ...shared]), ...(claudeDir ? RUN_CLAUDE_FILES.map((f) => join(claudeDir, f)) : [])] : [];
   const out = withSandboxPaths(args, 'denyRead', hidden);

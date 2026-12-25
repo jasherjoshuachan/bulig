@@ -441,6 +441,29 @@ describe("the read denials that depend on the host (ADR 0017, where a stage's fi
     expect(list.filter((r) => r.startsWith('Read(//'))).toEqual(['Read(//run/credentials)', ...list.filter((r) => r.includes(CLAUDE_CONFIG_PREFIX))]);
   });
 
+  it.each(['edit', 'readonly'] as const)('%s: a file that a link directly in a hidden folder leads to is hidden too, a folder is not', async (mode) => {
+    const home = realpathSync(tmp());
+    for (const d of ['.ssh', 'dots', 'repo']) mkdirSync(join(home, d));
+    writeFileSync(join(home, 'dots', 'id_x'), 'x');
+    symlinkSync('../nowhere', join(home, '.ssh', 'broken'));
+    symlinkSync('../dots/id_x', join(home, '.ssh', 'id_x'));
+    symlinkSync('../repo', join(home, '.ssh', 'repo'));
+    const { list, sandbox } = await denied(mode, { HOME: home });
+    expect(sandbox).toEqual([...DENY_READ, `${home}/dots/id_x`]);
+    expect(list).toContain(`Read(/${home}/dots/id_x)`);
+    expect(list.join()).not.toContain('/repo');
+  });
+
+  it("a read-only stage's Claude folders are Read rules only: Claude Code runs its commands from files in its own folder", async () => {
+    const root = realpathSync(tmp());
+    for (const d of ['shared', 'real/.claude']) mkdirSync(join(root, d), { recursive: true });
+    symlinkSync('shared', join(root, 'link'));
+    symlinkSync('real', join(root, 'home'));
+    const { list, sandbox } = await denied('readonly', { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'link'), CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+    expect(list).toEqual(expect.arrayContaining([`Read(/${root}/shared)`, `Read(/${root}/link)`, `Read(/${root}/real/.claude)`]));
+    expect(sandbox).toEqual(DENY_READ);
+  });
+
   it("with no HOME in the child's environment the worker's own home is used", async () => {
     const root = realpathSync(tmp());
     mkdirSync(join(root, 'real', '.ssh'), { recursive: true });

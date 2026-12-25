@@ -88,7 +88,8 @@ issue someone else wrote.
 - Contained today: two fields are parsed out of model text into decisions: the `SCOPE:` block (shown on the plan card, enforced at
   commit) and the `VERDICT:` line (`packages/text/src/index.ts`; the last line that gives a
   verdict decides, and one not written as asked is no verdict, which counts as a FAIL; a heading that is only the word, `## Verdict`,
-  is such a line whatever stands under it, unless `VERDICT: PASS` or `VERDICT: FAIL` follows). A PASS only moves the job to the merge card; a person still
+  is such a line whatever stands under it, unless `VERDICT: PASS` or `VERDICT: FAIL` follows; a PASS must be on the same line as
+  `VERDICT:`, so that the parser and the evidence gate read the same PASS). A PASS only moves the job to the merge card; a person still
   taps. The merge acts only if the PR head still equals the approved SHA (`plugins/github/src/index.ts`). The gates (`gate-evidence`,
   `gate-promise`) check what a reply claims against the tools the stage actually used. A failed command's output is blanked of the run's
   own secrets and anything token-shaped before it is kept (`failureOut`).

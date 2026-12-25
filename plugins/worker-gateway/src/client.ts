@@ -6,6 +6,7 @@ import type { GitPin } from '@bulig/git';
 import {
   buildArgs,
   buildClaudeEnv,
+  droppedSourcesWarning,
   DEFAULT_TIMEOUT_MS,
   gitPinAfterRun,
   gitPinBeforeRun,
@@ -115,6 +116,8 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
   const doFetch = opts.fetch ?? fetch;
   const log = opts.log ?? (() => {});
   const lossMs = opts.lossMs ?? 30_000;
+  const dropped = droppedSourcesWarning(opts.extraArgs);
+  if (dropped) log(dropped);
     const retryMs = opts.retryMs ?? 1000;
   const children = new Set<ChildProcess>();
   const claudeEnv = (): NodeJS.ProcessEnv => {

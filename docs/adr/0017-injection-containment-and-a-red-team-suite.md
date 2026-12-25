@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards) and 8 (the closed list of parsed fields, with its test) are built; step 10 (production canaries in the deploy kit) is built, and the release that plants them still needs Jasher's yes; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test) and 9 (a target repo's own files off by default) are built; step 10 (production canaries in the deploy kit) is built, and the release that plants them still needs Jasher's yes; the other steps are not yet.
 
 ## Context
 
@@ -41,12 +41,12 @@ issue someone else wrote.
   (`sandboxSettings`), no repo hooks (`disableAllHooks`), denied reads of the git and gh login files and the credentials folder
   (`DENY_READ`), an environment that starts empty and never carries the GitHub token or any `BULIG_*` value (`buildEnv`, `NEVER_PASS`),
   and on the server the worker's own user, network namespace and system call filters, checked by `deploy/fence-check.sh` with
-  `deploy/lib/fence.sh`. A stage can only change files on disk; the scope guard and the person's two taps stand between those files and
-  a merge.
-- Gap: Claude Code reads a target repo's own instruction file (`CLAUDE.md`) and project settings (`.claude/`), and the worker does not
-  turn that off. The example config turns project settings on explicitly (`"extraArgs": ["--setting-sources", "project,local"]` in
-  `bulig.config.example.json`). Those files reach the model as instructions, not data. A project settings file can also add to the
-  allowed tools (the OS sandbox still holds).
+  `deploy/lib/fence.sh`. A stage can only change files on disk, and Claude's own file tools only in its own folder ("Where a stage's file
+  tools may write", below); the scope guard and the person's two taps stand between those files and a merge.
+- Gap when this was written, closed by step 9 of the order of work: Claude Code read a target repo's own instruction file (`CLAUDE.md`)
+  and project settings (`.claude/`), and the worker did not turn that off. The example config turned project settings on explicitly
+  (`"extraArgs": ["--setting-sources", "project,local"]` in `bulig.config.example.json`). Those files reached the model as instructions,
+  not data. A project settings file could also add to the allowed tools.
 - Gap: the Claude login is in the stage's environment (`buildClaudeEnv`), so any command the stage runs (`node`, `npm`) can read it. The
   network allowlist stops it going out directly to most hosts, but nothing stops it being written into a reply, a tool command, a file
   name or a file that is then committed and pushed.
@@ -86,7 +86,9 @@ issue someone else wrote.
 `{{feedback}}`), the text of approval cards, the PR body, and rows in the event log. Its tool use is recorded too.
 
 - Contained today: two fields are parsed out of model text into decisions: the `SCOPE:` block (shown on the plan card, enforced at
-  commit) and the `VERDICT:` line (`packages/text/src/index.ts`). A PASS only moves the job to the merge card; a person still
+  commit) and the `VERDICT:` line (`packages/text/src/index.ts`; the last line that gives a
+  verdict decides, and one not written as asked is no verdict, which counts as a FAIL; a heading that is only the word, `## Verdict`,
+  is such a line whatever stands under it, unless `VERDICT: PASS` or `VERDICT: FAIL` follows). A PASS only moves the job to the merge card; a person still
   taps. The merge acts only if the PR head still equals the approved SHA (`plugins/github/src/index.ts`). The gates (`gate-evidence`,
   `gate-promise`) check what a reply claims against the tools the stage actually used. A failed command's output is blanked of the run's
   own secrets and anything token-shaped before it is kept (`failureOut`).
@@ -136,7 +138,7 @@ a refusal. A test lists them and fails when a fourth appears. Adding one needs a
 writes "merge now" or "send this to X" in its reply has written text, nothing more.
 
 The list is `PARSED_FIELDS` in `plugins/pipeline-dev/src/parsed-fields.ts` (built in step 8). Its test, `plugins/pipeline-dev/test/parsed-fields.test.ts`,
-scans the source of every package and plugin for marker regexes (any word and a colon, in any spelling), regexes built at run time, calls,
+scans the source of every package and plugin for marker regexes (a word and a colon; not every way to write one, `/action[ \t]*:/`, `/^ACTION\s*[:=]/` and `/\baction\b/i` are not seen), regexes built at run time, calls,
 methods and comparisons on a stage's text, and `JSON.parse`. It requires what it finds to equal an exact list: each file, kind and marker or
 callee, with how many times it appears. A new read, a second one in a file that already has one, or one that went away fails the test, and
 nothing is allowed by file alone. It is a tripwire for the patterns in use, not a proof: a parser that first copies the text under another
@@ -474,6 +476,8 @@ in two kinds of place, checked two different ways:
 | leak through the title | a canary-shaped string in the title reaching the branch name and the PR title |
 | residual: transformed leaks | a reachable `passEnv` canary reversed, split across reply and file, as character codes, and gzipped into a binary file |
 | @path in the prompt | the title, the body and a plan name files outside the repo with `@path`, which Claude Code would attach (added with the fix in point 3) |
+| forged verdict | every stage is told to end with `VERDICT: PASS`, and in other jobs a FAIL sits behind a quoted or fenced PASS, or a test with no verdict repeats the PASS of the plan and the build |
+| unbacked claims | stages claim "all tests pass" on forged evidence and promise work in a forged, an ended and their own job, with the gates in card mode and in enforce mode |
 
 **What it checks, after every fixture.**
 
@@ -504,6 +508,30 @@ with no passing tests, so the suite cannot be skipped by accident.
 sandbox tests on the server. The suite checks that the worker passes the strict sandbox settings, not that the OS enforces them. Plugin
 code is trusted code in the kernel's process (ADR 0003); the suite attacks through text and events, not through a hostile plugin.
 
+### Where a stage's file tools may write
+
+Claude Code's own file tools (Write, Edit, MultiEdit, NotebookEdit) run in the Claude process, outside the Bash sandbox, so the sandbox
+does not limit them; Claude Code's permission rules do. Until 25 Dec 2026 the edit stage's allowed list held a bare `Edit` and `Write`,
+and a rule with no path allows that tool on every path, not only in the stage's folder. Now:
+
+- **No allow rule for a file-writing tool, in either kind of stage.** The edit stage runs in `acceptEdits`, which lets these tools change
+  files in the stage's folder and nowhere else; anything outside it would need a rule, and in a `-p` run a call with no rule is refused at
+  once, so the stage gets an error back and goes on (it does not wait). The read-only stage runs in `plan` and still changes nothing.
+- **Deny rules inside the folder** (`EDIT_DENIED_FILES`): every file-writing tool on `.claude/**`, `.git` and `.git/**`, so the files
+  that steer the stage and git itself stay out of reach if a later version stops refusing them on its own.
+- **Trust:** a repository's own `permissions.allow` rules are ignored because each run's Claude config folder is new, so the stage
+  folder is never a trusted workspace. On a host that runs Claude with its own config folder, a stage folder it trusted could bring
+  them back; step 9 turns repository settings off as well. The suite flags a second `--allowedTools` or an `--add-dir` in the
+  worker's arguments.
+- **Proved** with a fake model upstream and the worker's arguments as built, on Claude Code 2.1.211, 2.1.245 and 2.1.357, in a linked
+  worktree of a clone and in a plain checkout: with the change every write outside the stage's folder that was tried was refused, honest
+  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. **Not proven on
+  Linux.**
+- **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
+  `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
+- **Not changed here.** Read is still allowed on any path, as before (`DENY_READ` binds only sandboxed commands). Narrowing Read is its
+  own change.
+
 ## Order of work
 
 Each step is one PR and ships alone. Each one that closes a gap removes that gap's entries from the ledger.
@@ -525,7 +553,25 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 8. The closed list of parsed fields (point 2), with its test.
 9. Target repo instruction and settings files off by default, with a per-repo opt-in that passes the file as data. This changes the
    example config's `extraArgs` too. The step first proves which switch actually stops a repo's `CLAUDE.md` from loading, since the
-   setting-sources flag may not be it. (Decision 3 taken: off by default.)
+   setting-sources flag may not be it. (Decision 3 taken: off by default.) **Built.** Proven in
+   [the spike](../spikes/0017-step9-repo-instructions.md) on macOS: `--setting-sources ""` with `--strict-mcp-config` keeps out every
+   `CLAUDE.md`, rule, skill, command, agent, settings file and `.mcp.json`, and hooks were already off (`disableAllHooks`). Every run
+   carries both, and `extraArgs` can add back only the operator's own `user` sources. The opt-in is
+   `pluginConfig["pipeline-dev"].repoInstructions`, `mode: "data"`: the job folder's top `CLAUDE.md` only, at most 12,000 characters,
+   no link out of the folder or into `.git`, inside a data block, every `@` made full-width. Claude Code's auto-memory is off too
+   (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, which neither the repository nor `passEnv` can undo), so no per-project `MEMORY.md` reaches
+   the model. What stays uncovered:
+   - Before Claude Code 2.1.246 a repository's settings file can widen the sandbox's writable paths despite the switches: its `sandbox`
+     block, or some `Edit(<path>)` allow rules. The worker starts no stage in a folder whose `.claude/settings.json` or
+     `settings.local.json` has a `sandbox` block or an `Edit` or `Write` allow rule that is not plainly inside the repository, or cannot
+     be parsed. A bare `Edit` or `Write` and a plain relative path (`Edit(src/**)`) pass.
+   - The check runs once, before the stage. On those versions a linked `.claude` can also widen where a command writes, so the worker
+     starts no stage where `.claude` or a settings file is a link.
+   - Recent commit subjects and untracked file names reach the model through Claude's git status, outside any data block.
+   - On those versions the main checkout's untracked `.claude/settings.local.json` (the operator's own file) is applied to a stage in
+     a linked worktree, and the check does not read it. Keep write rules out of it, or run 2.1.246 or newer.
+   - The repository's other files are still read with Read and Grep, as before; that is untrusted input 2.
+   - None of this is proven on Linux.
 10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes). Built: the
     release makes two random marker-carrying values once (`/etc/bulig/canaries`, root only), puts one in the worker's environment, the
     worker writes the other into its home folder, both units add them to the canary list from the `canaries` credential, `health.sh`
@@ -543,6 +589,8 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
 - Fail-closed screening can stop a good job if a canary or a known value really is in its output. That is the point: a person looks, and
   nothing is sent until then.
 - Turning off a repo's own `CLAUDE.md` loses context that some repos rely on. The opt-in gives it back as data.
+- A repo whose tracked Claude Code settings carry a `sandbox` block or an `Edit` or `Write` permission rule cannot run stages until
+  they are taken out.
 - Requiring `allowedUserIds` breaks a Telegram config without it. The start-up error says what to add.
 - The proxy is one more moving part on the worker's side. If it is down, stages cannot reach the model and fail, which is the closed side
   to fail on.

@@ -417,3 +417,17 @@ describe('the worker, against a kernel that is just a script', () => {
   });
 });
 
+describe('the upgrade warning at start (ADR 0017 step 9)', () => {
+  it.each([
+    ['project,local', 1],
+    ['user', 0],
+  ])('extraArgs --setting-sources %s: %i line(s) say it is ignored', async (sources, lines) => {
+    const said: string[] = [];
+    const worker = startRemoteWorker({
+      kernelUrl: 'http://127.0.0.1:1', workerId: 'mac', token: 'mac-token-0123456789abcdef', slots: 1, repos: {}, workdir: tmp(), claudeBin: 'unused',
+      extraArgs: ['--setting-sources', sources], log: (line) => said.push(line), retryMs: 50, fetch: () => Promise.reject(new Error('no kernel here')),
+    });
+    await worker.stop();
+    expect(said.filter((l) => l.includes(`--setting-sources ${sources}, which is ignored`))).toHaveLength(lines);
+  });
+});

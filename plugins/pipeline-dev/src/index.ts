@@ -3,13 +3,15 @@ import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
+import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText } from '@bulig/text';
 import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
-export { AT_NOTE, DATA_RULE, DATA_SLOTS, renderPrompt } from './prompts.ts';
+export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
+export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
 
@@ -47,6 +49,11 @@ export interface PipelineConfig {
    * "inject" also puts them in the plan and build prompts, in one fenced block marked as data. Default "shadow".
    */
   recall?: 'shadow' | 'inject';
+  /**
+   * Per repo alias, whether its CLAUDE.md reaches the model (ADR 0017 step 9): `{ "path": ..., "mode": "data" }` puts it in every
+   * stage's prompt inside a data block. Default off. The worker never loads a repository's own Claude Code files either way.
+   */
+  repoInstructions?: Record<string, unknown>;
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
@@ -160,6 +167,9 @@ export default definePlugin({
     const eyes = parseEyes(cfg.eyes);
     if (eyes) ctx.require('revert.request');
     const recallMode = parseRecallMode(cfg.recall);
+    const repoInstructions = parseRepoInstructions(cfg.repoInstructions);
+    const optedIn = repoInstructions.filter((r) => r.mode === 'data').map((r) => r.alias);
+    if (optedIn.length) ctx.log.info(`pipeline-dev: repoInstructions gives the CLAUDE.md of these repos to the model as data: ${optedIn.join(', ')}`);
     const recaller = createRecaller({
       ctx,
       mode: recallMode,
@@ -447,7 +457,14 @@ export default definePlugin({
             recalled = r.record;
           }
           const notes = name === 'plan' ? notesFor(recalled) : name === 'build' ? notesFor(planRecall(stages)) : '';
+          let repoFile = '';
+          if (wantsRepoFile(repoInstructions, job.repo)) {
+            const read = await readRepoFile(String(wt.cwd));
+            if (read.skipped) ctx.log.warn(`pipeline-dev: job ${job.id}: ${read.skipped}, so the ${name} prompt goes without it`);
+            repoFile = read.text;
+          }
           const prompt = renderPrompt(name, {
+            repoFile,
             scope: scopeLines(scope),
             title: job.title,
             issue: job.body || '(no extra details were given)',
@@ -867,7 +884,7 @@ export default definePlugin({
           out.verdict = verdict ?? 'FAIL';
           if (verdict !== 'PASS') {
             status = 'failed';
-            if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a VERDICT line, so it counts as a fail.)`;
+            if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a usable VERDICT line, so it counts as a fail.)`;
           }
         }
         // Until the stage is closed below, a failed read or write here would fail the job and leave the stage running.

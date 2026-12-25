@@ -528,16 +528,102 @@ const words = (s: string) => s.split(/\s+/);
 
 /** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
 const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
-/** `playwright test --list` or `--help` prints and exits 0 without running a spec. */
-const PLAYWRIGHT_NO_RUN = /(?:^|\s)(?:--list|--help|-h)(?=\s|=|$)/;
+const BUILD_SCRIPT = /^(?:build|typecheck|type-check|lint|check|tsc)$/;
+
+/** The words of one shell segment as the program gets them: quotes and backslashes taken off, with no redirect (`--version>/dev/null`) and no comment. */
+const shellWords = (seg: string): string[] => {
+  const raw = (seg.match(/(?:(?<!\S)\d+|&)?[<>]+[&|]?\s*(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])*|(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])+/g) ?? []).filter((w) => !/^(?:\d+|&)?[<>]/.test(w));
+  const comment = raw.findIndex((w) => w.startsWith('#'));
+  return (comment < 0 ? raw : raw.slice(0, comment)).map((w) =>
+    w.replace(/\\([\s\S])|\$?"((?:\\[\s\S]|[^"\\])*)"|\$?'([^']*)'/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double ?? single ?? ''));
+};
+
+/** What makes npm, pnpm, yarn or bun itself print its version or help. npm also takes one dash, a shortened name, and short flags run together. */
+const MANAGER_PRINTS = /^(?:--?(?:versions?|h(?:elp?)?|usa(?:ge?)?)(?:=(?!false$).*)?|-[adfglnpqsy]*[vhH?][adfglnpqsyvhH?]*)$/;
+/** Flags that make a test or build tool print something and exit 0 without a run, whichever tool it is. */
+const TOOL_PRINTS = /^(?:--(?:version|help|list|list-?[tT]ests|collect-?only|co|dry(?:-?[rR]un)?|no-run|show-?[cC]onfig|print-config|init|listFilesOnly|clear-?[cC]ache)|-list|-[vqsx]*[hV?][vqsx]*)(?:=|$)/;
+/** The same, for flags that mean something else to another tool. */
+const PRINTS_FOR: Record<string, RegExp> = {
+  jest: /^-v$/,
+  eslint: /^(?:-v|--env-info)$/,
+  node: /^(?:-v|--v8-options|--completion-bash)$/,
+  pytest: /^--(?:fixtures(?:-per-test)?|markers|setup-(?:plan|only)|cache-show)(?:=|$)/,
+  go: /^--?(?:n|c|help)$/, // -n prints the commands, -c compiles the tests and stops
+};
+const TOOL = /^(?:vitest|jest|mocha|eslint|tsc|pytest|playwright|node|go|cargo)$/;
+
+/** `vitest list` and `vitest init`: the first word after vitest that is not a flag or a flag's value. `run list` and `-t list` run. */
+function vitestPrints(args: string[]): boolean {
+  if (args.includes('-v') && !args.some((a) => /^(?:run|watch|dev|related|bench)$/.test(a))) return true;
+  for (const [i, a] of args.entries()) {
+    const before = args[i - 1] ?? '';
+    if (a.startsWith('-') || /^(?:-t|--testNamePattern|-r|--root|--dir|--project)$/.test(before)) continue;
+    if (a === 'list' || a === 'init') return true;
+    if (!before.startsWith('-') || before === '--run') return false;
+  }
+  return false;
+}
+/** tsc takes one dash or two and any case. Under `-b`, `-v` is verbose and `-d` is a dry run. */
+function tscPrints(args: string[]): boolean {
+  const flags = args.filter((a) => a.startsWith('-')).map((a) => a.replace(/^--?/, '').toLowerCase());
+  const prints = flags.includes('b') || flags.includes('build') ? /^(?:d|dry|clean|h|help|\?)$/ : /^(?:v|version|h|help|\?|all|init|showconfig|listfilesonly)$/;
+  return flags.some((f) => prints.test(f));
+}
+
+/**
+ * Is this runner told to print something and exit 0 without running a test or a check: its version, its help, a list of the tests, a dry run?
+ * npm takes flags for itself up to a bare `--`, and runs the script when it does not know one (`npm test --dry-run` is a real run); what
+ * comes after goes to the script. pnpm, yarn and bun pass on what follows the script's name. What a script does with a flag is not known here, so
+ * `-v` counts as a run, and so does `-h` with a value (`-h localhost`).
+ * A real run that carries one of these flags as a value is missed too: that costs a warning, and in enforce mode a failed stage.
+ *
+ * A command handed to a shell (`pnpm exec sh -c "..."`, `npm exec -c "..."`) is read as one of its own: nothing ran when a part of it only
+ * prints and no part is a run by `isRunner`. Each level is shorter than the one around it, so this ends.
+ */
+function runsNothing(seg: string, isRunner: (seg: string) => boolean): boolean {
+  const args = shellWords(seg);
+  for (const [i, a] of args.entries()) {
+    const inner = /^(?:-c|--call)=/.test(a) ? a.slice(a.indexOf('=') + 1) : /^(?:-[a-z]*c|--call|exec)$/.test(args[i - 1] ?? '') ? a : '';
+    if (!/\s/.test(inner)) continue;
+    const parts = segments(inner);
+    if (parts.some((p) => runsNothing(p, isRunner)) && !parts.some(isRunner)) return true;
+  }
+  const manager = /^(?:pnpm|npm|yarn|bun)$/.test(args[0] ?? '');
+  const at = args.findIndex((a) => TOOL.test(a) || (manager && (TEST_SCRIPT.test(a) || BUILD_SCRIPT.test(a))));
+  let own = manager ? args.slice(1, Math.max(at, 1)) : [];
+  let rest = args.slice(at + 1);
+  const command = args.slice(1).find((a) => !a.startsWith('-'));
+  const npmScript = args[0] === 'npm' && !args.slice(1, Math.max(at, 1)).some((a) => a === 'exec' || a === 'x');
+  if (args[0] === 'npm') {
+    const end = args.indexOf('--');
+    own = args.slice(1, end < 0 ? args.length : end);
+    if (npmScript) rest = end < 0 ? [] : args.slice(end + 1);
+  }
+  if (own.some((a) => MANAGER_PRINTS.test(a)) || (manager && command === 'help')) return true;
+  const tool = !npmScript && TOOL.test(args[at] ?? '') ? args[at]! : '';
+  if (tool === 'vitest' && vitestPrints(rest)) return true;
+  if (tool === 'tsc' && tscPrints(rest)) return true;
+  if (tool === 'node') {
+    // What follows the first file is the file's own. A word after a flag may be that flag's value, so it is not taken for a file.
+    const file = rest.findIndex((a, i) => !a.startsWith('-') && (i === 0 || rest[i - 1] === '--test' || !rest[i - 1]!.startsWith('-')));
+    if (file >= 0) rest = rest.slice(0, file);
+  }
+  const script = manager && !tool;
+  return rest.some((a, i) => (TOOL_PRINTS.test(a) && !(script && a === '-h' && /^[^-]/.test(rest[i + 1] ?? ''))) || PRINTS_FOR[tool]?.test(a));
+}
+
 const isTestSegment = (seg: string): boolean => {
+  if (runsNothing(seg, isTestSegment)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
   if (pkg) {
     const w = words(pkg[1]!);
-    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) return !PLAYWRIGHT_NO_RUN.test(seg);
+    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) {
+      // With playwright only inside a quoted string (`sh -ce "..."`, `echo "..."`) it is not known what runs, so any of these flags refuses it.
+      return shellWords(seg).includes('playwright') || !/\s(?:--list|--help|-h)(?=\s|=|$)/.test(seg);
+    }
     return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x));
   }
-  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return !PLAYWRIGHT_NO_RUN.test(seg);
+  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return true;
   return (
     /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) ||
     /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) ||
@@ -695,8 +781,9 @@ const testRunUnreadable = (command: string): boolean => statusOf(command, isTest
 const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
 
 const isBuildSegment = (seg: string): boolean => {
+  if (runsNothing(seg, isBuildSegment)) return false;
   const pkg = PACKAGE_RUNNER.exec(seg);
-  if (pkg) return words(pkg[1]!).some((w) => /^(?:build|typecheck|type-check|lint|check|tsc)$/.test(w));
+  if (pkg) return words(pkg[1]!).some((w) => BUILD_SCRIPT.test(w));
   return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
 };
 

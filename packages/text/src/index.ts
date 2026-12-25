@@ -147,9 +147,44 @@ export function quoteLines(text: string, prefix: string, maxLines: number, maxCh
   return { lines: kept, cut: all.length - kept.length };
 }
 
-/** The last `VERDICT: PASS|FAIL` line in a stage's text. Undefined when there is none. */
+/** The word VERDICT on its own, in any case, and one used as a label (a colon after it, Markdown marks between allowed). */
+const VERDICT_WORD = /(?<![\p{L}\p{N}])verdict(?![\p{L}\p{N}])/iu;
+const VERDICT_LABEL = /(?<![\p{L}\p{N}])verdict[ \t*_`]*[:\uff1a]/iu;
+/** A line that is only the word (`## Verdict`, `**Final verdict**`), with its answer on a line below. */
+const VERDICT_ALONE = /^[\s>*_`#|-]*(?:\d+[.)]\s*)?(?:(?:my|the|final|overall)\s+)*verdict[\s*_`#|-]*$/iu;
+const SAYS_FAIL = /(?<![\p{L}\p{N}])fail(?:s|ed|ing|ures?)?(?![\p{L}\p{N}])/iu;
+/**
+ * The phrases with "fail" in them that are read as saying nothing failed: "0 failed", "0/23 failed", "no tests fail", "no errors or failures", "nothing fails"; "fail 0", "failures: none";
+ * "no longer fails", "did not fail", "the previously failing test". The 0 is a whole number (not the end of `10`, `1.0` or `1,0`), only
+ * spaces may stand between the words ("no, FAIL" says fail), and a bare "no fail" is not one of them.
+ */
+const NONE_FAILED =
+  /(?<![\p{L}\p{N}])(?:(?<!\p{N}.)0|no(?!\s+fail(?![\p{L}\p{N}]))|none|nothing|zero)(?:\s*\/\s*\d+)?\s+(?:of\s+(?:the\s+|them\s+)?(?:\d+\s+)?)?(?:(?:new|known|unexpected|tests?|specs?|checks?|files?|suites?|(?:errors?|regressions?)\s+or(?=\s+fail(?:ed|ures?))|is|are|has|have)\s+){0,3}fail(?:s|ed|ing|ures?)?(?![\p{L}\p{N}])/giu;
+const FAILED_NONE = /(?<![\p{L}\p{N}])fail(?:(?:ed|ures?)?(?:\s*[:=])?\s*0|(?:ed|ures?)\s*[:=]\s*none)(?=\s*(?:[,;)\]|]|$|\.(?:[\s)\]]|$)))/giu;
+const NOT_FAILING = /(?<![\p{L}\p{N}])(?:(?:no\s+longer|(?:do|does|did|is|are)(?:\s+not|n['\u2019]t))\s+fail(?:s|ing)?|without\s+(?:any\s+)?fail(?:ures?|ing)|previously\s+failing)(?![\p{L}\p{N}])/giu;
+/** Does this line say that something failed? Any "fail" outside the phrases above is read that way ("the failing test now passes" too). */
+const saysFail = (line: string): boolean => SAYS_FAIL.test(line) && SAYS_FAIL.test(line.replace(NONE_FAILED, ' ').replace(FAILED_NONE, ' ').replace(NOT_FAILING, ' '));
+
+/**
+ * The verdict a stage's text ends with: PASS, FAIL, or undefined when there is none (the pipeline counts that as a FAIL).
+ *
+ * The last line that gives a verdict decides, and it must be written as asked: `VERDICT: PASS` or `VERDICT: FAIL`, with Markdown marks
+ * around it allowed. Any line with VERDICT as a label, with the word verdict and a word that says something failed, or with nothing but the
+ * word (`## Verdict`), counts as that last line even when it is written some other way (`**VERDICT:** FAIL`, `VERDICT: FAILED`,
+ * `Final verdict: ...`). Then there is no verdict: looking further up instead would find a PASS the stage only quoted while it said no.
+ * So a heading gives none whatever stands under it, PASS included (the evidence gate, which wants a test run behind `VERDICT: PASS`, would
+ * not see that one); `VERDICT: PASS` on a line under the heading is the last line and is taken. A PASS is not taken from a quote
+ * (`> VERDICT: PASS`, `- > VERDICT: PASS`) or from a line with a "fail" in it, for the same reason, unless the words are among those read as saying nothing failed
+ * ("0 failed", see `NONE_FAILED`, `FAILED_NONE` and `NOT_FAILING`).
+ */
 export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
-  const all = [...text.matchAll(/^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/gim)];
-  const last = all[all.length - 1];
-  return last ? (last[1]!.toUpperCase() as 'PASS' | 'FAIL') : undefined;
+  const lines = text.split(/[\n\r\u2028\u2029]/);
+  const at = lines.findLastIndex((l) => VERDICT_LABEL.test(l) || VERDICT_ALONE.test(l) || (VERDICT_WORD.test(l) && saysFail(l)));
+  if (at < 0) return undefined;
+  let line = lines[at]!;
+  // The answer may be on a line of its own under the label.
+  if (/:\s*$/.test(line)) line += ` ${lines.slice(at + 1).find((l) => l.trim()) ?? ''}`;
+  const said = /^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/i.exec(line)?.[1]?.toUpperCase();
+  if (said === 'PASS' && (/^[\s*_`#-]*>/.test(line) || saysFail(line))) return undefined;
+  return said as 'PASS' | 'FAIL' | undefined;
 }

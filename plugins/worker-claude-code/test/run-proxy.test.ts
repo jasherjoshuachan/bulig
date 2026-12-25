@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -117,5 +117,36 @@ describe('run() with a login in the environment', () => {
     const out = await run(join(tmp(), 'no-such-claude'), ['-p', 'x'], tmp(), 10_000, { PATH: process.env.PATH, HOME: tmp(), CLAUDE_CODE_OAUTH_TOKEN: REAL }, new Set<ChildProcess>(), () => () => {}, () => {});
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/could not start/);
+  });
+
+  const listeners = () => process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
+  const refusedOrFailed = async (cwd: string) => {
+    const before = listeners();
+    const out = await run(FAKE, ['-p', 'x'], cwd, 10_000, { PATH: process.env.PATH, HOME: cwd, CLAUDE_CODE_OAUTH_TOKEN: REAL }, new Set<ChildProcess>(), () => () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 20)); // a closed handle leaves the list a tick later
+    return { out, left: listeners() - before };
+  };
+
+  it('a stage refused for its repository settings leaves no proxy listening with the login (ADR 0017 step 9)', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, '.claude'));
+    writeFileSync(join(dir, '.claude/settings.json'), '{"sandbox":{}}');
+    const { out, left } = await refusedOrFailed(dir);
+    expect(out).toMatchObject({ ok: false, error: expect.stringContaining('the stage did not start') });
+    expect(left).toBe(0);
+  });
+
+  it('nor does a run whose temp folders cannot be made', async () => {
+    const saved = process.env.TMPDIR;
+    const cwd = tmp();
+    process.env.TMPDIR = join(cwd, 'not-there');
+    try {
+      const { out, left } = await refusedOrFailed(cwd);
+      expect(out.error).toMatch(/could not make a temp dir/);
+      expect(left).toBe(0);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
 });

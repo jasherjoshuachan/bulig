@@ -930,6 +930,9 @@ describe('tool-use records', () => {
       [{ command: 'npm test' }, answer('b1', false, moved)],
       [{ command: 'npm test' }, answer('b1', false, `Command was manually backgrounded by user with ID: ${id}.`)],
       [{ command: 'npm test' }, answer('b1', false, 'Not started: this same command, in this directory, was moved to the background and has been running for 3m.')],
+      [{ command: 'npm test' }, answer('b1', false, `Command was moved to the background (ID: ${id}).`)],
+      // A sub-agent's message has no structured result, and what the command printed first comes before the notice.
+      [{ command: 'npm test' }, { ...answer('b1', false, `RUN v3\n${moved}`), parent_tool_use_id: 'a1' }],
       [{ command: 'npm test' }, { ...answer('b1', false, 'some other words'), tool_use_result: { stdout: '', backgroundTaskId: id } }],
     ] as const) {
       const { evidence, findings } = one(input, reply);
@@ -937,7 +940,7 @@ describe('tool-use records', () => {
       expect(findings).toHaveLength(1);
     }
     // A run that ended is recorded as it was, also when it prints those words further on.
-    for (const reply of [answer('b1', false, `1 passed\n${asked}`), { ...answer('b1', false, '1 passed'), tool_use_result: { stdout: '1 passed', interrupted: false } }]) {
+    for (const reply of [{ ...answer('b1', false, `1 passed\n${asked}`), tool_use_result: { stdout: `1 passed\n${asked}`, interrupted: false } }, { ...answer('b1', false, '1 passed'), tool_use_result: { stdout: '1 passed', interrupted: false } }]) {
       const { evidence, findings } = one({ command: 'npm test', run_in_background: false }, reply);
       expect(evidence).toEqual([{ tool: 'Bash', kind: 'run', target: 'npm test', ok: true }]);
       expect(findings).toEqual([]);

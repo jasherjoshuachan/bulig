@@ -509,7 +509,7 @@ export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains:
 export interface EvidenceRecord {
   tool: string;
   kind: 'read' | 'search' | 'edit' | 'run' | 'other';
-  /** The file path, search pattern or shell command, flattened and cut at 300 characters. A line break in a command is kept as ` ; `. */
+  /** The file path, search pattern or shell command, flattened and cut at 300 characters. A line break in a command is kept as ` ; `. A command that went to the background gets ` &` after the cut. */
   target: string;
   ok: boolean;
   /** For a successful Bash call: the files named by `diff --git a/<path> b/<path>` headers in its output, so a `git diff` counts as reading them. */
@@ -564,14 +564,21 @@ const flatCommand = (v: unknown): string =>
 const inBackground = (target: string): string => (target.endsWith(' &') ? target : `${target} &`);
 
 /**
- * What Claude Code answers when a command goes to the background, asked for or moved there (2.1.346 to 2.1.357: the first
- * two forms from real sessions, the last two from the program's own text). It is not an error, so without this a test run that never ended would be recorded as one that passed.
+ * What Claude Code answers when a command goes to the background, asked for or moved there (wordings of 2.1.346 to 2.1.357). It
+ * is not an error, so without this a test run that never ended would be recorded as one that passed.
  */
 const BACKGROUND_REPLY =
-  /^\s*(?:Command (?:running in background with ID\b|did not complete within its\b.{0,60}\bmoved to the background\b|was manually backgrounded\b)|Not started: this same command\b)/;
+  /^[ \t]*(?:Command (?:running in background with ID\b|did not complete within its\b.{0,60}\bmoved to the background\b|was moved to the background\b|was manually backgrounded\b)|Not started: this same command\b)/;
+const BACKGROUND_LINE = new RegExp(BACKGROUND_REPLY.source, 'm');
+/**
+ * What the command had printed by then comes before the notice. The structured result says it all the same, but the messages of a
+ * sub-agent have none, so there the notice counts on any line. A run that printed such a line itself is then marked too: a warning
+ * too many, never a pass.
+ */
 const wentToBackground = (msg: object, text: string): boolean => {
   const { tool_use_result: r } = msg as { tool_use_result?: unknown };
-  return BACKGROUND_REPLY.test(text) || (typeof r === 'object' && r !== null && typeof (r as { backgroundTaskId?: unknown }).backgroundTaskId === 'string');
+  if (typeof r !== 'object' || r === null) return BACKGROUND_LINE.test(text);
+  return typeof (r as { backgroundTaskId?: unknown }).backgroundTaskId === 'string' || BACKGROUND_REPLY.test(text);
 };
 
 function recordOf(tool: string, input: unknown): EvidenceRecord {

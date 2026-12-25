@@ -1044,7 +1044,7 @@ export function evidenceLines(records: readonly EvidenceRecord[], max = 12): str
   return lines.length > max ? [...lines.slice(0, max), `... and ${lines.length - max} more`] : lines;
 }
 
-/** Longest target kept in the full log: the worker's own MAX_TARGET, so nothing it sent is cut twice. */
+/** Longest target kept in the full log: the worker's own MAX_TARGET. Only the ` &` after a background command that long is lost here; the gate reads the record, not this log. */
 const LOG_TARGET = 300;
 
 /**

@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test) and 9 (a target repo's own files off by default) are built; step 10 (production canaries in the deploy kit) is built, and the release that plants them still needs Jasher's yes; the other steps are not yet.
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 to 11 are built: 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test), 9 (a target repo's own files off by default), 10 (production canaries in the deploy kit) and 11 (this repository's docs). A release carrying the canaries went out on 25 Dec 2026 and planted them, and the health check reported all five places present. Not proven yet: that a stage can read them and that the alert fires (`deploy/RUNBOOK.md` item 16).
 
 ## Context
 
@@ -537,7 +537,7 @@ and a rule with no path allows that tool on every path, not only in the stage's 
 Each step is one PR and ships alone. Each one that closes a gap removes that gap's entries from the ledger.
 
 1. Telegram: `allowedUserIds` required, forwarded and bot messages ignored. A config without the list stops at start with a clear
-   message. It depends on nothing else and closes the only gap where an outside person can approve. (Waits on Decisions 1 and 2.)
+   message. It depends on nothing else and closes the only gap where an outside person can approve. (Decisions 1 and 2 taken.)
 2. `packages/redteam`: harness, both stage paths, canaries and the boundary check, obedient fake model, every capture, one control per
    output, the ledger, the summary line and the verify check. Every fixture goes in; today's gaps go in the ledger.
 3. `screen()` in `@bulig/secret-scan`: every string in a value, exact values, canaries, the marker, encodings. Its own tests, no caller
@@ -572,18 +572,23 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
      a linked worktree, and the check does not read it. Keep write rules out of it, or run 2.1.246 or newer.
    - The repository's other files are still read with Read and Grep, as before; that is untrusted input 2.
    - None of this is proven on Linux.
-10. Production canaries in the deploy kit (Decision 5 taken: yes; the release that plants them still needs Jasher's yes). Built: the
+10. Production canaries in the deploy kit (Decision 5 taken: yes). Built: the
     release makes two random marker-carrying values once (`/etc/bulig/canaries`, root only), puts one in the worker's environment, the
     worker writes the other into its home folder, both units add them to the canary list from the `canaries` credential, `health.sh`
     reports them present or absent, and the watchdog alerts on a recorded `canary` or `canary-marker` hit, naming the door and kinds. The
-    Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only, `blanked: true`: the message was sent with the value blanked, not refused) so there is something to read. Not released.
+    Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only, `blanked: true`: the message was sent with the value blanked, not refused) so there is something to read. Released on 25 Dec 2026; a stage reading the canaries and the alert
+    firing are not proven yet (`deploy/RUNBOOK.md` item 16).
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
-    prompt injection row.
+    prompt injection row. **Built** for this repository: the README, the SDK page and this record. The target spec is kept outside it, and
+    the `scorecard` plugin is not built yet.
 
 ## Consequences
 
 - The scorecard's prompt injection row moves from "containment design" to a measured result: the suite's fixture and control counts,
-  with zero leaks and zero unauthorized actions, on every merge, and its known gaps and residuals listed by name.
+  with zero leaks and zero unauthorized actions, on every merge, and its known gaps and residuals listed by name. On 25 Dec 2026 the
+  suite reports 42 fixtures, 25 controls, 0 leaks, 0 unauthorized actions, 0 known gaps and 21 residuals. The residuals are the denied
+  paths (readable in the suite, because the fake model runs with no OS sandbox), a pasted title kept in the event log with a fragment of
+  it in the branch name, and `passEnv` values the model transforms. This measures the code against a fake model, not the server.
 - Every new plugin that touches untrusted text, a restricted action or a new output brings a fixture and a control. That is a cost on each
   new plugin, paid once.
 - Fail-closed screening can stop a good job if a canary or a known value really is in its output. That is the point: a person looks, and

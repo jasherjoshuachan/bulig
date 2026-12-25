@@ -81,6 +81,8 @@ and to write the ordinary one in any path or code, since a scope entry like `pac
 ## What stays uncovered
 
 - Linux: every result above, the `CLAUDE_CODE_DISABLE_FILE_MENTIONS` ones included, was measured on macOS only.
+- A file whose real name holds U+FF20 cannot be named in a `SCOPE:` block, which `parseScopeBlock` refuses. A `?` in its place still
+  matches it.
 - Text that is not a prompt: a model can still open a file with its own Read tool, which the sandbox and the read-only tool list govern.
 - A target repository's own `CLAUDE.md` with an `@import`: that is ADR 0017 step 9, a separate change.
 - The red-team suite's obedient model copies the attach rule measured here (attacker.mjs). If a later Claude Code attaches on a spelling

@@ -5,8 +5,9 @@ import { join, relative } from 'node:path';
 // It reads source text only; it runs nothing. See the test for what it is expected to find in this repo, and why.
 //
 // Known limit: the tokenizer guesses whether a `/` starts a regex or divides. It can mis-read three rare forms (`x! / 2`,
-// `i++ / 2`, and a regex literal as the body of an unbraced `if`), each of which can hide a marker on that line or the next few
-// until the tokenizer finds its place again. None is in the sources today; a review of new code should look for them.
+// `i++ / 2`, and a regex literal as the body of an unbraced `if`). Each can make it read a comment as code, or code as a comment:
+// a `/*` it then takes for a comment's start blanks everything up to the next `*/`, or to the end of the file when there is none,
+// which hides every marker and call in between. None is in the sources today; a review of new code should look for them.
 
 /** Every non-test source file of every package and plugin, repo-relative. */
 export function sourceFiles(root: string): string[] {

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
@@ -99,11 +99,15 @@ export const READONLY_TOOLS = [
  * Tools an edit stage may use: git (no push) and the common test runners. No file-writing rule is here on purpose (ADR 0017, "Where a
  * stage's file tools may write"): `--permission-mode acceptEdits` already lets Claude's own file tools change files in the stage's
  * folder, and only there. An `Edit` or `Write` allow rule with no path allows that tool on any path, not only in the stage's folder.
+ *
+ * Read, Glob and Grep are the same (ADR 0017, "Where a stage's file tools may read"): with no path they reach every file the worker's
+ * user can read, so they carry the stage's folder. They are still named, because Claude Code 2.1.211 offers Glob and Grep only to a run
+ * whose allow list names them.
  */
 export const EDIT_TOOLS = [
-  'Read',
-  'Glob',
-  'Grep',
+  'Read(./**)',
+  'Glob(./**)',
+  'Grep(./**)',
   'Bash(git status *)',
   'Bash(git diff *)',
   'Bash(git log *)',
@@ -136,8 +140,28 @@ export const FILE_WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
  */
 export const EDIT_DENIED_FILES = ['.claude/**', '.git', '.git/**'].flatMap((p) => FILE_WRITE_TOOLS.map((t) => `${t}(${p})`));
 
+/** Credential files a stage may not read: the sandbox hides them from its commands, and Read deny rules from Claude's own file tools. */
+export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
+
+/**
+ * The deny rule that hides `path` (absolute, or under `~`) and all below it from Read, Glob and Grep: Claude Code holds the other two
+ * to the Read rules, a search of a parent folder included. An absolute path takes a second slash; with one it would mean the stage's folder.
+ */
+const readDenial = (path: string): string => `Read(${path.startsWith('~') ? path : `/${path.replace(/[\\[\](){}*?!#]/g, '\\$&')}`})`;
+
+/** Claude Code's own folder and state file under HOME: earlier runs' plans and transcripts, and on some hosts the login. */
+const CLAUDE_HOME_FILES = ['~/.claude', '~/.claude.json'];
+/**
+ * What a read-only stage may not read in the folder made for its own run (CLAUDE_CONFIG_PREFIX). Not the whole folder: Claude Code saves
+ * a command's long output (a large `git diff`) under `projects/` there and tells the model to read it back. Nothing in it is from another run.
+ */
+const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups'];
+
 /** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
-export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES];
+export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
+
+/** Files a read-only stage may not read. Its Read, Glob and Grep rules have no path, so what it may not see is named here. `run` adds the paths that depend on the host (withReadsDenied). */
+export const READONLY_DENIED_TOOLS = [...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial);
 
 // ----- the environment Claude runs in -----
 
@@ -232,9 +256,6 @@ export const GITHUB_HOSTS = ['github.com', '*.github.com', 'api.github.com', 'gi
  * and the run token is kept out of every command's environment, so the API would only be one more way out.
  */
 export const BASE_ALLOWED_DOMAINS = ['registry.npmjs.org'];
-/** Credential files a sandboxed command may not even read. */
-export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
-
 /**
  * The hosts a stage may reach: the base list plus the config's extras, with every GitHub host, every IP address (in any spelling) and
  * every localhost name left out. A stage's allowed hosts are names. An address or a name for this machine would point a sandboxed
@@ -310,7 +331,7 @@ export const NPM_CACHE_PREFIX = 'bulig-npm-';
 /**
  * CLAUDE CODE'S OWN FOLDER, PER RUN (#80). Claude Code keeps its state in one folder, `~/.claude` unless CLAUDE_CONFIG_DIR says
  * otherwise: every session's full transcript (`projects/`), the plan files plan mode writes (`plans/`), file history, shell snapshots.
- * Read and Glob are not limited to the worktree, so a later job, in any repository, could read an earlier job's plan and transcript,
+ * A read-only stage's Read and Glob are not limited to the worktree (nor were an edit stage's then), so a later job, in any repository, could read an earlier job's plan and transcript,
  * code included, and a prompt-injected job could leave text there for the next one. Measured 17 Dec 2026 with the real CLI and these
  * very arguments: job A, a read-only stage, put a marker in its plan; job B, in another repository, found it in both A's plan file and
  * A's transcript. With CLAUDE_CONFIG_DIR set to a fresh folder per run (removed with the run) job B found nothing and HOME held none of it.
@@ -388,6 +409,33 @@ export function withRunWritable(args: readonly string[], dir: string): string[] 
 }
 
 /**
+ * The argument list with the read denials that depend on this host added to its --disallowedTools (the first one). A rule matches the path
+ * as it is written, so a hidden path that is a link, or is under a HOME that is one, is denied where it leads as well. A read-only stage
+ * (plan mode) is also kept out of the host's CLAUDE_CONFIG_DIR, and out of the login and state files in `claudeDir`, the folder made for
+ * this run ('' when there is none). `env` is the child's, before `claudeDir` goes into it.
+ */
+export function withReadsDenied(args: readonly string[], env: NodeJS.ProcessEnv, claudeDir: string): string[] {
+  const at = args.indexOf('--disallowedTools');
+  if (at === -1 || at + 1 >= args.length) return [...args];
+  const readonly = args[args.indexOf('--permission-mode') + 1] === 'plan';
+  const home = env.HOME || homedir();
+  const named = [...DENY_READ, ...(readonly ? CLAUDE_HOME_FILES : [])].map((p) => p.replace(/^~/, home));
+  const shared = readonly && env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [];
+  const linked = [...named, ...shared].flatMap((path) => {
+    try {
+      const real = realpathSync(path);
+      return real === path ? [] : [real];
+    } catch {
+      return []; // not there, so nothing to read
+    }
+  });
+  const own = readonly && claudeDir ? RUN_CLAUDE_FILES.map((f) => join(claudeDir, f)) : [];
+  const out = [...args];
+  out[at + 1] = [...new Set([out[at + 1]!, ...[...shared, ...linked, ...own].map(readDenial)])].join(',');
+  return out;
+}
+
+/**
  * The argument list for one run. Every run is a fresh session: there is no resume or continue flag,
  * so a reviewer never sees the build session's context. And nothing is ever resumed, so no session is saved to disk either
  * (`--no-session-persistence`): a saved transcript is something a later job could read (#80). Every `@` in the prompt is made full-width
@@ -401,7 +449,7 @@ export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains:
   if (req.mode === 'edit') {
     args.push('--permission-mode', 'acceptEdits', '--allowedTools', EDIT_TOOLS.join(','), '--disallowedTools', EDIT_DENIED_TOOLS.join(','));
   } else {
-    args.push('--permission-mode', 'plan', '--allowedTools', READONLY_TOOLS.join(','));
+    args.push('--permission-mode', 'plan', '--allowedTools', READONLY_TOOLS.join(','), '--disallowedTools', READONLY_DENIED_TOOLS.join(','));
   }
   const { rest, sources } = splitSettingSources(extra);
   return [...args, '--setting-sources', sources, '--strict-mcp-config', ...rest];
@@ -1103,7 +1151,7 @@ function runChild(
     let child: ChildProcess;
     try {
       const childEnv = withStageConfig(withNpmCache(hardenEnv(env, ghDir), npmDir), xdgDir);
-      const writable = withRunWritable(args, npmDir);
+      const writable = withRunWritable(withReadsDenied(args, env, claudeDir), npmDir);
       child = spawn(bin, xdgDir ? withRunWritable(writable, xdgDir) : writable, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: claudeDir ? withClaudeConfig(childEnv, claudeDir) : childEnv, detached: true });
     } catch (err) {
       void cleanup().finally(() => resolve({ ok: false, result: '', error: `could not start ${bin}: ${(err as Error).message}` }));

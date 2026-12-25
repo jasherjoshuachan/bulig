@@ -529,8 +529,26 @@ and a rule with no path allows that tool on every path, not only in the stage's 
   Linux.**
 - **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
   `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
-- **Not changed here.** Read is still allowed on any path, as before (`DENY_READ` binds only sandboxed commands). Narrowing Read is its
-  own change.
+
+### Where a stage's file tools may read
+
+Read, Glob and Grep run outside the Bash sandbox too, so its `DENY_READ` list does not bind them. Until 25 Dec 2026 both kinds of stage
+allowed all three with no path, so they reached every file the worker's user can read. Now:
+
+- **An edit stage reads its own folder.** Its rules are `Read(./**)`, `Glob(./**)` and `Grep(./**)`. Narrowing Read alone would not have
+  been enough: a bare Glob or Grep still listed and searched any folder. Leaving the two out of the list is no answer either, since
+  2.1.211 then does not offer them at all. A path outside, a `..`, or a link that leads out is refused.
+- **Every stage denies Read on the `DENY_READ` paths.** Claude Code holds Glob and Grep to these rules as well, also when they search a
+  parent folder. The worker adds the real path when a hidden path, or `HOME`, is a link, because a rule matches the path as written.
+- **A read-only stage is also kept out of Claude's own folder**: `~/.claude`, `~/.claude.json` and the host's `CLAUDE_CONFIG_DIR`. In the
+  folder made for its own run only the login and state files are denied: Claude Code saves a command's long output there (a large
+  `git diff`) and tells the model to read it back. On a host where Claude logs in through its own folder, that folder is denied whole, so
+  there a read-only stage cannot read a long output back and has to ask for less at a time.
+- **What stays open.** A read-only stage can still read other files outside its folder. A command an edit stage runs is held by the
+  sandbox, which hides the `DENY_READ` paths and nothing else. A file an edit stage's command leaves in the temp folder can no longer be
+  opened with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left.
+- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
+  Linux.** The red-team guarantee above checks these rules on every run too.
 
 ## Order of work
 

@@ -35,6 +35,8 @@ JSON over HTTP, `Authorization: Bearer <token>` on every call. A missing or wron
 
 Stages go to the in-process worker while it has a free slot, then to remote workers. One queue, oldest first, so each project is first come, first served. One lane per job folder. Each worker holds at most its slot cap.
 
+A stage still waiting for a worker when its job is cancelled or fails is closed at once (`the job is cancelled, so the stage did not start`), whether or not a worker is connected, so the job folder can be cleaned up.
+
 A worker silent for `heartbeatTimeoutMs` loses the stage: its attempt is closed as interrupted (`worker-lost`), the next attempt is opened and offered again, once. A second loss fails the stage. The duplicate-PR guards of ADR 0010 stay as the backstop.
 
 ## A kernel that runs no Claude itself

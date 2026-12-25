@@ -61,8 +61,15 @@ describe('repository settings that are refused', () => {
   const withRule = (rule: string) => repoSettingsRefusal(folder({ '.claude/settings.json': JSON.stringify({ permissions: { allow: [rule] } }) }));
 
   // The forms that pass, and the ones that are refused (ADR 0017 step 9).
-  it.each(['Edit', 'Write', 'Edit(*)', 'Edit(**)', 'Edit(src/**)', 'Edit(./src/**)', 'Edit(src/*.ts)', 'Edit(src/a.ts)', 'Edit(.github/**)', 'Write(**)', 'Write(src/**)'])('lets %s through: it stays inside the repository', (rule) => {
+  it.each(['Edit(**)', 'Edit(src/**)', 'Edit(./src/**)', 'Edit(src/*.ts)', 'Edit(src/a.ts)', 'Edit(.github/**)', 'Write(**)', 'Write(src/**)'])('lets %s through: it stays inside the repository', (rule) => {
     expect(withRule(rule)).toBeUndefined();
+  });
+
+  // A write rule with no path, or `(*)`, which Claude Code reads the same way: it allows the tool on every path, which is what the worker's
+  // own rules no longer do.
+  it.each(['Edit', 'Write', 'edit', 'WRITE', 'Edit(*)', 'Write(*)'])('refuses %s: it names no path', (rule) => {
+    expect(withRule(rule)).toContain('Edit or Write allow rule');
+    expect(withRule(rule)).not.toContain('use a bare');
   });
 
   it.each([

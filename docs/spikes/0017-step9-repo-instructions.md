@@ -69,7 +69,7 @@ Other findings:
 ## Write rules and links
 
 On older Claude Code versions some `Edit(<path>)` allow rules and a linked `.claude` can widen where a command writes. So the worker
-refuses any write rule that is not a plain relative path (a bare `Edit` or `Write` passes), and any link at `.claude` or a settings
+refuses any write rule that is not a plain relative path (a bare `Edit` or `Write` too, since 25 Dec 2026), and any link at `.claude` or a settings
 file.
 
 **Not proven on Linux**, like the rest of this page.

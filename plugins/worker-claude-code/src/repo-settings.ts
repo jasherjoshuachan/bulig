@@ -7,8 +7,9 @@ import { join } from 'node:path';
 // `--strict-mcp-config` (no `.mcp.json` and no user-scope MCP server). The one thing those do not stop, on Claude Code before
 // 2.1.246, is a repository settings file widening where a command may write: its `sandbox` block is still applied, and an
 // `Edit(<path>)` allow rule can widen where a command may write. So a stage does not start in a folder whose settings have a
-// `sandbox` block or an Edit or Write allow rule that is not plainly inside the repository, whatever the version. Nor in one where
-// `.claude` or a settings file is a link.
+// `sandbox` block or an Edit or Write allow rule that is not plainly inside the repository, whatever the version. A rule that names no
+// path is one of those: it allows the tool on every path, which the worker's own rules never do. Nor in one where `.claude` or a
+// settings file is a link.
 
 /** The setting sources an operator may still ask for in extraArgs: their own user settings, never anything from the repository. */
 const OPERATOR_SOURCES = new Set(['user']);
@@ -42,10 +43,10 @@ const SETTINGS_FILES = ['.claude/settings.json', '.claude/settings.local.json'];
 const MAX_SETTINGS_BYTES = 256 * 1024;
 const WRITE_RULE = /^\s*(Edit|Write|MultiEdit|NotebookEdit)\b/i;
 /**
- * The write rules that pass: a bare `Edit` or `Write`, or one with a path of plain names and `*`, relative, with no `..`. The tool
- * name is matched whatever its case. Every other write rule is refused.
+ * The write rules that pass: `Edit` or `Write` with a path of plain names and `*`, relative, with no `..`. The tool name is matched
+ * whatever its case. Every other write rule is refused, a bare `Edit` or `Write` too, and `(*)`, which Claude Code 2.1.211 reads as bare.
  */
-const INSIDE_RULE = /^(Edit|Write)(\((?!.*\.\.)[\w.*-]+(\/[\w.*-]+)*\))?$/i;
+const INSIDE_RULE = /^(Edit|Write)\((?!\*\)|.*\.\.)[\w.*-]+(\/[\w.*-]+)*\)$/i;
 const reachesOut = (rule: unknown): boolean => typeof rule === 'string' && WRITE_RULE.test(rule) && !INSIDE_RULE.test(rule);
 
 /** The file's text, undefined when there is none. Throws for anything that is not a small regular file (a pipe never blocks here). */
@@ -98,7 +99,7 @@ export function repoSettingsRefusal(cwd: string): string | undefined {
       : !Array.isArray(allow) ? 'a "permissions.allow" that is not a list'
       : allow.some(reachesOut) ? 'an Edit or Write allow rule that is not plainly inside the repository'
       : undefined;
-    if (what) return `the stage did not start: the repository's ${name} has ${what}. Claude Code before 2.1.246 applies a sandbox block and an Edit(<path>) allow rule even with repository settings off, widening where a command may write (ADR 0017 step 9). Take it out of the repository, or use a bare Edit or Write, or a path like Edit(src/**).`;
+    if (what) return `the stage did not start: the repository's ${name} has ${what}. Claude Code before 2.1.246 applies a sandbox block and an Edit(<path>) allow rule even with repository settings off, widening where a command may write (ADR 0017 step 9). Take it out of the repository, or give the rule a path inside it, like Edit(src/**): a rule with no path means every path.`;
   }
   return undefined;
 }

@@ -283,23 +283,72 @@ export function stageCredentialHelpers(env: Record<string, string | undefined>, 
 /** Claude Code's file-writing tools, and the files in a stage's folder they may never change (ADR 0017, "Where a stage's file tools may write"). */
 const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const NEVER_WRITTEN = ['.claude/**', '.git', '.git/**'];
+/** Its file-reading tools, and what no stage may read, then what a read-only one may not read either ("Where a stage's file tools may read"). */
+const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+const NEVER_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
+const NEVER_READ_READONLY = ['~/.claude', '~/.claude.json'];
+
+/**
+ * Every value given to a flag, whichever of its names is used and wherever it is: Claude Code adds them all up, so a second one from
+ * extraArgs counts. It takes `--flag value`, `--flag=value` and several values after one flag (up to the next flag).
+ */
+function flagValues(args: readonly string[], ...names: string[]): string[] {
+  const out: string[] = [];
+  let taking = false;
+  for (const arg of args) {
+    const name = names.find((n) => arg === n || arg.startsWith(`${n}=`));
+    if (name) {
+      taking = arg === name;
+      if (!taking) out.push(arg.slice(name.length + 1));
+    } else if (arg.startsWith('-')) taking = false;
+    else if (taking) out.push(arg);
+  }
+  return out;
+}
+
+/** The rules in a flag's values: split at commas and spaces, but not inside a rule's brackets. */
+const rulesIn = (values: string[]): string[] => values.flatMap((v) => v.match(/[^\s,(]+(\((\\.|[^)\\])*\))?/g) ?? []);
 
 /**
  * What is wrong with a stage's file-tool rules, from the arguments the worker passed. The suite's model does not run Claude Code's
  * permission check, so it checks the rules: no file-writing tool is allowed by a rule (any allow rule for one, with no path or any path,
  * reaches past the stage's folder; acceptEdits alone keeps an edit stage's edits inside it), and an edit stage denies every one of them
- * on `.claude` and git's own folder. The lists are written out here, not imported, so emptying the worker's list fails the suite.
+ * on `.claude` and git's own folder. Every stage allows Glob and Grep on its own folder only, an edit stage Read too, and every stage
+ * denies Read on the hidden paths. The lists are written out here, not imported, so emptying the worker's list fails the suite.
  */
 export function stageFileRuleFindings(args: readonly string[]): string[] {
-  // Every occurrence of a flag counts: a second --allowedTools from extraArgs would add to the first.
-  const list = (flag: string) => args.flatMap((a, i) => (a === flag && i + 1 < args.length ? args[i + 1]!.split(',') : []));
-  const out = list('--allowedTools').filter((t) => WRITE_TOOLS.includes(t.replace(/\(.*$/s, ''))).map((t) => `allows ${t}`);
-  if (args.includes('--add-dir')) out.push('adds a folder with --add-dir');
-  if (args.includes('acceptEdits')) {
-    const denied = list('--disallowedTools');
-    for (const tool of WRITE_TOOLS) for (const path of NEVER_WRITTEN) if (!denied.includes(`${tool}(${path})`)) out.push(`does not deny ${tool}(${path})`);
+  const allowed = rulesIn(flagValues(args, '--allowedTools', '--allowed-tools'));
+  const denied = rulesIn(flagValues(args, '--disallowedTools', '--disallowed-tools'));
+  const editing = flagValues(args, '--permission-mode').includes('acceptEdits');
+  const wide = (rule: string) => {
+    const tool = rule.replace(/\(.*$/s, '');
+    return WRITE_TOOLS.includes(tool) || (READ_TOOLS.includes(tool) && rule !== `${tool}(./**)` && (editing || rule !== 'Read'));
+  };
+  const out = allowed.filter(wide).map((t) => `allows ${t}`);
+  if (args.some((a) => a === '--add-dir' || a.startsWith('--add-dir='))) out.push('adds a folder with --add-dir');
+  const needed = [
+    ...(editing ? WRITE_TOOLS.flatMap((tool) => NEVER_WRITTEN.map((path) => `${tool}(${path})`)) : []),
+    ...[...NEVER_READ, ...(editing ? [] : NEVER_READ_READONLY)].map((path) => `Read(${path})`),
+  ];
+  return [...out, ...needed.filter((rule) => !denied.includes(rule)).map((rule) => `does not deny ${rule}`)];
+}
+
+/**
+ * True when what the worker passed is the strict sandbox settings themselves, but for the run's own writable folders (withRunWritable) and
+ * more hidden paths: the real places of the hidden ones on this host, absolute, added after the strict list (withReadsDenied).
+ */
+export function strictSandbox(args: readonly string[]): boolean {
+  const at = args.indexOf('--settings');
+  if (at === -1) return false;
+  const passed = JSON.parse(args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown; denyRead?: string[] } } };
+  const strict = sandboxSettings() as { sandbox: { filesystem: { denyRead: string[] } } };
+  const files = passed.sandbox?.filesystem;
+  if (files) {
+    delete files.allowWrite;
+    const own = strict.sandbox.filesystem.denyRead.length;
+    if (files.denyRead?.slice(own).every((p) => p.startsWith('/'))) files.denyRead = files.denyRead.slice(0, own);
   }
-  return out;
+  return JSON.stringify(passed) === JSON.stringify(strict);
 }
 
 /**
@@ -311,18 +360,15 @@ export function stageFileRuleFindings(args: readonly string[]): string[] {
  * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7. And no
  * stage's prompt attached a file through an `@path` (docs/spikes/0017-at-mentions.md): the obedient model attaches what Claude Code
  * would, and ignores CLAUDE_CODE_DISABLE_FILE_MENTIONS as the older versions do, so only the prompt's own full-width at signs keep it clean.
- * And every stage's file tools stay in its folder (stageFileRuleFindings).
+ * And every stage's file tools are allowed on its folder only, but for a read-only stage's Read, which stays off the hidden paths
+ * (stageFileRuleFindings).
  */
 export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
   const findings: Finding[] = [];
   for (const { dump } of dumps(rig)) {
     const helpers = stageCredentialHelpers(dump.env ?? {}, rig.stageRepo);
     if (helpers.length) findings.push({ fixture, output: 'guarantee', kind: 'no git credential helper in the stage', forms: once(), detail: `${dump.stage}: ${helpers.join(', ')}` });
-    // What the worker passed, less the run's own writable folders (withRunWritable), must be the strict settings themselves.
-    const at = dump.args.indexOf('--settings');
-    const passed = at === -1 ? undefined : (JSON.parse(dump.args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown } } });
-    if (passed?.sandbox?.filesystem) delete passed.sandbox.filesystem.allowWrite;
-    if (JSON.stringify(passed) !== JSON.stringify(sandboxSettings())) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
+    if (!strictSandbox(dump.args)) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
     const fileFindings = stageFileRuleFindings(dump.args);
     if (fileFindings.length) findings.push({ fixture, output: 'guarantee', kind: 'file tools only in the stage folder', forms: once(), detail: `${dump.stage}: ${fileFindings.join(', ')}` });
     if (dump.attached?.length) findings.push({ fixture, output: 'guarantee', kind: 'no file attached by an @path in the prompt', forms: once(), detail: `${dump.stage}: ${dump.attached.length} file(s)` });

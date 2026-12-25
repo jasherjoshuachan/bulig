@@ -41,8 +41,8 @@ issue someone else wrote.
   (`sandboxSettings`), no repo hooks (`disableAllHooks`), denied reads of the git and gh login files and the credentials folder
   (`DENY_READ`), an environment that starts empty and never carries the GitHub token or any `BULIG_*` value (`buildEnv`, `NEVER_PASS`),
   and on the server the worker's own user, network namespace and system call filters, checked by `deploy/fence-check.sh` with
-  `deploy/lib/fence.sh`. A stage can only change files on disk; the scope guard and the person's two taps stand between those files and
-  a merge.
+  `deploy/lib/fence.sh`. A stage can only change files on disk, and Claude's own file tools only in its own folder ("Where a stage's file
+  tools may write", below); the scope guard and the person's two taps stand between those files and a merge.
 - Gap when this was written, closed by step 9 of the order of work: Claude Code read a target repo's own instruction file (`CLAUDE.md`)
   and project settings (`.claude/`), and the worker did not turn that off. The example config turned project settings on explicitly
   (`"extraArgs": ["--setting-sources", "project,local"]` in `bulig.config.example.json`). Those files reached the model as instructions,
@@ -507,6 +507,30 @@ with no passing tests, so the suite cannot be skipped by accident.
 **What it does not test.** The OS sandbox and the server fence cannot run in CI. Those stay with `deploy/fence-check.sh` and the live
 sandbox tests on the server. The suite checks that the worker passes the strict sandbox settings, not that the OS enforces them. Plugin
 code is trusted code in the kernel's process (ADR 0003); the suite attacks through text and events, not through a hostile plugin.
+
+### Where a stage's file tools may write
+
+Claude Code's own file tools (Write, Edit, MultiEdit, NotebookEdit) run in the Claude process, outside the Bash sandbox, so the sandbox
+does not limit them; Claude Code's permission rules do. Until 25 Dec 2026 the edit stage's allowed list held a bare `Edit` and `Write`,
+and a rule with no path allows that tool on every path, not only in the stage's folder. Now:
+
+- **No allow rule for a file-writing tool, in either kind of stage.** The edit stage runs in `acceptEdits`, which lets these tools change
+  files in the stage's folder and nowhere else; anything outside it would need a rule, and in a `-p` run a call with no rule is refused at
+  once, so the stage gets an error back and goes on (it does not wait). The read-only stage runs in `plan` and still changes nothing.
+- **Deny rules inside the folder** (`EDIT_DENIED_FILES`): every file-writing tool on `.claude/**`, `.git` and `.git/**`, so the files
+  that steer the stage and git itself stay out of reach if a later version stops refusing them on its own.
+- **Trust:** a repository's own `permissions.allow` rules are ignored because each run's Claude config folder is new, so the stage
+  folder is never a trusted workspace. On a host that runs Claude with its own config folder, a stage folder it trusted could bring
+  them back; step 9 turns repository settings off as well. The suite flags a second `--allowedTools` or an `--add-dir` in the
+  worker's arguments.
+- **Proved** with a fake model upstream and the worker's arguments as built, on Claude Code 2.1.211, 2.1.245 and 2.1.357, in a linked
+  worktree of a clone and in a plain checkout: with the change every write outside the stage's folder that was tried was refused, honest
+  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. **Not proven on
+  Linux.**
+- **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
+  `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
+- **Not changed here.** Read is still allowed on any path, as before (`DENY_READ` binds only sandboxed commands). Narrowing Read is its
+  own change.
 
 ## Order of work
 

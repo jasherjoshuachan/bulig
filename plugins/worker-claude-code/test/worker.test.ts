@@ -11,8 +11,10 @@ import worker, {
   DENY_READ,
   GITHUB_HOSTS,
   createWorker,
+  EDIT_DENIED_FILES,
   EDIT_DENIED_TOOLS,
   EDIT_TOOLS,
+  FILE_WRITE_TOOLS,
   READONLY_TOOLS,
   buildArgs,
   buildEnv,
@@ -168,7 +170,7 @@ describe('buildArgs', () => {
   it('edit uses acceptEdits and a conservative tool list with no push', () => {
     const args = buildArgs({ stage: 'build', prompt: 'p', model: 'sonnet', mode: 'edit', cwd: '/x' });
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
-    expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(pnpm *)']));
+    expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Read', 'Glob', 'Grep', 'Bash(pnpm *)']));
     expect(EDIT_TOOLS.some((t) => t.includes('push'))).toBe(false);
     expect(EDIT_TOOLS).not.toContain('Bash(*)');
     // Playwright may run specs, never install or anything else.
@@ -179,10 +181,29 @@ describe('buildArgs', () => {
 
   it('edit stages deny push, gh and curl outright', () => {
     const args = buildArgs({ stage: 'build', prompt: 'p', model: 'sonnet', mode: 'edit', cwd: '/x' });
-    expect(EDIT_DENIED_TOOLS).toEqual(['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)']);
-    expect(args[args.indexOf('--disallowedTools') + 1]).toBe('Bash(git push*),Bash(gh *),Bash(curl *)');
+    expect(EDIT_DENIED_TOOLS.filter((t) => t.startsWith('Bash('))).toEqual(['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)']);
+    expect(args[args.indexOf('--disallowedTools') + 1]).toBe(EDIT_DENIED_TOOLS.join(','));
     const ro = buildArgs({ stage: 'plan', prompt: 'p', model: 'opus', mode: 'readonly', cwd: '/x' });
     expect(ro).not.toContain('--disallowedTools');
+  });
+
+  // ADR 0017, "Where a stage's file tools may write". A file-tool allow rule reached past the stage's folder; acceptEdits alone keeps
+  // the edit stage's file tools in it.
+  it('no stage allows a file-writing tool by rule: acceptEdits keeps edits to the stage folder', () => {
+    const writes = (t: string) => ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(t.replace(/\(.*$/s, ''));
+    for (const mode of ['readonly', 'edit'] as const) {
+      const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' });
+      expect(args[args.indexOf('--allowedTools') + 1]!.split(',').filter(writes), mode).toEqual([]);
+    }
+    expect([...EDIT_TOOLS, ...READONLY_TOOLS].filter(writes)).toEqual([]);
+  });
+
+  it("edit stages deny every file-writing tool on the stage's .claude and git's own folder or .git file", () => {
+    const denied = buildArgs({ stage: 'b', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' });
+    const list = denied[denied.indexOf('--disallowedTools') + 1]!.split(',');
+    expect(FILE_WRITE_TOOLS).toEqual(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+    for (const tool of FILE_WRITE_TOOLS) for (const path of ['.claude/**', '.git', '.git/**']) expect(list).toContain(`${tool}(${path})`);
+    expect(EDIT_DENIED_FILES).toHaveLength(12);
   });
 
   it('never resumes or continues a session', () => {

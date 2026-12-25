@@ -16,8 +16,14 @@ for (const adapter of ADAPTERS) {
       const real = await adapter.open();
       /** The next getJob of the record waits for this gate. Only that one: calls behind it in the queue go on when it does. */
       let held: ReturnType<typeof gate> | undefined;
+      /** The next listStages of the record fails, once. */
+      let failStages = false;
       const store = slowStore(real, {
         before: (method) => {
+          if (method === 'listStages' && failStages) {
+            failStages = false;
+            return Promise.reject(new Error('read lost'));
+          }
           if (method !== 'getJob' || !held) return 0;
           const g = held;
           held = undefined;
@@ -38,7 +44,7 @@ for (const adapter of ADAPTERS) {
         await boot.k.bus.idle();
         await boot.k.bus.idle();
       };
-      return { ...boot, store, driver, newJob, failed, claim, settled, holdNextJobRead: () => (held = gate()) };
+      return { ...boot, store, driver, newJob, failed, claim, settled, holdNextJobRead: () => (held = gate()), failNextStagesRead: () => void (failStages = true) };
     }
 
     it('is closed when the job is cancelled, with no worker asking, and only that job\'s stage is', async () => {
@@ -147,6 +153,28 @@ for (const adapter of ADAPTERS) {
       // Nobody asks again. The stage goes back to the queue after the cancel was heard, and must not wait there.
       await waitFor(() => r.failed(job).length > 0, 10_000, 'the stage to close');
       await r.settled();
+      expect(r.failed(job)).toEqual([{ stage: 'plan', error: DID_NOT_START }]);
+    });
+
+    it('is closed when the read made for a claim fails and the cancel landed during it (order forced)', async () => {
+      const r = await rig({ gateway: { claimWaitMs: 10_000 } });
+      const { job, cwd } = await r.newJob('cancelled as the read was lost');
+      await r.driver.ask(job, cwd, 'plan');
+      await r.settled();
+      const read = r.holdNextJobRead(); // the claim's read of the job; its read of the stage comes after the cancel, and fails
+      const gone = new AbortController();
+      const first = r.claim(gone.signal).then(() => 'answered', () => 'hung up');
+      await read.entered;
+      gone.abort();
+      expect(await first).toBe('hung up');
+      await sleep(200); // the kernel sees the closed connection, so no open claim is left to pick the stage up again
+      const cancelled = r.k.jobs.setStatus(job.id, 'cancelled');
+      r.failNextStagesRead();
+      read.release();
+      await cancelled;
+      await waitFor(() => r.failed(job).length > 0, 10_000, 'the stage to close');
+      await r.settled();
+      expect(r.log.join('\n')).toMatch(/could not read job .* read lost/); // it went back to the queue by that path
       expect(r.failed(job)).toEqual([{ stage: 'plan', error: DID_NOT_START }]);
     });
 

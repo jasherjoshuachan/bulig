@@ -561,13 +561,15 @@ allowed all three with no path, so they reached every file the worker's user can
 - **What stays open.** A read-only stage can still open other files outside its folder with Read, another live run's folder in the temp
   directory included. If a stage's folder is reached through a link, full paths spelled through that link are refused: to an edit stage
   for all three tools, to a read-only one for Glob and Grep on 2.1.211 and 2.1.245. On 2.1.211 a hidden path can still be opened with
-  Read by another spelling, such as a link in the repository, when a folder in it has a name that Claude Code takes for a Windows path:
-  one that ends in a space or a dot, or holds `~1`. A backslash in the name does the same on 2.1.211 and 2.1.245. A linked folder inside
+  Read by another spelling, such as a link in the repository, when a folder or file in it has a name that Claude Code takes for a
+  Windows path: one that ends in a space or a dot, or holds `~1`. A backslash in the name does the same on 2.1.211 and 2.1.245. A file
+  that a link in a hidden folder leads to, and whose name ends in a space, can be opened that way on 2.1.357 too, and a command can read
+  it on the two older versions. A system file that such a link leads to is hidden from commands as well. A linked folder inside
   a hidden folder, and a link deeper down in one, are not followed, so what they lead to can be read where it is kept. A read-only stage
   cannot read a repository that is itself inside `~/.claude` or `CLAUDE_CONFIG_DIR`. A command an edit stage runs is held by the sandbox,
   which hides the `DENY_READ` paths and nothing else. A file an edit stage's command leaves in the temp folder can no longer be opened
   with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On
-  2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder in it has `[` and `]` in its name (on 2.1.211, `*` or
+  2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder or file in it has `[` and `]` in its name (on 2.1.211, `*` or
   `?` too).
 - **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
   Linux.** The red-team guarantee above checks these rules on every run too.

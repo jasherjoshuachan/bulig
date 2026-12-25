@@ -939,6 +939,12 @@ describe('tool-use records', () => {
       expect(evidence).toEqual([{ tool: 'Bash', kind: 'run', target: 'npm test &', ok: true }]);
       expect(findings).toHaveLength(1);
     }
+    // The mark holds wherever it lands: after a comment, a `;` or `set -e`.
+    for (const command of ['npm test # run the unit tests', 'npm test ; # done', 'npm test;', 'set -e ; npm test ; echo done', 'cd app && npm test', 'npm ci && npm test']) {
+      const { evidence, findings } = one({ command, run_in_background: true }, answer('b1', false, asked));
+      expect(evidence![0]!.target).toBe(`${command} &`);
+      expect(findings, command).toHaveLength(1);
+    }
     // A run that ended is recorded as it was, also when it prints those words further on.
     for (const reply of [{ ...answer('b1', false, `1 passed\n${asked}`), tool_use_result: { stdout: `1 passed\n${asked}`, interrupted: false } }, { ...answer('b1', false, '1 passed'), tool_use_result: { stdout: '1 passed', interrupted: false } }]) {
       const { evidence, findings } = one({ command: 'npm test', run_in_background: false }, reply);

@@ -53,10 +53,13 @@ function readWord(line: string, i: number): { word: Word; end: number } | undefi
 const JOIN_OUTPUT = /^(?:2>&1|1?>&2)(?= |&&|$)/;
 /** `>`, `>>`, `2>` and the like. Not `&>`: a plain `sh` reads that as a background run. */
 const TO_FILE = /^[12]?>>? ?(?=[^ >&|<])/;
-/** Where output may go: nowhere, or a file no runner reads by itself. `> scripts/verify.sh` would empty the script first. */
-const OUTPUT_FILE = /^(?:\/dev\/null|[\w@./~-]+\.(?:log|txt|out))$/;
 /**
- * May a runner be handed this word? Not when it can name a file of the kind above: the line may have just written it, as a config
+ * Where output may go: nowhere, or a file no runner reads by itself. `> scripts/verify.sh` would empty the script first, and Python
+ * reads `entry_points.txt` of a package folder, which can name a plugin that ends pytest early, so `.txt` is not here.
+ */
+const OUTPUT_FILE = /^(?:\/dev\/null|[\w@./~-]+\.(?:log|out))$/;
+/**
+ * May a runner be handed this word? Not when it can name a file of the kind above, or a `.txt`: the line may have just written it, as a config
  * (`-c c.txt`), a list of flags (`tsc @a.txt`) or a test. A wildcard must end in the extension of a source file for the same reason.
  */
 const handable = (w: string) => !/\/dev\/null|\.(?:log|txt|out)(?!\w)/i.test(w) && (!/[*?[{(]/.test(w) || /\.(?:[cm]?[jt]sx?|py)$/.test(w));
@@ -128,8 +131,8 @@ const isReporter = (v: string) => v.split(',').every((r) => REPORTER.test(r));
 /** A config is a file by its path. jest also takes JSON there, which is not one. */
 const CONFIG_FLAG = /^(?:--config|-c)$/;
 const isFile = (v: string) => /^[\w@./ -]+$/.test(v);
-/** Flags whose value picks tests or packages by their names. No tool opens it as a file, so it may hold any text. */
-const NAME_FLAG = /^(?:-t|--testNamePattern|--grep|-g|--grep-invert|--test-name-pattern|-k|-run|--filter|-F)$/;
+/** Flags whose value picks tests or packages by their names. No tool opens it as a file, so it may hold any text. Not `-k`: pytest reads any word that starts with `@` as a file of flags. */
+const NAME_FLAG = /^(?:-t|--testNamePattern|--grep|-g|--grep-invert|--test-name-pattern|-run|--filter|-F)$/;
 
 /** A path, a name or a pattern. pytest and tsc read a word that starts with `@` as a file of flags, so it starts as a path does. */
 const anyWord = (w: string) => /^[\w./~*]/.test(w) && handable(w);
@@ -185,9 +188,9 @@ const CARGO: Flags = {
 const TSC: Flags = { value: ['-p', '--project', '--pretty'], bare: ['--noEmit', '-b', '--build', '--incremental', '--strict', '--skipLibCheck', '--force'] };
 const ESLINT: Flags = { value: ['--ext', '--max-warnings', '--config', '-c', '--format', '-f', '--cache-location'], bare: ['--fix', '--cache', '--quiet', '--no-cache', '--report-unused-disable-directives'] };
 const BIOME: Flags = { value: ['--max-diagnostics'], bare: ['--write', '--error-on-warnings'] };
-/** What a package script may be handed: flags that mean the same, or nothing, to every test and build tool. */
+/** What a package script may be handed: flags that mean the same, or nothing, to every test and build tool. No one-letter flag does: `make -t` runs nothing and exits 0. */
 const SCRIPT: Flags = {
-  value: ['--reporter', '-t', '--testNamePattern', '--grep', '-g', '--project', '--workers', '--maxWorkers'],
+  value: ['--reporter', '--testNamePattern', '--grep', '--project', '--workers', '--maxWorkers'],
   bare: ['--run', '--coverage', '--silent', '--verbose', '--runInBand', '--ci', '--noEmit', '--fix'],
 };
 

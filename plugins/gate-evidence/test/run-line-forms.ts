@@ -14,7 +14,7 @@ export const TEST_RUNS: readonly string[] = [
     'NO_COLOR=1 DEBUG=x pnpm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'npm test -- --grep "a|b"', "npx vitest run -t 'x | y'", 'npm test && echo ok',
     "npm test\n", 'npm test 2>&1', 'npm test -- --grep "a #1"',
     'pnpm --filter "@x/*" test', 'npx jest src/a.test.ts', "npx mocha 'test/**/*.test.js'", 'bun install && bun test', 'npm ci --legacy-peer-deps && npm test', 'yarn install --immutable && yarn test',
-    'go test -count=1 ./...', 'pytest tests/test_a.py::test_x', 'npx vitest run packages/@x/y/a.test.ts', 'npx vitest run -t "reads a.txt (twice)"', 'npm test > check.log 2>&1',
+    'go test -count=1 ./...', 'pytest tests/test_a.py::test_x', 'pytest -k "adds and not slow"', 'npm test -- --testNamePattern adds', 'npx vitest run packages/@x/y/a.test.ts', 'npx vitest run -t "reads a.txt (twice)"', 'npm test > check.log 2>&1',
 ];
 
 /** Lines that count as a build, typecheck or lint. */
@@ -129,10 +129,16 @@ export const NOT_RUNS: readonly string[] = [
     'echo x > a.txt && npx tsc -p a.txt', 'echo x > a.txt && npm run typecheck -- --project a.txt', 'echo x > e.out && npx vitest run --environment ./e.out',
     'echo x > c.log && npx eslint --cache --cache-location c.log .', 'echo x > c.txt && npx mocha ./c.txt', "echo x > c.txt && npx mocha './c.*'", "echo x > c.txt && npx mocha './{c.txt,a.js}'",
     'npx tsc -p /dev/null', 'go test -count=0 ./...', 'go test -count 0 ./...', 'pnpm dlx biome check .', 'pnpm dlx tsc', 'bun run test ./x', 'bun run test --coverage',
+  // Allowlist round 2, each run for real: flags for pytest in a file, a plugin named in a file Python reads, `make -t` behind a script.
+    'echo test > a.log && echo --collect-only >> a.log && pytest -k @a.log', 'echo --collect-only > a.txt && pytest -k @a.txt', 'python3 -m pytest -k @a.out',
+    "echo '[pytest11]' > p.egg-info/entry_points.txt && echo 'a = unittest.__main__' >> p.egg-info/entry_points.txt && python3 -m pytest", 'npm test -- -t src',
+  // The same cause by other ways in (not run).
+    'pnpm test -t src', 'npm run build -- -t src', 'yarn test -g src', 'echo x > top_level.txt && pytest',
 ];
 
 /** Real runs this short list does not take. Each costs a warning, never a false pass. */
 export const NOT_ON_THE_LIST: readonly string[] = [
+    'npm test > out.txt 2>&1', 'npm test -- -t "adds two"', 'pytest -k "a and (b or c)"',
     'npm exec playwright test --reporter=list', 'npm test --dry-run', 'npm test --list', 'npm test --co', 'npm test --no-run', 'npm test --init', 'npm test -verbose',
     'npm test --version=false', 'npm test -- -v', 'npm run test:db -- -h localhost', 'pnpm test -v', 'pnpm test:db -h localhost', 'yarn test -v', 'npx vitest run -v',
     'npm test --version; npm test', 'pnpm exec sh -c "npx playwright test a.spec.ts"', 'pnpm exec sh -c "npm test && ls -h"',

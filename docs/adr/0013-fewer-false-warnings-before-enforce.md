@@ -64,6 +64,6 @@ Two more things came out of the same jobs:
   changes. A real repository has to be configured for jobs first; today only the sandbox is.
 - Installing packages adds time to each stage of a JavaScript project that has none installed, and network traffic to the registry,
   which the worker already allows.
-- A stage that pipes its tests into `tail` and does not set `pipefail` now gets "the only test run this turn failed" or "no record of
+- A stage that pipes its tests into `tail`, with `pipefail` or without, now gets "the only test run this turn failed" or "no record of
   a test run". The prompts say to run checks without a pipe.
 - The joined `git diff` (1 warning) is left for a later decision.

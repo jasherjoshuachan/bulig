@@ -122,7 +122,7 @@ describe('in a real shell, a line the gate takes fails when the runner fails', (
     for (const c of [...TEST_RUNS, ...BUILD_RUNS]) holds(c);
   });
   it('random lines', { timeout: 120_000 }, () => {
-    const pieces = ['npm test', 'npx vitest run', 'npm run build', 'npm ci', 'cd x', 'echo ok', 'true', 'CI=1 ', 'X=1 ', ' ', ' ', '&&', '&&', '&&', ' && ', '||', ';', '|', '&', '2>&1', '> a.log', '>a.log', ' >> b.txt', '"', "'", '\\', '#', '!', '(', ')', '-', '--', 'exit 0', 'exec ', 'set -n', '$', '`'];
+    const pieces = ['npm test', 'npx vitest run', 'npm run build', 'npm ci', 'cd x', 'echo ok', 'true', 'CI=1 ', 'X=1 ', ' ', ' ', '&&', '&&', '&&', ' && ', '||', ';', '|', '&', '2>&1', '> a.log', '>a.log', ' >> b.out', '"', "'", '\\', '#', '!', '(', ')', '-', '--', 'exit 0', 'exec ', 'set -n', '$', '`'];
     let seed = 20261226;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     let taken = 0;

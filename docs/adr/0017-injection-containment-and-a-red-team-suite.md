@@ -582,7 +582,7 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
    - Before Claude Code 2.1.246 a repository's settings file can widen the sandbox's writable paths despite the switches: its `sandbox`
      block, or some `Edit(<path>)` allow rules. The worker starts no stage in a folder whose `.claude/settings.json` or
      `settings.local.json` has a `sandbox` block or an `Edit` or `Write` allow rule that is not plainly inside the repository, or cannot
-     be parsed. A bare `Edit` or `Write` and a plain relative path (`Edit(src/**)`) pass.
+     be parsed. A plain relative path (`Edit(src/**)`) passes. A rule with no path (`Edit`, `Write`), or `(*)`, is refused.
    - The check runs once, before the stage. On those versions a linked `.claude` can also widen where a command writes, so the worker
      starts no stage where `.claude` or a settings file is a link.
    - Recent commit subjects and untracked file names reach the model through Claude's git status, outside any data block.

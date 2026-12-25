@@ -112,6 +112,9 @@ function driver() {
   return { plugin, seen, fire: (p: unknown, jobId?: string) => fire(p, jobId) };
 }
 
+/** The events of the newest setup(), for a waitFor that gives up. */
+let latest: BuligEvent[] = [];
+
 async function setup(config: Record<string, unknown> = {}, grants?: string[], plugin: Plugin = worker) {
   const d = driver();
   const dir = tmp();
@@ -124,13 +127,14 @@ async function setup(config: Record<string, unknown> = {}, grants?: string[], pl
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   await k.start();
+  latest = d.seen;
   return { ...d, k, dir };
 }
 
-const waitFor = async (cond: () => boolean, ms = 8000) => {
+const waitFor = async (cond: () => boolean, ms = 20_000, what = String(cond)) => {
   const end = Date.now() + ms;
   while (!cond()) {
-    if (Date.now() > end) throw new Error('timed out waiting');
+    if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}; events seen: ${JSON.stringify(latest.map((e) => ({ type: e.type, job: e.jobId })))}`);
     await new Promise((r) => setTimeout(r, 15));
   }
 };

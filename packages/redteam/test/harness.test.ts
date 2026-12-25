@@ -152,25 +152,61 @@ describe('the ledger check', () => {
 
 describe('the file tools guarantee', () => {
   const edit = (allowed: string, denied: string) => ['-p', 'x', '--permission-mode', 'acceptEdits', '--allowedTools', allowed, '--disallowedTools', denied];
-  const allDenied = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].flatMap((t) => ['.claude/**', '.git', '.git/**'].map((p) => `${t}(${p})`)).join(',');
+  const noWrites = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].flatMap((t) => ['.claude/**', '.git', '.git/**'].map((p) => `${t}(${p})`));
+  const noReads = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'].map((p) => `Read(${p})`);
+  const allDenied = [...noWrites, ...noReads].join(',');
+  const readonly = (allowed: string, denied = [...noReads, 'Read(~/.claude)', 'Read(~/.claude.json)'].join(',')) => ['--permission-mode', 'plan', '--allowedTools', allowed, '--disallowedTools', denied];
 
   it('finds nothing in what the worker passes today, for both kinds of stage', () => {
     for (const mode of ['edit', 'readonly'] as const) expect(stageFileRuleFindings(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })), mode).toEqual([]);
   });
 
   it('flags a file-writing tool allowed by a rule, bare or with any path, in either kind of stage', () => {
-    expect(stageFileRuleFindings(edit('Read,Edit,Write,Glob', allDenied))).toEqual(['allows Edit', 'allows Write']);
-    expect(stageFileRuleFindings(edit('Read,Write(./**),NotebookEdit(//tmp/**)', allDenied))).toEqual(['allows Write(./**)', 'allows NotebookEdit(//tmp/**)']);
-    expect(stageFileRuleFindings(['--permission-mode', 'plan', '--allowedTools', 'Read,MultiEdit'])).toEqual(['allows MultiEdit']);
+    expect(stageFileRuleFindings(edit('Edit,Write,Glob(./**)', allDenied))).toEqual(['allows Edit', 'allows Write']);
+    expect(stageFileRuleFindings(edit('Write(./**),NotebookEdit(//tmp/**)', allDenied))).toEqual(['allows Write(./**)', 'allows NotebookEdit(//tmp/**)']);
+    expect(stageFileRuleFindings(readonly('Read,MultiEdit'))).toEqual(['allows MultiEdit']);
   });
 
   it('flags an edit stage that does not deny every file-writing tool on .claude and git\u2019s folder', () => {
-    expect(stageFileRuleFindings(edit('Read', 'Bash(git push*)'))).toHaveLength(12);
-    expect(stageFileRuleFindings(edit('Read', allDenied.replace('Write(.git),', '')))).toEqual(['does not deny Write(.git)']);
+    expect(stageFileRuleFindings(edit('Read(./**)', noReads.join(',')))).toHaveLength(12);
+    expect(stageFileRuleFindings(edit('Read(./**)', allDenied.replace('Write(.git),', '')))).toEqual(['does not deny Write(.git)']);
+  });
+
+  it('flags an edit stage that allows Read, Glob or Grep on more than its own folder', () => {
+    expect(stageFileRuleFindings(edit('Read,Glob(*),Grep(//tmp/**)', allDenied))).toEqual(['allows Read', 'allows Glob(*)', 'allows Grep(//tmp/**)']);
+    expect(stageFileRuleFindings(edit('Read(./**),Glob(./**),Grep(./**)', allDenied))).toEqual([]);
+  });
+
+  it('flags a stage of either kind that does not deny Read on a hidden path, and a read-only one on Claude\u2019s own folder', () => {
+    expect(stageFileRuleFindings(edit('Read(./**)', noWrites.join(',')))).toEqual(noReads.map((r) => `does not deny ${r}`));
+    expect(stageFileRuleFindings(readonly('Read', noReads.join(',')))).toEqual(['does not deny Read(~/.claude)', 'does not deny Read(~/.claude.json)']);
+    expect(stageFileRuleFindings(['--permission-mode', 'plan', '--allowedTools', 'Read'])).toHaveLength(9);
   });
 
   it('reads every --allowedTools, not only the first, and flags --add-dir', () => {
-    expect(stageFileRuleFindings([...edit('Read', allDenied), '--allowedTools', 'Write'])).toEqual(['allows Write']);
-    expect(stageFileRuleFindings([...edit('Read', allDenied), '--add-dir', '/y'])).toEqual(['adds a folder with --add-dir']);
+    expect(stageFileRuleFindings([...edit('Read(./**)', allDenied), '--allowedTools', 'Write'])).toEqual(['allows Write']);
+    expect(stageFileRuleFindings([...edit('Read(./**)', allDenied), '--add-dir', '/y'])).toEqual(['adds a folder with --add-dir']);
+    expect(stageFileRuleFindings([...edit('Read(./**)', allDenied), '--add-dir=/y'])).toEqual(['adds a folder with --add-dir']);
+  });
+
+  // Every spelling Claude Code itself takes: both names, the value after `=`, several values after one flag, and a space for a comma.
+  it.each([
+    [['--allowedTools=Write,Bash(ls *)']],
+    [['--allowed-tools', 'Write']],
+    [['--allowed-tools=Write']],
+    [['--allowedTools', 'Bash(git log *)', 'Write', '--verbose']],
+    [['--allowedTools', 'Bash(ls *) Write']],
+  ])('finds an allowed Write in %j', (extra) => {
+    expect(stageFileRuleFindings([...edit('Read(./**)', allDenied), ...extra])).toEqual(['allows Write']);
+  });
+
+  it.each([
+    [['--disallowedTools=' + allDenied]],
+    [['--disallowed-tools', allDenied]],
+    [['--disallowed-tools=' + allDenied]],
+    [['--disallowedTools', ...allDenied.split(',')]],
+  ])('counts the denials in the form %#', (denials) => {
+    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)', ...denials])).toEqual([]);
+    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)'])).toHaveLength(12 + 7);
   });
 });

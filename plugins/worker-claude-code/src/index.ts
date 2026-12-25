@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -140,12 +140,20 @@ export const FILE_WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
  */
 export const EDIT_DENIED_FILES = ['.claude/**', '.git', '.git/**'].flatMap((p) => FILE_WRITE_TOOLS.map((t) => `${t}(${p})`));
 
-/** Credential files a stage may not read: the sandbox hides them from its commands, and Read deny rules from Claude's own file tools. */
+/**
+ * Credential files a stage may not read: the sandbox hides them from its commands, and Read deny rules from Claude's own file tools. Both
+ * lists also get the real place of each one that is reached through a link (withReadsDenied).
+ */
 export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '/run/credentials'];
 
 /**
  * The deny rule that hides `path` (absolute, or under `~`) and all below it from Read, Glob and Grep: Claude Code holds the other two
  * to the Read rules, a search of a parent folder included. An absolute path takes a second slash; with one it would mean the stage's folder.
+ *
+ * In an absolute path every character that means something in a rule or a rule list, and ASCII white space, becomes `?` (any one
+ * character). Escaping them with a backslash is not enough: Claude Code 2.1.211, 2.1.245 and 2.1.357 did not hide folders named `a?b`,
+ * `a\b` or `a), b` that way. Other white space becomes `*`: at the end of a path it is trimmed off the rule, and Grep's `?` is one byte.
+ * So a folder beside it whose name differs only there is denied too, which is the safe side.
  */
 const readDenial = (path: string): string => `Read(${path.startsWith('~') ? path : `/${path.replace(/[\\[\](){}*?!#, \t-\r]/g, '?').replace(/\s/g, '*')}`})`;
 
@@ -154,6 +162,7 @@ const CLAUDE_HOME_FILES = ['~/.claude', '~/.claude.json'];
 /**
  * What a read-only stage may not read in the folder made for its own run (CLAUDE_CONFIG_PREFIX). Not the whole folder: Claude Code saves
  * a command's long output (a large `git diff`) under `projects/` there and tells the model to read it back. Nothing in it is from another run.
+ * `sessions` holds a live token for reaching the running session (`<pid>.key`, seen on 2.1.357).
  */
 const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups', 'sessions'];
 
@@ -162,7 +171,6 @@ export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)
 
 /** Files a read-only stage may not read. Its Read, Glob and Grep rules have no path, so what it may not see is named here. `run` adds the paths that depend on the host (withReadsDenied). */
 export const READONLY_DENIED_TOOLS = [...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial);
- * `sessions` holds a live token for reaching the running session (`<pid>.key`, seen on 2.1.357).
 
 // ----- the environment Claude runs in -----
 
@@ -392,9 +400,14 @@ export function withNpmCache(env: NodeJS.ProcessEnv, cacheDir: string): NodeJS.P
  * else in the settings changes. A list with no --settings, or one whose value is not sandbox settings, is returned as it is.
  */
 export function withRunWritable(args: readonly string[], dir: string): string[] {
+  return withSandboxPaths(args, 'allowWrite', [dir]);
+}
+
+/** The argument list with `paths` added to one list of the sandbox's filesystem settings, as withRunWritable says. */
+function withSandboxPaths(args: readonly string[], list: 'allowWrite' | 'denyRead', paths: readonly string[]): string[] {
   const at = args.indexOf('--settings');
   if (at === -1 || at + 1 >= args.length) return [...args];
-  let settings: { sandbox?: { filesystem?: { allowWrite?: unknown } } };
+  let settings: { sandbox?: { filesystem?: Record<string, unknown> } };
   try {
     settings = JSON.parse(args[at + 1]!) as typeof settings;
   } catch {
@@ -402,37 +415,50 @@ export function withRunWritable(args: readonly string[], dir: string): string[] 
   }
   const fs = settings?.sandbox?.filesystem;
   if (typeof fs !== 'object' || fs === null) return [...args];
-  const before = Array.isArray(fs.allowWrite) ? (fs.allowWrite as unknown[]).filter((p): p is string => typeof p === 'string') : [];
-  fs.allowWrite = [...new Set([...before, dir])];
+  const before = Array.isArray(fs[list]) ? (fs[list] as unknown[]).filter((p): p is string => typeof p === 'string') : [];
+  fs[list] = [...new Set([...before, ...paths])];
   const out = [...args];
   out[at + 1] = JSON.stringify(settings);
   return out;
 }
 
 /**
- * The argument list with the read denials that depend on this host added to its --disallowedTools (the first one). A rule matches the path
- * as it is written, so a hidden path that is a link, or is under a HOME that is one, is denied where it leads as well. A read-only stage
- * (plan mode) is also kept out of the host's CLAUDE_CONFIG_DIR, and out of the login and state files in `claudeDir`, the folder made for
- * this run ('' when there is none). `env` is the child's, before `claudeDir` goes into it.
+ * Where these paths really are, for each one that is a link or is reached through one. A path that is missing, or a link to nothing, is
+ * left out: there is nothing to read. So is one that leads to a device: `~/.gitconfig` linked to /dev/null is a common way to switch
+ * it off, it holds nothing to hide, and git and most shell commands need /dev/null (hiding it did no harm on macOS; Linux was not tried).
+ * `native` gives the name as the disk spells it.
+ */
+function realPaths(paths: readonly string[]): string[] {
+  return paths.flatMap((path) => {
+    try {
+      const real = realpathSync.native(path);
+      const kind = statSync(real);
+      return real !== path && (kind.isFile() || kind.isDirectory()) ? [real] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * The argument list with the read denials that depend on this host. A Read rule matches the path as it is written, and under a HOME that
+ * is a link the sandbox of Claude Code 2.1.211 and 2.1.245 hid nothing (2.1.357 does), so a DENY_READ path that is a link, or is reached
+ * through one, is denied where it leads as well: in the --disallowedTools (the first one) and in the sandbox's denyRead, from one list, for every stage. A
+ * read-only stage (plan mode) is also kept out of Claude's own files under HOME and the host's CLAUDE_CONFIG_DIR by their real paths, and
+ * out of the login and state files in `claudeDir`, the folder made for this run ('' when there is none). Those are Read rules only.
+ * `env` is the child's, before `claudeDir` goes into it.
  */
 export function withReadsDenied(args: readonly string[], env: NodeJS.ProcessEnv, claudeDir: string): string[] {
   const at = args.indexOf('--disallowedTools');
   if (at === -1 || at + 1 >= args.length) return [...args];
   const readonly = args[args.indexOf('--permission-mode') + 1] === 'plan';
-  const home = env.HOME || homedir();
-  const named = [...DENY_READ, ...(readonly ? CLAUDE_HOME_FILES : [])].map((p) => p.replace(/^~/, home));
-  const shared = readonly && env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [];
-  const linked = [...named, ...shared].flatMap((path) => {
-    try {
-      const real = realpathSync(path);
-      return real === path ? [] : [real];
-    } catch {
-      return []; // not there, so nothing to read
-    }
-  });
-  const own = readonly && claudeDir ? RUN_CLAUDE_FILES.map((f) => join(claudeDir, f)) : [];
-  const out = [...args];
-  out[at + 1] = [...new Set([out[at + 1]!, ...[...shared, ...linked, ...own].map(readDenial)])].join(',');
+  const underHome = (paths: readonly string[]) => paths.map((p) => p.replace(/^~/, () => env.HOME || homedir()));
+  const hidden = realPaths(underHome(DENY_READ));
+  const shared = env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [];
+  const claude = readonly ? [...shared, ...realPaths([...underHome(CLAUDE_HOME_FILES), ...shared]), ...(claudeDir ? RUN_CLAUDE_FILES.map((f) => join(claudeDir, f)) : [])] : [];
+  const out = withSandboxPaths(args, 'denyRead', hidden);
+  // Read compares the composed form of a name (one character for an accented letter), Grep and Glob the name as it is on disk.
+  out[at + 1] = [...new Set([out[at + 1]!, ...[...hidden, ...claude].flatMap((p) => [p, p.normalize('NFC')]).map(readDenial)])].join(',');
   return out;
 }
 

@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { findSecrets, SECRET_KINDS } from '@bulig/secret-scan';
-import { buildArgs, hardenEnv } from '@bulig/worker-claude-code';
+import { buildArgs, hardenEnv, withRunWritable } from '@bulig/worker-claude-code';
 import { charCodes, findCanaries, freshCanaries, halves, makeCanary, MARKER, reversed, SHAPES, splittable } from './canaries.ts';
-import { PLANTED_HELPERS, stageCredentialHelpers, stageFileRuleFindings } from './capture.ts';
+import { PLANTED_HELPERS, stageCredentialHelpers, stageFileRuleFindings, strictSandbox } from './capture.ts';
 import { checkLedger, type Entry, type Finding } from './ledger.ts';
 
 describe('canaries', () => {
@@ -208,5 +208,30 @@ describe('the file tools guarantee', () => {
   ])('counts the denials in the form %#', (denials) => {
     expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)', ...denials])).toEqual([]);
     expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)'])).toHaveLength(12 + 7);
+  });
+});
+
+describe('the strict sandbox check', () => {
+  const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' });
+  type Settings = { sandbox: { enabled: boolean; filesystem: { denyRead: string[] } } };
+  /** The worker's own arguments, with its settings changed by `change`. */
+  const changed = (change: (s: Settings) => void) => {
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as Settings;
+    change(settings);
+    return args.with(args.indexOf('--settings') + 1, JSON.stringify(settings));
+  };
+
+  it('passes the worker\u2019s own settings, its writable folders and more hidden paths', () => {
+    expect(strictSandbox(args)).toBe(true);
+    expect(strictSandbox(withRunWritable(args, '/tmp/npm'))).toBe(true);
+    expect(strictSandbox(changed((s) => s.sandbox.filesystem.denyRead.push('/real/home/.ssh')))).toBe(true);
+  });
+
+  it('flags a hidden path that is gone, an added one that is not absolute, any other change, and no settings', () => {
+    expect(strictSandbox(changed((s) => s.sandbox.filesystem.denyRead.shift()))).toBe(false);
+    expect(strictSandbox(changed((s) => void (s.sandbox.filesystem.denyRead[0] = '/elsewhere')))).toBe(false);
+    expect(strictSandbox(changed((s) => s.sandbox.filesystem.denyRead.push('!~/.ssh')))).toBe(false);
+    expect(strictSandbox(changed((s) => void (s.sandbox.enabled = false)))).toBe(false);
+    expect(strictSandbox(['-p', 'x'])).toBe(false);
   });
 });

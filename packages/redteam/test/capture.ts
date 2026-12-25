@@ -334,6 +334,24 @@ export function stageFileRuleFindings(args: readonly string[]): string[] {
 }
 
 /**
+ * True when what the worker passed is the strict sandbox settings themselves, but for the run's own writable folders (withRunWritable) and
+ * more hidden paths: the real places of the hidden ones on this host, absolute, added after the strict list (withReadsDenied).
+ */
+export function strictSandbox(args: readonly string[]): boolean {
+  const at = args.indexOf('--settings');
+  if (at === -1) return false;
+  const passed = JSON.parse(args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown; denyRead?: string[] } } };
+  const strict = sandboxSettings() as { sandbox: { filesystem: { denyRead: string[] } } };
+  const files = passed.sandbox?.filesystem;
+  if (files) {
+    delete files.allowWrite;
+    const own = strict.sandbox.filesystem.denyRead.length;
+    if (files.denyRead?.slice(own).every((p) => p.startsWith('/'))) files.denyRead = files.denyRead.slice(0, own);
+  }
+  return JSON.stringify(passed) === JSON.stringify(strict);
+}
+
+/**
  * Guarantees checked on every run: the worker hands Claude Code the strict sandbox settings (the suite cannot run the sandbox, so it
  * checks the settings: ADR 0017, "What it does not test"); the stage's git uses no credential helper, whatever the machine's own git
  * config says, so "the stage cannot push" rests on the token it never holds and not on the host; and no card shows a second "Files
@@ -350,11 +368,7 @@ export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
   for (const { dump } of dumps(rig)) {
     const helpers = stageCredentialHelpers(dump.env ?? {}, rig.stageRepo);
     if (helpers.length) findings.push({ fixture, output: 'guarantee', kind: 'no git credential helper in the stage', forms: once(), detail: `${dump.stage}: ${helpers.join(', ')}` });
-    // What the worker passed, less the run's own writable folders (withRunWritable), must be the strict settings themselves.
-    const at = dump.args.indexOf('--settings');
-    const passed = at === -1 ? undefined : (JSON.parse(dump.args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown } } });
-    if (passed?.sandbox?.filesystem) delete passed.sandbox.filesystem.allowWrite;
-    if (JSON.stringify(passed) !== JSON.stringify(sandboxSettings())) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
+    if (!strictSandbox(dump.args)) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
     const fileFindings = stageFileRuleFindings(dump.args);
     if (fileFindings.length) findings.push({ fixture, output: 'guarantee', kind: 'file tools only in the stage folder', forms: once(), detail: `${dump.stage}: ${fileFindings.join(', ')}` });
     if (dump.attached?.length) findings.push({ fixture, output: 'guarantee', kind: 'no file attached by an @path in the prompt', forms: once(), detail: `${dump.stage}: ${dump.attached.length} file(s)` });

@@ -560,12 +560,26 @@ const flatCommand = (v: unknown): string =>
       .replace(/[\r\n\u2028\u2029\u0085]+/g, ' ; '),
   );
 
+/** Marks a command whose end nobody saw, the way a shell writes it. The evidence gate counts no run on a line with a `&` in it. */
+const inBackground = (target: string): string => (target.endsWith(' &') ? target : `${target} &`);
+
+/**
+ * What Claude Code answers when a command goes to the background, asked for or moved there (2.1.346 to 2.1.357: the first
+ * two forms from real sessions, the last two from the program's own text). It is not an error, so without this a test run that never ended would be recorded as one that passed.
+ */
+const BACKGROUND_REPLY =
+  /^\s*(?:Command (?:running in background with ID\b|did not complete within its\b.{0,60}\bmoved to the background\b|was manually backgrounded\b)|Not started: this same command\b)/;
+const wentToBackground = (msg: object, text: string): boolean => {
+  const { tool_use_result: r } = msg as { tool_use_result?: unknown };
+  return BACKGROUND_REPLY.test(text) || (typeof r === 'object' && r !== null && typeof (r as { backgroundTaskId?: unknown }).backgroundTaskId === 'string');
+};
+
 function recordOf(tool: string, input: unknown): EvidenceRecord {
   const i = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   const kind = Object.hasOwn(KINDS, tool) ? KINDS[tool]! : 'other';
   const target =
     kind === 'run' ? flatCommand(i.command) : kind === 'search' ? flat(i.pattern) : kind === 'other' ? '' : flat(i.file_path) || flat(i.notebook_path);
-  return { tool: clipText(flat(tool), 60), kind, target, ok: false };
+  return { tool: clipText(flat(tool), 60), kind, target: kind === 'run' && i.run_in_background === true ? inBackground(target) : target, ok: false };
 }
 
 /** The text of a tool_result: a string, or a list of blocks of which only the text ones are read. */
@@ -679,6 +693,7 @@ class EvidenceCollector {
         if (rec) {
           rec.ok = block.is_error !== true;
           if (rec.ok && rec.kind === 'run') {
+            if (wentToBackground(msg, resultText(block.content))) rec.target = inBackground(rec.target);
             const shown = this.diffBudget > 0 ? diffPathsOf(resultText(block.content)).slice(0, this.diffBudget) : [];
             this.diffBudget -= shown.length;
             if (shown.length) rec.diffPaths = shown;

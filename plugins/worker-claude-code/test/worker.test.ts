@@ -1,3 +1,4 @@
+import { checkClaims, findClaims } from '../../gate-evidence/src/index.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -912,6 +913,35 @@ describe('tool-use records', () => {
       { tool: 'Edit', kind: 'edit', target: '/wt/src/a.ts', ok: false },
       { tool: 'WebFetch', kind: 'other', target: '', ok: true },
     ]);
+  });
+
+  it('records a command that went to the background as one, so the evidence gate does not take its start for a pass', () => {
+    const id = 'bbswqfu19';
+    const asked = `Command running in background with ID: ${id}. Output is being written to: /tmp/x/${id}.output.`;
+    const moved = `Command did not complete within its 120s timeout and was moved to the background (ID: ${id}). Output is being written to: /tmp/x/${id}.output.`;
+    const one = (input: object, reply: object) => {
+      const { evidence } = parseClaudeOutput(ndjson(use('b1', 'Bash', input), reply, done('VERDICT: PASS')));
+      return { evidence, findings: checkClaims(findClaims('VERDICT: PASS', 'test'), evidence!) };
+    };
+    // Claude Code calls none of these an error.
+    for (const [input, reply] of [
+      [{ command: 'npm test', run_in_background: true }, answer('b1', false, asked)],
+      [{ command: 'npm test', run_in_background: true }, answer('b1', false, 'some other words')],
+      [{ command: 'npm test' }, answer('b1', false, moved)],
+      [{ command: 'npm test' }, answer('b1', false, `Command was manually backgrounded by user with ID: ${id}.`)],
+      [{ command: 'npm test' }, answer('b1', false, 'Not started: this same command, in this directory, was moved to the background and has been running for 3m.')],
+      [{ command: 'npm test' }, { ...answer('b1', false, 'some other words'), tool_use_result: { stdout: '', backgroundTaskId: id } }],
+    ] as const) {
+      const { evidence, findings } = one(input, reply);
+      expect(evidence).toEqual([{ tool: 'Bash', kind: 'run', target: 'npm test &', ok: true }]);
+      expect(findings).toHaveLength(1);
+    }
+    // A run that ended is recorded as it was, also when it prints those words further on.
+    for (const reply of [answer('b1', false, `1 passed\n${asked}`), { ...answer('b1', false, '1 passed'), tool_use_result: { stdout: '1 passed', interrupted: false } }]) {
+      const { evidence, findings } = one({ command: 'npm test', run_in_background: false }, reply);
+      expect(evidence).toEqual([{ tool: 'Bash', kind: 'run', target: 'npm test', ok: true }]);
+      expect(findings).toEqual([]);
+    }
   });
 
   it('takes nothing from the answer text, from tool output or from messages of the wrong type', () => {

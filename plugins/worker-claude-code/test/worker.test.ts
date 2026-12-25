@@ -420,7 +420,7 @@ describe("the read denials that depend on the host (ADR 0017, where a stage's fi
 
   it("in the run's own Claude folder a read-only stage may not read the login and state files, but may read back its own long outputs", async () => {
     const { list, config } = await denied('readonly', { HOME: tmp(), CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
-    expect(list).toEqual(expect.arrayContaining(['.credentials.json', '.claude.json', 'backups'].map((f) => `Read(/${config}/${f})`)));
+    expect(list).toEqual(expect.arrayContaining(['.credentials.json', '.claude.json', 'backups', 'sessions'].map((f) => `Read(/${config}/${f})`)));
     // Claude Code saves a command's long output under projects/ there and tells the model to read it with Read.
     expect(list).not.toContain(`Read(/${config})`);
     expect(list.filter((r) => r.includes('projects'))).toEqual([]);

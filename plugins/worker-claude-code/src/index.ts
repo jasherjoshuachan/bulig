@@ -155,13 +155,14 @@ const CLAUDE_HOME_FILES = ['~/.claude', '~/.claude.json'];
  * What a read-only stage may not read in the folder made for its own run (CLAUDE_CONFIG_PREFIX). Not the whole folder: Claude Code saves
  * a command's long output (a large `git diff`) under `projects/` there and tells the model to read it back. Nothing in it is from another run.
  */
-const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups'];
+const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups', 'sessions'];
 
 /** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
 export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
 
 /** Files a read-only stage may not read. Its Read, Glob and Grep rules have no path, so what it may not see is named here. `run` adds the paths that depend on the host (withReadsDenied). */
 export const READONLY_DENIED_TOOLS = [...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial);
+ * `sessions` holds a live token for reaching the running session (`<pid>.key`, seen on 2.1.357).
 
 // ----- the environment Claude runs in -----
 

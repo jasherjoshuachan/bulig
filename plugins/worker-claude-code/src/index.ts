@@ -147,7 +147,7 @@ export const DENY_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.ne
  * The deny rule that hides `path` (absolute, or under `~`) and all below it from Read, Glob and Grep: Claude Code holds the other two
  * to the Read rules, a search of a parent folder included. An absolute path takes a second slash; with one it would mean the stage's folder.
  */
-const readDenial = (path: string): string => `Read(${path.startsWith('~') ? path : `/${path.replace(/[\\[\](){}*?!#]/g, '\\$&')}`})`;
+const readDenial = (path: string): string => `Read(${path.startsWith('~') ? path : `/${path.replace(/[\\[\](){}*?!#, \t-\r]/g, '?').replace(/\s/g, '*')}`})`;
 
 /** Claude Code's own folder and state file under HOME: earlier runs' plans and transcripts, and on some hosts the login. */
 const CLAUDE_HOME_FILES = ['~/.claude', '~/.claude.json'];

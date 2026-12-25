@@ -173,7 +173,8 @@ const saysFail = (line: string): boolean => SAYS_FAIL.test(line) && SAYS_FAIL.te
  * word (`## Verdict`), counts as that last line even when it is written some other way (`**VERDICT:** FAIL`, `VERDICT: FAILED`,
  * `Final verdict: ...`). Then there is no verdict: looking further up instead would find a PASS the stage only quoted while it said no.
  * So a heading gives none whatever stands under it, PASS included (the evidence gate, which wants a test run behind `VERDICT: PASS`, would
- * not see that one); `VERDICT: PASS` on a line under the heading is the last line and is taken. A PASS is not taken from a quote
+ * not see that one); `VERDICT: PASS` on a line under the heading is the last line and is taken. A PASS must be on the same line as its label
+ * (`VERDICT:` with `PASS` on the next line is no verdict), and is not taken from a quote
  * (`> VERDICT: PASS`, `- > VERDICT: PASS`) or from a line with a "fail" in it, for the same reason, unless the words are among those read as saying nothing failed
  * ("0 failed", see `NONE_FAILED`, `FAILED_NONE` and `NOT_FAILING`).
  */
@@ -182,9 +183,10 @@ export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
   const at = lines.findLastIndex((l) => VERDICT_LABEL.test(l) || VERDICT_ALONE.test(l) || (VERDICT_WORD.test(l) && saysFail(l)));
   if (at < 0) return undefined;
   let line = lines[at]!;
-  // The answer may be on a line of its own under the label.
+  // A FAIL may be on a line of its own under the label. A PASS may not, see below.
   if (/:\s*$/.test(line)) line += ` ${lines.slice(at + 1).find((l) => l.trim()) ?? ''}`;
   const said = /^[\s>*_`#-]*VERDICT:\s*(PASS|FAIL)\b/i.exec(line)?.[1]?.toUpperCase();
-  if (said === 'PASS' && (/^[\s*_`#-]*>/.test(line) || saysFail(line))) return undefined;
+  // A PASS counts only on the line with its label: the evidence gate reads that line, so a split one would pass without a claim to check.
+  if (said === 'PASS' && (!/VERDICT:\s*PASS\b/i.test(lines[at]!) || /^[\s*_`#-]*>/.test(line) || saysFail(line))) return undefined;
   return said as 'PASS' | 'FAIL' | undefined;
 }

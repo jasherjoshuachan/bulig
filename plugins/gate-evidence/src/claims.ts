@@ -3,7 +3,8 @@
  * It finds sentences that assert a result and asks whether the tool-use records of the same turn back them up.
  * It does not understand language: see the README for what it cannot catch.
  */
-import { clipText } from '@bulig/text';
+import { clipText, parseVerdict } from '@bulig/text';
+import { buildRunBacks, namesBuildRun, namesTestRun, testRunBacks, type RunKind } from './run-lines.ts';
 
 /** One thing Claude did in a turn. Built by the worker from the tool-use stream, never from the model's text. */
 export interface EvidenceRecord {
@@ -471,6 +472,16 @@ const stripPath = (p: string) => p.replace(/^(?:\.\/)+/, '').replace(/[.,;:)]+$/
 const SPECIFIER =
   /\b(?:import|export)\s(?:[\w$*{},\s]{0,200}?\s)?from\s{0,10}(['"])([^'"\s]{1,300})\1|\bimport\s{0,10}(['"])([^'"\s]{1,300})\3|\b(?:require|import)\s{0,10}\(\s{0,10}(['"])([^'"\s]{1,300})\5\s{0,10}\)/g;
 
+/**
+ * The gate claims whatever the pipeline takes as a PASS, also one the sentences leave out (inside a code fence). It can only add a
+ * claim, so it can only end at a card line or a refusal.
+ */
+function withVerdict(found: Claim[], result: string, stage: string): Claim[] {
+  const kind = stage === 'test' ? 'test' : stage === 'review' ? 'looked' : undefined;
+  if (kind && !found.some((c) => c.kind === kind) && parseVerdict(result) === 'PASS') found.push({ kind, text: 'VERDICT: PASS', paths: [] });
+  return found;
+}
+
 /** Every claim in a piece of stage text. `stage` matters only for the VERDICT line, which means different things in test and review. */
 export function findClaims(text: string, stage: string): Claim[] {
   const found: Claim[] = [];
@@ -510,291 +521,19 @@ export function findClaims(text: string, stage: string): Claim[] {
       }
     }
   }
-  return found;
+  return withVerdict(found, text, stage);
 }
 
 // ---------- matching claims to records ----------
 
-/** The first word of each shell segment, after `cd`, env assignments and `time`. `echo pnpm test` is not a test run. */
+/** The first word of each shell segment, after `cd`, env assignments and `time`. Only `git` commands are looked for in these: test and build runs are read by run-lines.ts. */
 function segments(command: string): string[] {
   return command
     .split(/&&|\|\||;|\||\n/)
     .map((seg) => seg.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, ''))
     .filter((seg) => seg && !/^cd\s/.test(seg));
 }
-
-const PACKAGE_RUNNER = /^(?:pnpm|npm|yarn|bun)\s+(.*)$/;
 const words = (s: string) => s.split(/\s+/);
-
-/** `test`, or a package script named `test:<name>` (`npm run test:a11y`). Not `test-utils` or `testing`. */
-const TEST_SCRIPT = /^test(?::[\w.:-]+)?$/;
-const BUILD_SCRIPT = /^(?:build|typecheck|type-check|lint|check|tsc)$/;
-
-/** The words of one shell segment as the program gets them: quotes and backslashes taken off, with no redirect (`--version>/dev/null`) and no comment. */
-const shellWords = (seg: string): string[] => {
-  const raw = (seg.match(/(?:(?<!\S)\d+|&)?[<>]+[&|]?\s*(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])*|(?:\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\<>&])+/g) ?? []).filter((w) => !/^(?:\d+|&)?[<>]/.test(w));
-  const comment = raw.findIndex((w) => w.startsWith('#'));
-  return (comment < 0 ? raw : raw.slice(0, comment)).map((w) =>
-    w.replace(/\\([\s\S])|\$?"((?:\\[\s\S]|[^"\\])*)"|\$?'([^']*)'/g, (_, escaped?: string, double?: string, single?: string) => escaped ?? double ?? single ?? ''));
-};
-
-/** What makes npm, pnpm, yarn or bun itself print its version or help. npm also takes one dash, a shortened name, and short flags run together. */
-const MANAGER_PRINTS = /^(?:--?(?:versions?|h(?:elp?)?|usa(?:ge?)?)(?:=(?!false$).*)?|-[adfglnpqsy]*[vhH?][adfglnpqsyvhH?]*)$/;
-/** Flags that make a test or build tool print something and exit 0 without a run, whichever tool it is. */
-const TOOL_PRINTS = /^(?:--(?:version|help|list|list-?[tT]ests|collect-?only|co|dry(?:-?[rR]un)?|no-run|show-?[cC]onfig|print-config|init|listFilesOnly|clear-?[cC]ache)|-list|-[vqsx]*[hV?][vqsx]*)(?:=|$)/;
-/** The same, for flags that mean something else to another tool. */
-const PRINTS_FOR: Record<string, RegExp> = {
-  jest: /^-v$/,
-  eslint: /^(?:-v|--env-info)$/,
-  node: /^(?:-v|--v8-options|--completion-bash)$/,
-  pytest: /^--(?:fixtures(?:-per-test)?|markers|setup-(?:plan|only)|cache-show)(?:=|$)/,
-  go: /^--?(?:n|c|help)$/, // -n prints the commands, -c compiles the tests and stops
-};
-const TOOL = /^(?:vitest|jest|mocha|eslint|tsc|pytest|playwright|node|go|cargo)$/;
-
-/** `vitest list` and `vitest init`: the first word after vitest that is not a flag or a flag's value. `run list` and `-t list` run. */
-function vitestPrints(args: string[]): boolean {
-  if (args.includes('-v') && !args.some((a) => /^(?:run|watch|dev|related|bench)$/.test(a))) return true;
-  for (const [i, a] of args.entries()) {
-    const before = args[i - 1] ?? '';
-    if (a.startsWith('-') || /^(?:-t|--testNamePattern|-r|--root|--dir|--project)$/.test(before)) continue;
-    if (a === 'list' || a === 'init') return true;
-    if (!before.startsWith('-') || before === '--run') return false;
-  }
-  return false;
-}
-/** tsc takes one dash or two and any case. Under `-b`, `-v` is verbose and `-d` is a dry run. */
-function tscPrints(args: string[]): boolean {
-  const flags = args.filter((a) => a.startsWith('-')).map((a) => a.replace(/^--?/, '').toLowerCase());
-  const prints = flags.includes('b') || flags.includes('build') ? /^(?:d|dry|clean|h|help|\?)$/ : /^(?:v|version|h|help|\?|all|init|showconfig|listfilesonly)$/;
-  return flags.some((f) => prints.test(f));
-}
-
-/**
- * Is this runner told to print something and exit 0 without running a test or a check: its version, its help, a list of the tests, a dry run?
- * npm takes flags for itself up to a bare `--`, and runs the script when it does not know one (`npm test --dry-run` is a real run); what
- * comes after goes to the script. pnpm, yarn and bun pass on what follows the script's name. What a script does with a flag is not known here, so
- * `-v` counts as a run, and so does `-h` with a value (`-h localhost`).
- * A real run that carries one of these flags as a value is missed too: that costs a warning, and in enforce mode a failed stage.
- *
- * A command handed to a shell (`pnpm exec sh -c "..."`, `npm exec -c "..."`) is read as one of its own: nothing ran when a part of it only
- * prints and no part is a run by `isRunner`. Each level is shorter than the one around it, so this ends.
- */
-function runsNothing(seg: string, isRunner: (seg: string) => boolean): boolean {
-  const args = shellWords(seg);
-  for (const [i, a] of args.entries()) {
-    const inner = /^(?:-c|--call)=/.test(a) ? a.slice(a.indexOf('=') + 1) : /^(?:-[a-z]*c|--call|exec)$/.test(args[i - 1] ?? '') ? a : '';
-    if (!/\s/.test(inner)) continue;
-    const parts = segments(inner);
-    if (parts.some((p) => runsNothing(p, isRunner)) && !parts.some(isRunner)) return true;
-  }
-  const manager = /^(?:pnpm|npm|yarn|bun)$/.test(args[0] ?? '');
-  const at = args.findIndex((a) => TOOL.test(a) || (manager && (TEST_SCRIPT.test(a) || BUILD_SCRIPT.test(a))));
-  let own = manager ? args.slice(1, Math.max(at, 1)) : [];
-  let rest = args.slice(at + 1);
-  const command = args.slice(1).find((a) => !a.startsWith('-'));
-  const npmScript = args[0] === 'npm' && !args.slice(1, Math.max(at, 1)).some((a) => a === 'exec' || a === 'x');
-  if (args[0] === 'npm') {
-    const end = args.indexOf('--');
-    own = args.slice(1, end < 0 ? args.length : end);
-    if (npmScript) rest = end < 0 ? [] : args.slice(end + 1);
-  }
-  if (own.some((a) => MANAGER_PRINTS.test(a)) || (manager && command === 'help')) return true;
-  const tool = !npmScript && TOOL.test(args[at] ?? '') ? args[at]! : '';
-  if (tool === 'vitest' && vitestPrints(rest)) return true;
-  if (tool === 'tsc' && tscPrints(rest)) return true;
-  if (tool === 'node') {
-    // What follows the first file is the file's own. A word after a flag may be that flag's value, so it is not taken for a file.
-    const file = rest.findIndex((a, i) => !a.startsWith('-') && (i === 0 || rest[i - 1] === '--test' || !rest[i - 1]!.startsWith('-')));
-    if (file >= 0) rest = rest.slice(0, file);
-  }
-  const script = manager && !tool;
-  return rest.some((a, i) => (TOOL_PRINTS.test(a) && !(script && a === '-h' && /^[^-]/.test(rest[i + 1] ?? ''))) || PRINTS_FOR[tool]?.test(a));
-}
-
-const isTestSegment = (seg: string): boolean => {
-  if (runsNothing(seg, isTestSegment)) return false;
-  const pkg = PACKAGE_RUNNER.exec(seg);
-  if (pkg) {
-    const w = words(pkg[1]!);
-    if (w.some((x, i) => x === 'playwright' && w[i + 1] === 'test')) {
-      // With playwright only inside a quoted string (`sh -ce "..."`, `echo "..."`) it is not known what runs, so any of these flags refuses it.
-      return shellWords(seg).includes('playwright') || !/\s(?:--list|--help|-h)(?=\s|=|$)/.test(seg);
-    }
-    return w.some((x) => TEST_SCRIPT.test(x) || /^(?:vitest|jest)$/.test(x));
-  }
-  if (/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?playwright\s+test(?=\s|$)/.test(seg)) return true;
-  return (
-    /^(?:npx\s+|pnpm\s+exec\s+|yarn\s+)?(?:vitest|jest|mocha|pytest)\b/.test(seg) ||
-    /^(?:python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|node\s+--test)\b/.test(seg) ||
-    isVerify(seg)
-  );
-};
-
-/** Does this shell command run the project's tests? */
-export function isTestCommand(command: string): boolean {
-  return segments(command).some(isTestSegment);
-}
-
-/**
- * Shell segments in order, each with what follows it: `|`, `||`, `&&`, `;` (a newline is one), `&` (a background run), or '' at
- * the end. A separator inside quotes, or after a backslash, is text. A backslash and a newline are one line continued, not two
- * commands. `2>&1`, `&>` and `>&` are redirects. `|&` is a pipe. A `#` that begins a word starts a comment that runs to the end
- * of the line, and its quotes do not count. A heredoc body (`<<EOF`, `<<'EOF'`, `<<-EOF`, `<<"EOF"`) is skipped to its
- * terminator line. `readable` is false when a quote is still open at the end: the gate cannot tell what that command did.
- */
-function pieces(command: string): { parts: { seg: string; after: string }[]; readable: boolean } {
-  const out: { seg: string; after: string }[] = [];
-  let cur = '';
-  let quote = '';
-  const heredocs: { word: string; dash: boolean }[] = [];
-  const push = (after: string) => {
-    const seg = cur.trim().replace(/^(?:\w+=\S*\s+)+/, '').replace(/^(?:time|sudo)\s+/, '');
-    if (seg) out.push({ seg, after });
-    cur = '';
-  };
-  /** Skip the bodies of the heredocs started on the line that just ended; `i` is the index of that newline. */
-  const skipBodies = (from: number): number => {
-    let at = from;
-    for (const { word, dash } of heredocs.splice(0)) {
-      for (;;) {
-        const end = command.indexOf('\n', at + 1);
-        const line = command.slice(at + 1, end < 0 ? command.length : end);
-        at = end < 0 ? command.length : end;
-        if ((dash ? line.replace(/^\t+/, '') : line) === word || end < 0) break;
-      }
-    }
-    return at;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!;
-    const two = command.slice(i, i + 2);
-    if (quote) {
-      if (ch === '\\' && quote === '"') cur += ch + (command[++i] ?? '');
-      else {
-        if (ch === quote) quote = '';
-        cur += ch;
-      }
-    } else if (ch === '\\') {
-      if (two === '\\\n') i++;
-      else if (command.slice(i, i + 3) === '\\\r\n') i += 2;
-      else cur += ch + (command[++i] ?? '');
-      if (command[i] === '\n' || command[i] === '\r') cur += ' ';
-    } else if (ch === '#' && (cur === '' || /\s$/.test(cur))) {
-      const end = command.indexOf('\n', i);
-      i = end < 0 ? command.length : end - 1; // the newline itself is read as a separator
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-    } else if (two === '<<' && command[i + 2] !== '<') {
-      const m = /^<<(-?)\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([\w.-]+))/.exec(command.slice(i, i + 200));
-      if (m) {
-        heredocs.push({ word: m[2] ?? m[3] ?? m[4] ?? '', dash: m[1] === '-' });
-        cur += m[0];
-        i += m[0].length - 1;
-      } else {
-        cur += two;
-        i++;
-      }
-    } else if (two === '||' || two === '&&') {
-      push(two);
-      i++;
-    } else if (two === '|&') {
-      push('|');
-      i++;
-    } else if (ch === '|') push('|');
-    else if (ch === ';') push(';');
-    else if (ch === '\n') {
-      push(';');
-      if (heredocs.length) i = skipBodies(i);
-    } else if (ch === '&') {
-      if (command[i + 1] === '>' || command[i - 1] === '>') cur += ch;
-      else push('&');
-    } else cur += ch;
-  }
-  push('');
-  return { parts: out, readable: !quote };
-}
-
-/** `set -o pipefail`, `set -euo pipefail`, `set -e -o pipefail`. `set +o pipefail` turns it off again. */
-const SET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*-[a-zA-Z]*o\s+pipefail\b/;
-const UNSET_PIPEFAIL = /^set\s+(?:[-+]\S*\s+)*\+[a-zA-Z]*o\s+pipefail\b/;
-/** `set -e`, `set -euo pipefail`, `set -o errexit`: the shell stops at the first failing command. */
-const SET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b/;
-const UNSET_ERREXIT = /^set\s+(?:[-+]\S*\s+)*(?:\+[a-zA-Z]*e[a-zA-Z]*|\+o\s+errexit)\b/;
-/** What after `||` keeps a failure: `false`, or `exit` with no code or one that is not 0 mod 256 (`exit 256` is 0). `true`, `:`, `echo ...` turn it into success. */
-function failsOnFallback(seg: string): boolean {
-  const m = /^(?:exit(?:\s+(\d{1,15}))?|(false))\s*$/.exec(seg);
-  return !!m && (!!m[2] || m[1] === undefined || Number(m[1]) % 256 !== 0);
-}
-
-/**
- * Does the exit status of this command still say whether the runner passed? Read from the runner to the end of the command:
- * - the runner's pipeline: `npm test 2>&1 | tail -20` exits with the status of `tail`, so a pipe after the runner needs `set -o pipefail` earlier;
- * - then each operator after it, with the runner failing: `&&` skips the next command and keeps the failure, `||` replaces it with
- *   the next command's status (so it must itself fail: `exit`, `false`), and `;` or a newline replaces it with the next command's
- *   status unless nothing follows or `set -e` came earlier (and `set +e` has not turned it off, and no `&&` or `||` came between: bash ignores errexit for a command that is not the last of such a list);
- * - `&` runs the runner in the background, so the status is not its.
- * The test passes the same way: ADR 0013, 4, and the review of #105 (a run whose failure is hidden backs nothing).
- */
-function statusOf(command: string, isRunner: (seg: string) => boolean): 'kept' | 'hidden' | 'unreadable' {
-  const { parts, readable } = pieces(command);
-  if (!readable) return 'unreadable';
-  let pipefail = false;
-  let errexit = false;
-  for (const [i, { seg }] of parts.entries()) {
-    if (SET_PIPEFAIL.test(seg)) pipefail = true;
-    else if (UNSET_PIPEFAIL.test(seg)) pipefail = false;
-    if (SET_ERREXIT.test(seg)) errexit = true;
-    else if (UNSET_ERREXIT.test(seg)) errexit = false;
-    if (!isRunner(seg)) continue;
-    // The end of the runner's pipeline.
-    let k = i;
-    while (parts[k]!.after === '|' && k + 1 < parts.length) k++;
-    if (parts[k]!.after === '|') continue; // a pipe into nothing
-    if (k > i && !pipefail) continue;
-    // From there, the runner is failing. Does that reach the exit status?
-    let inList = false; // bash ignores errexit for a command that is not the last of an && or || list
-    for (;;) {
-      const op = parts[k]!.after;
-      if (op === '') return 'kept';
-      if (op === '&') break;
-      if (k + 1 >= parts.length) return 'kept'; // `npm test;`
-      let end = k + 1;
-      while (parts[end]!.after === '|' && end + 1 < parts.length) end++;
-      if (op === ';') {
-        if (errexit && !inList) return 'kept';
-        break;
-      }
-      if (op === '||' && (end > k + 1 || !failsOnFallback(parts[k + 1]!.seg))) break;
-      inList = true;
-      k = end; // `&&`: the next command is skipped, the failure stays. `||` with a failing fallback: it is the failure now.
-    }
-  }
-  return 'hidden';
-}
-
-/** A successful run of the tests whose exit status is the tests'. */
-export const testRunBacks = (command: string): boolean => statusOf(command, isTestSegment) === 'kept';
-const testRunUnreadable = (command: string): boolean => statusOf(command, isTestSegment) === 'unreadable';
-
-const isVerify = (seg: string) => /^(?:bash\s+|sh\s+)?(?:\.\/)?scripts\/verify\.sh\b/.test(seg);
-
-const isBuildSegment = (seg: string): boolean => {
-  if (runsNothing(seg, isBuildSegment)) return false;
-  const pkg = PACKAGE_RUNNER.exec(seg);
-  if (pkg) return words(pkg[1]!).some((w) => BUILD_SCRIPT.test(w));
-  return /^(?:npx\s+|pnpm\s+exec\s+)?(?:tsc|eslint|biome)\b/.test(seg) || /^(?:cargo\s+(?:build|check)|go\s+build)\b/.test(seg) || isVerify(seg);
-};
-
-/** Does this shell command build, typecheck or lint? */
-export function isBuildCommand(command: string): boolean {
-  return segments(command).some(isBuildSegment);
-}
-
-/** A successful build, typecheck or lint whose exit status is the tool's. */
-export const buildRunBacks = (command: string): boolean => statusOf(command, isBuildSegment) === 'kept';
-const buildRunUnreadable = (command: string): boolean => statusOf(command, isBuildSegment) === 'unreadable';
 
 /** Does this command show the person a diff or a commit? Counts as looking at the change. */
 const isDiffCommand = (command: string) => segments(command).some((seg) => /^git\s+(?:diff|show|log)\b/.test(seg));
@@ -917,10 +656,20 @@ function touches(rec: EvidenceRecord, path: string, changed: ReadonlySet<string>
   return !!changed && !!rec.diffPaths?.length && printedByGitDiff(rec.target) && rec.diffPaths.some((p) => changed.has(p) && diffPathIs(normal(p), want));
 }
 
-const HIDDEN_TEST = 'the only test run this turn ended in a pipe, a fallback or a later command that hides its failure';
-const HIDDEN_BUILD = 'the only build or check run this turn ended in a pipe, a fallback or a later command that hides its failure';
-const UNREADABLE_TEST = 'the only test run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
-const UNREADABLE_BUILD = 'the only build or check run this turn used a command the gate could not read (an unclosed quote), so its exit status is not known';
+/** The words on the card for a claim of a pass with no run that backs it. */
+const RUNS: Record<RunKind, { backs: (command: string) => boolean; named: (command: string) => boolean; run: string; none: string }> = {
+  test: { backs: testRunBacks, named: namesTestRun, run: 'test run', none: 'no record of a test run this turn' },
+  build: { backs: buildRunBacks, named: namesBuildRun, run: 'build or check run', none: 'no record of a build, typecheck or lint run this turn' },
+};
+
+/** Why no run of this kind backs a claim, or undefined when one does. A line that names a runner and does not count (a pipe, a wrapper, only its version) gets the longer words. */
+function runMissing(runs: readonly EvidenceRecord[], kind: RunKind): string | undefined {
+  const { backs, named, run, none } = RUNS[kind];
+  const counted = runs.filter((r) => backs(r.target));
+  if (counted.some((r) => r.ok)) return undefined;
+  if (counted.length) return `the only ${run} this turn failed`;
+  return runs.some((r) => named(r.target)) ? `${none} that counts: the command must stand alone or be joined to plain steps by &&` : none;
+}
 
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
@@ -933,16 +682,10 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
   const out = { push: (f: Finding) => void (all.some((x) => x.reason === f.reason) || all.push(f)) };
   for (const claim of claims) {
     switch (claim.kind) {
-      case 'test': {
-        const tests = runs.filter((r) => isTestCommand(r.target));
-        if (tests.some((r) => r.ok && testRunBacks(r.target))) break;
-        out.push({ claim, reason: tests.some((r) => !r.ok && testRunBacks(r.target)) || !tests.some((r) => r.ok) ? (tests.length ? 'the only test run this turn failed' : 'no record of a test run this turn') : tests.some((r) => r.ok && !testRunUnreadable(r.target)) ? HIDDEN_TEST : UNREADABLE_TEST });
-        break;
-      }
+      case 'test':
       case 'build': {
-        const builds = runs.filter((r) => isBuildCommand(r.target));
-        if (builds.some((r) => r.ok && buildRunBacks(r.target))) break;
-        out.push({ claim, reason: builds.some((r) => !r.ok && buildRunBacks(r.target)) || !builds.some((r) => r.ok) ? (builds.length ? 'the only build or check run this turn failed' : 'no record of a build, typecheck or lint run this turn') : builds.some((r) => r.ok && !buildRunUnreadable(r.target)) ? HIDDEN_BUILD : UNREADABLE_BUILD });
+        const reason = runMissing(runs, claim.kind);
+        if (reason) out.push({ claim, reason });
         break;
       }
       case 'changed':

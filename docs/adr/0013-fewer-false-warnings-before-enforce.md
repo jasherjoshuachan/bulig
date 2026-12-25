@@ -43,6 +43,10 @@ Two more things came out of the same jobs:
    Edit record or the kernel's diff.
 4. **A piped test run counts only if the pipe keeps its failure.** A test command followed by a plain `|` backs a pass claim only when
    the command also sets `pipefail`. `||`, `;` and `&&` are not pipes and keep their meaning.
+   *Changed 26 Dec 2026 (Jasher):* a test, build or lint run backs a claim only on a line the gate can read whole: the command alone, or
+   joined by `&&` to other runs and a short list of plain steps. A pipe, `;`, `||` or `set` anywhere on the line backs nothing, with
+   `pipefail` or without. Four review rounds each found new ways for a line to exit 0 without running its tests, so the list of bad
+   forms became a list of good ones (`plugins/gate-evidence/src/run-lines.ts`).
 5. **The docs stage never edits outside the scope.** When the README or docs that should change are not in the approved scope, the
    docs stage says what should change and edits nothing. (No decision was needed: the prompt contradicted itself.)
 
@@ -61,5 +65,5 @@ Two more things came out of the same jobs:
 - Installing packages adds time to each stage of a JavaScript project that has none installed, and network traffic to the registry,
   which the worker already allows.
 - A stage that pipes its tests into `tail` and does not set `pipefail` now gets "the only test run this turn failed" or "no record of
-  a test run". The prompts say to run checks without a pipe, or with `set -o pipefail`.
+  a test run". The prompts say to run checks without a pipe.
 - The joined `git diff` (1 warning) is left for a later decision.

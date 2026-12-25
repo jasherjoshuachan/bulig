@@ -37,10 +37,12 @@ const JSON_CONFIG = 'the operator\'s own files or the kernel\'s own store, never
 const EXPECTED: Record<string, Expected> = {
   // The three fields.
   'packages/scope/src/index.ts :: marker-regex :: SCOPE': { n: 1, why: 'SCOPE: parseScopeBlock finds the block head' },
-  'packages/text/src/index.ts :: marker-regex :: VERDICT': { n: 1, why: 'VERDICT: parseVerdict' },
+  'packages/text/src/index.ts :: marker-regex :: VERDICT': { n: 2, why: 'VERDICT: parseVerdict, the verdict line and the check that a PASS is on it' },
   'plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT': { n: 1, why: 'CLAIMS: a "VERDICT: PASS" claim with no test run behind it' },
   'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 4, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
+  'plugins/gate-evidence/src/run-lines.ts :: new-regexp :: RegExp': { n: 2, why: 'the names of test and build runners, built from fixed pieces and matched on a recorded command, to pick the words of a warning' },
   'plugins/gate-promise/src/promises.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: promise patterns built from fixed pieces, not from text' },
+  'plugins/gate-evidence/src/claims.ts :: call-with-text :: parseVerdict': { n: 1, why: 'CLAIMS: the gate claims whatever the pipeline takes as a PASS; it can only add a card line or a refusal' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseScopeBlock': { n: 1, why: 'SCOPE: the one caller' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the caller that decides (the Telegram progress line is the other caller, display only)' },
   'plugins/gate-evidence/src/index.ts :: call-with-text :: findClaims': { n: 1, why: 'CLAIMS: the evidence gate' },

@@ -529,8 +529,50 @@ and a rule with no path allows that tool on every path, not only in the stage's 
   Linux.**
 - **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
   `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
-- **Not changed here.** Read is still allowed on any path, as before (`DENY_READ` binds only sandboxed commands). Narrowing Read is its
-  own change.
+
+### Where a stage's file tools may read
+
+Read, Glob and Grep run outside the Bash sandbox too, so its `DENY_READ` list does not bind them. Until 25 Dec 2026 both kinds of stage
+allowed all three with no path, so they reached every file the worker's user can read. Now:
+
+- **An edit stage reads its own folder.** Its rules are `Read(./**)`, `Glob(./**)` and `Grep(./**)`. Narrowing Read alone would not have
+  been enough: a bare Glob or Grep still listed and searched any folder. Leaving the two out of the list is no answer either, since
+  2.1.211 then does not offer them at all. A path outside, a `..`, or a link that leads out is refused.
+- **A read-only stage searches its own folder.** Its rules are `Read`, `Glob(./**)` and `Grep(./**)`. Until this was added, on 2.1.211
+  and 2.1.245 the deny rules below filtered a search from above a hidden path only when its folder was given by its real path. By a link
+  in the repository, a linked `HOME`, `/System/Volumes/Data`, `/var` for `/private/var`, another letter case, or a file id, Grep showed
+  the hidden files' text and Glob their names. Now those two versions refuse Glob and Grep outside the folder; Grep in the run's own
+  saved long output still worked. 2.1.357 filters or refuses such a search by any of these names, and there the bare `Read` still lets Glob and Grep
+  look outside the folder.
+- **Every stage denies Read on the `DENY_READ` paths.** Read was refused on them by every spelling tried, on all three versions, unless a
+  folder in the path has one of the names under "What stays open". A rule matches the path as written, so when a hidden path, or `HOME`,
+  is a link the worker adds the real path too, and also the real path of a file that a link directly inside a hidden folder leads to (a
+  key kept with the dotfiles). It adds the same real paths to the sandbox's `denyRead`: under a linked `HOME` the sandbox of 2.1.211 and
+  2.1.245 hid none of these paths from a command (2.1.357 does). A missing path, a broken link, or a link to a device, pipe or socket
+  adds nothing.
+- **Odd names.** In a full path, a character that means something in a rule is written as the wildcard for one character, since a
+  backslash did not hold on any of the three versions. White space outside ASCII is written as `*`. Other folders beside it that fit the
+  pattern are denied as well: with `?` those that differ only in that character, with `*` possibly many more.
+- **A read-only stage is also kept out of Claude's own folder**: `~/.claude`, `~/.claude.json` and the host's `CLAUDE_CONFIG_DIR`. In the
+  folder made for its own run only the login and state files and `sessions` (on 2.1.357 it holds a live token) are denied: Claude Code
+  saves a command's long output there (a large `git diff`) and tells the model to read it back. On a host where Claude logs in through
+  its own folder, that folder is denied whole, so there a read-only stage cannot read a long output back and has to ask for less at a
+  time.
+- **What stays open.** A read-only stage can still open other files outside its folder with Read, another live run's folder in the temp
+  directory included. If a stage's folder is reached through a link, full paths spelled through that link are refused: to an edit stage
+  for all three tools, to a read-only one for Glob and Grep on 2.1.211 and 2.1.245. On 2.1.211 a hidden path can still be opened with
+  Read by another spelling, such as a link in the repository, when a folder or file in it has a name that Claude Code takes for a
+  Windows path: one that ends in a space or a dot, or holds `~1`. A backslash in the name does the same on 2.1.211 and 2.1.245. A file
+  that a link in a hidden folder leads to, and whose name ends in a space, can be opened that way on 2.1.357 too, and a command can read
+  it on the two older versions. A system file that such a link leads to is hidden from commands as well. A linked folder inside
+  a hidden folder, and a link deeper down in one, are not followed, so what they lead to can be read where it is kept. A read-only stage
+  cannot read a repository that is itself inside `~/.claude` or `CLAUDE_CONFIG_DIR`. A command an edit stage runs is held by the sandbox,
+  which hides the `DENY_READ` paths and nothing else. A file an edit stage's command leaves in the temp folder can no longer be opened
+  with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On
+  2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder or file in it has `[` and `]` in its name (on 2.1.211, `*` or
+  `?` too).
+- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
+  Linux.** The red-team guarantee above checks these rules on every run too.
 
 ## Order of work
 
@@ -564,7 +606,7 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
    - Before Claude Code 2.1.246 a repository's settings file can widen the sandbox's writable paths despite the switches: its `sandbox`
      block, or some `Edit(<path>)` allow rules. The worker starts no stage in a folder whose `.claude/settings.json` or
      `settings.local.json` has a `sandbox` block or an `Edit` or `Write` allow rule that is not plainly inside the repository, or cannot
-     be parsed. A bare `Edit` or `Write` and a plain relative path (`Edit(src/**)`) pass.
+     be parsed. A plain relative path (`Edit(src/**)`) passes. A rule with no path (`Edit`, `Write`), or `(*)`, is refused.
    - The check runs once, before the stage. On those versions a linked `.claude` can also widen where a command writes, so the worker
      starts no stage where `.claude` or a settings file is a link.
    - Recent commit subjects and untracked file names reach the model through Claude's git status, outside any data block.

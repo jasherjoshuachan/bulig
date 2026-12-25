@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createKernel } from '@bulig/core';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import worker, {
@@ -15,6 +15,7 @@ import worker, {
   EDIT_DENIED_TOOLS,
   EDIT_TOOLS,
   FILE_WRITE_TOOLS,
+  READONLY_DENIED_TOOLS,
   READONLY_TOOLS,
   buildArgs,
   buildEnv,
@@ -174,7 +175,7 @@ describe('buildArgs', () => {
   it('edit uses acceptEdits and a conservative tool list with no push', () => {
     const args = buildArgs({ stage: 'build', prompt: 'p', model: 'sonnet', mode: 'edit', cwd: '/x' });
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
-    expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Read', 'Glob', 'Grep', 'Bash(pnpm *)']));
+    expect(EDIT_TOOLS).toEqual(expect.arrayContaining(['Read(./**)', 'Glob(./**)', 'Grep(./**)', 'Bash(pnpm *)']));
     expect(EDIT_TOOLS.some((t) => t.includes('push'))).toBe(false);
     expect(EDIT_TOOLS).not.toContain('Bash(*)');
     // Playwright may run specs, never install or anything else.
@@ -188,7 +189,32 @@ describe('buildArgs', () => {
     expect(EDIT_DENIED_TOOLS.filter((t) => t.startsWith('Bash('))).toEqual(['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)']);
     expect(args[args.indexOf('--disallowedTools') + 1]).toBe(EDIT_DENIED_TOOLS.join(','));
     const ro = buildArgs({ stage: 'plan', prompt: 'p', model: 'opus', mode: 'readonly', cwd: '/x' });
-    expect(ro).not.toContain('--disallowedTools');
+    expect(ro[ro.indexOf('--disallowedTools') + 1]).toBe(READONLY_DENIED_TOOLS.join(','));
+  });
+
+  // ADR 0017, "Where a stage's file tools may read". The paths are written out here, so taking one off DENY_READ fails this too.
+  const HIDDEN = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
+  const listAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!.split(',');
+
+  it('an edit stage allows Read, Glob and Grep on its own folder only: a rule with no path reaches every file', () => {
+    const allowed = listAfter(buildArgs({ stage: 'b', prompt: 'p', model: 'm', mode: 'edit', cwd: '/x' }), '--allowedTools');
+    expect(allowed.filter((t) => /^(Read|Glob|Grep)\b/.test(t))).toEqual(['Read(./**)', 'Glob(./**)', 'Grep(./**)']);
+  });
+
+  it('a read-only stage allows Glob and Grep on its own folder only: a search from above by another name showed the hidden paths', () => {
+    const allowed = listAfter(buildArgs({ stage: 'p', prompt: 'p', model: 'm', mode: 'readonly', cwd: '/x' }), '--allowedTools');
+    expect(allowed.filter((t) => /^(Read|Glob|Grep)\b/.test(t))).toEqual(['Read', 'Glob(./**)', 'Grep(./**)']);
+  });
+
+  it.each(['edit', 'readonly'] as const)('%s stages deny Read on every path hidden from commands', (mode) => {
+    const denied = listAfter(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' }), '--disallowedTools');
+    expect(denied).toEqual(expect.arrayContaining(HIDDEN.map((p) => `Read(${p})`)));
+    expect(DENY_READ).toHaveLength(HIDDEN.length);
+  });
+
+  it("read-only stages also deny Read on Claude's own folder and state file under HOME", () => {
+    const denied = listAfter(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode: 'readonly', cwd: '/x' }), '--disallowedTools');
+    expect(denied).toEqual(expect.arrayContaining(['Read(~/.claude)', 'Read(~/.claude.json)']));
   });
 
   // ADR 0017, "Where a stage's file tools may write". A file-tool allow rule reached past the stage's folder; acceptEdits alone keeps
@@ -354,6 +380,159 @@ describe("npm's cache inside the sandbox (job 9628d02c)", () => {
   it('withNpmCache names the cache for npm and drops any other spelling of it', () => {
     const env = withNpmCache({ PATH: '/bin', HOME: '/h', NPM_CONFIG_CACHE: '/h/.npm', Npm_Config_Cache: '/elsewhere' }, '/tmp/bulig-npm-abc');
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', npm_config_cache: '/tmp/bulig-npm-abc' });
+  });
+});
+
+describe("the read denials that depend on the host (ADR 0017, where a stage's file tools may read)", () => {
+  /** The --disallowedTools list and the sandbox's denyRead a child of run() is given, and the CLAUDE_CONFIG_DIR it sees. */
+  async function denied(mode: 'edit' | 'readonly', env: NodeJS.ProcessEnv): Promise<{ list: string[]; sandbox: string[]; config: string | undefined }> {
+    const dir = tmp();
+    const bin = join(dir, 'dump-args.mjs');
+    writeFileSync(bin, `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(join(dir, 'out.json'))}, JSON.stringify({ args: process.argv.slice(2), config: process.env.CLAUDE_CONFIG_DIR }));\n`);
+    chmodSync(bin, 0o755);
+    await run(bin, buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: dir }), dir, 10_000, { PATH: process.env.PATH, ...env }, new Set<ChildProcess>(), () => () => {}, () => {});
+    const got = JSON.parse(readFileSync(join(dir, 'out.json'), 'utf8')) as { args: string[]; config?: string };
+    const settings = JSON.parse(got.args[got.args.indexOf('--settings') + 1]!) as { sandbox: { filesystem: { denyRead: string[] } } };
+    return { list: got.args[got.args.indexOf('--disallowedTools') + 1]!.split(','), sandbox: settings.sandbox.filesystem.denyRead, config: got.config };
+  }
+
+  it.each(['edit', 'readonly'] as const)('%s: a hidden path that is a link is denied where it leads too', async (mode) => {
+    const home = realpathSync(tmp());
+    mkdirSync(join(home, 'dotfiles'));
+    writeFileSync(join(home, 'dotfiles', 'gitconfig'), 'x');
+    symlinkSync('dotfiles/gitconfig', join(home, '.gitconfig'));
+    mkdirSync(join(home, '.ssh'));
+    const { list } = await denied(mode, { HOME: home });
+    expect(list).toContain(`Read(/${home}/dotfiles/gitconfig)`);
+    expect(list).not.toContain(`Read(/${home}/.ssh)`); // a plain folder needs no second rule: Read(~/.ssh) names it
+  });
+
+  it('a HOME reached through a link is denied by its real path too', async () => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'real', '.ssh'), { recursive: true });
+    mkdirSync(join(root, 'real', '.claude'));
+    symlinkSync('real', join(root, 'home'));
+    const { list } = await denied('readonly', { HOME: join(root, 'home') });
+    expect(list).toEqual(expect.arrayContaining([`Read(/${root}/real/.ssh)`, `Read(/${root}/real/.claude)`]));
+  });
+
+  // On Claude Code 2.1.211 and 2.1.245 the sandbox hid nothing under a linked HOME: a command could read ~/.ssh.
+  it.each(['edit', 'readonly'] as const)("%s: the sandbox hides the same real paths from the stage's commands", async (mode) => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'real', '.ssh'), { recursive: true });
+    mkdirSync(join(root, 'real', '.config', 'gh'), { recursive: true });
+    symlinkSync('real', join(root, 'home'));
+    writeFileSync(join(root, 'netrc'), 'x');
+    symlinkSync('../netrc', join(root, 'real', '.netrc'));
+    const real = [`${root}/real/.config/gh`, `${root}/real/.ssh`, `${root}/netrc`];
+    const { list, sandbox } = await denied(mode, { HOME: join(root, 'home') });
+    expect(sandbox).toEqual([...DENY_READ, ...real]);
+    expect(list).toEqual(expect.arrayContaining(real.map((p) => `Read(/${p})`)));
+  });
+
+  it.each(['edit', 'readonly'] as const)('%s: a missing path, a link to nothing and a link to a device add nothing, and the stage runs', async (mode) => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'real'));
+    symlinkSync('real', join(root, 'home'));
+    symlinkSync('/no/such/file', join(root, 'real', '.netrc'));
+    symlinkSync('/dev/null', join(root, 'real', '.gitconfig')); // git and the shell need /dev/null
+    const { list, sandbox } = await denied(mode, { HOME: join(root, 'home') });
+    expect(sandbox).toEqual(DENY_READ);
+    expect(list.filter((r) => r.startsWith('Read(//'))).toEqual(['Read(//run/credentials)', ...list.filter((r) => r.includes(CLAUDE_CONFIG_PREFIX))]);
+  });
+
+  it.each(['edit', 'readonly'] as const)('%s: a file that a link directly in a hidden folder leads to is hidden too, a folder is not', async (mode) => {
+    const home = realpathSync(tmp());
+    for (const d of ['.ssh', 'dots', 'repo']) mkdirSync(join(home, d));
+    writeFileSync(join(home, 'dots', 'id_x'), 'x');
+    symlinkSync('../nowhere', join(home, '.ssh', 'broken'));
+    symlinkSync('../dots/id_x', join(home, '.ssh', 'id_x'));
+    symlinkSync('../repo', join(home, '.ssh', 'repo'));
+    const { list, sandbox } = await denied(mode, { HOME: home });
+    expect(sandbox).toEqual([...DENY_READ, `${home}/dots/id_x`]);
+    expect(list).toContain(`Read(/${home}/dots/id_x)`);
+    expect(list.join()).not.toContain('/repo');
+  });
+
+  it("a read-only stage's Claude folders are Read rules only: Claude Code runs its commands from files in its own folder", async () => {
+    const root = realpathSync(tmp());
+    for (const d of ['shared', 'real/.claude']) mkdirSync(join(root, d), { recursive: true });
+    symlinkSync('shared', join(root, 'link'));
+    symlinkSync('real', join(root, 'home'));
+    const { list, sandbox } = await denied('readonly', { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'link'), CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+    expect(list).toEqual(expect.arrayContaining([`Read(/${root}/shared)`, `Read(/${root}/link)`, `Read(/${root}/real/.claude)`]));
+    expect(sandbox).toEqual(DENY_READ);
+  });
+
+  it("with no HOME in the child's environment the worker's own home is used", async () => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'real', '.ssh'), { recursive: true });
+    symlinkSync('real', join(root, 'home'));
+    vi.stubEnv('HOME', join(root, 'home'));
+    try {
+      const { list, sandbox } = await denied('edit', {});
+      expect(list).toContain(`Read(/${root}/real/.ssh)`);
+      expect(sandbox).toContain(`${root}/real/.ssh`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // What each name becomes was tried against Claude Code 2.1.211, 2.1.245 and 2.1.357: `?` is any one character, `*` any run of them.
+  it.each([
+    ['my (claude)', 'my??claude?'],
+    ['a?b', 'a?b'],
+    ['a\\b', 'a?b'],
+    ['a), b', 'a???b'],
+    ['(a),(b)', '?a???b?'],
+    ['[x]{y}*!#', '?x??y????'],
+    [' both ', '?both?'],
+    ['a\tb\nc', 'a?b?c'],
+    ['end\u00a0', 'end*'],
+    ["it's $HOME & ~co", "it's?$HOME?&?~co"],
+  ])("a read-only stage may not read the host's CLAUDE_CONFIG_DIR %j, whichever way Claude logs in", async (name, pattern) => {
+    const root = realpathSync(tmp());
+    const shared = join(root, name);
+    mkdirSync(shared);
+    symlinkSync(shared, join(root, 'link'));
+    const rule = `Read(/${root}/${pattern})`;
+    expect((await denied('readonly', { HOME: tmp(), CLAUDE_CONFIG_DIR: shared })).list).toContain(rule);
+    expect((await denied('readonly', { HOME: tmp(), CLAUDE_CONFIG_DIR: shared, CLAUDE_CODE_OAUTH_TOKEN: 'tok' })).list).toContain(rule);
+    // Reached through a link, it is denied by both names.
+    expect((await denied('readonly', { HOME: tmp(), CLAUDE_CONFIG_DIR: join(root, 'link') })).list).toEqual(expect.arrayContaining([rule, `Read(/${root}/link)`]));
+  });
+
+  it('a name with an accent is denied in its composed form too', async () => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'e\u0301'));
+    const { list } = await denied('readonly', { HOME: tmp(), CLAUDE_CONFIG_DIR: join(root, 'e\u0301') });
+    expect(list).toEqual(expect.arrayContaining([`Read(/${root}/e\u0301)`, `Read(/${root}/\u00e9)`]));
+  });
+
+  it("a name in another case is denied as the disk spells it, where the disk ignores case", async ({ skip }) => {
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, 'Shared'));
+    if (!existsSync(join(root, 'shared'))) skip();
+    const { list } = await denied('readonly', { HOME: tmp(), CLAUDE_CONFIG_DIR: join(root, 'shared') });
+    expect(list).toEqual(expect.arrayContaining([`Read(/${root}/shared)`, `Read(/${root}/Shared)`]));
+  });
+
+  it("an edit stage gets no rule for the host's CLAUDE_CONFIG_DIR or ~/.claude: its reads are held to its folder", async () => {
+    const root = realpathSync(tmp());
+    for (const d of ['shared', 'real/.claude']) mkdirSync(join(root, d), { recursive: true });
+    symlinkSync('shared', join(root, 'link'));
+    symlinkSync('real', join(root, 'home'));
+    const { list, sandbox } = await denied('edit', { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'link') });
+    expect(list).toEqual(EDIT_DENIED_TOOLS);
+    expect(sandbox).toEqual(DENY_READ);
+  });
+
+  it("in the run's own Claude folder a read-only stage may not read the login and state files, but may read back its own long outputs", async () => {
+    const { list, config } = await denied('readonly', { HOME: tmp(), CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+    expect(list).toEqual(expect.arrayContaining(['.credentials.json', '.claude.json', 'backups', 'sessions'].map((f) => `Read(/${config}/${f})`)));
+    // Claude Code saves a command's long output under projects/ there and tells the model to read it with Read.
+    expect(list).not.toContain(`Read(/${config})`);
+    expect(list.filter((r) => r.includes('projects'))).toEqual([]);
   });
 });
 

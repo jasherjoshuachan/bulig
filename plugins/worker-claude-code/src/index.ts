@@ -95,11 +95,13 @@ export const READONLY_TOOLS = [
   'Bash(ls *)',
 ];
 
-/** Tools an edit stage may use. Edits plus git (no push) and the common test runners. */
+/**
+ * Tools an edit stage may use: git (no push) and the common test runners. No file-writing rule is here on purpose (ADR 0017, "Where a
+ * stage's file tools may write"): `--permission-mode acceptEdits` already lets Claude's own file tools change files in the stage's
+ * folder, and only there. An `Edit` or `Write` allow rule with no path allows that tool on any path, not only in the stage's folder.
+ */
 export const EDIT_TOOLS = [
   'Read',
-  'Edit',
-  'Write',
   'Glob',
   'Grep',
   'Bash(git status *)',
@@ -123,8 +125,19 @@ export const EDIT_TOOLS = [
   'Bash(ls *)',
 ];
 
-/** Commands an edit stage must never run, even when a broader allow rule would cover them. */
-export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)'];
+/** Claude Code's tools that change files. */
+export const FILE_WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
+/**
+ * Files an edit stage's file tools may never change, inside its folder included: the repository's `.claude` settings, and git's own
+ * folder (in a linked worktree, the `.git` file that points at it). Claude Code refuses these itself on every version tried; the rules
+ * keep that true if a later version stops. The patterns match these names at any depth under the stage's folder. Anything outside the folder already needs an
+ * allow rule, and an edit stage has none (EDIT_TOOLS).
+ */
+export const EDIT_DENIED_FILES = ['.claude/**', '.git', '.git/**'].flatMap((p) => FILE_WRITE_TOOLS.map((t) => `${t}(${p})`));
+
+/** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
+export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES];
 
 // ----- the environment Claude runs in -----
 

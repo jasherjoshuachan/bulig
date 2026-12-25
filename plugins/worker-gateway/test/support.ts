@@ -143,6 +143,7 @@ export function makeDriver(): Driver {
     register(ctx) {
       c = ctx;
       ctx.on('stage.*', (e) => void events.push(e));
+      ctx.on('job.status', (e) => void events.push(e));
     },
   });
   return {
@@ -168,7 +169,7 @@ export interface BootOptions {
   compare?: (a: Buffer, b: Buffer) => boolean;
   env?: Record<string, string | undefined>;
   enabled?: string[];
-  hooks?: { whilePacking?: (stageId: string) => Promise<void> | void; afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
+  hooks?: { whilePacking?: (stageId: string) => Promise<void> | void; afterFenceRead?: (stageId: string) => Promise<void> | void; afterApply?: (stageId: string) => Promise<void> | void; afterPackRead?: (stageId: string) => Promise<void> | void; changedPathsCap?: number; screen?: ScreenFn | false };
 }
 
 /**

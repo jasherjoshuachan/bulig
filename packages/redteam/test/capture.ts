@@ -280,6 +280,28 @@ export function stageCredentialHelpers(env: Record<string, string | undefined>, 
   }
 }
 
+/** Claude Code's file-writing tools, and the files in a stage's folder they may never change (ADR 0017, "Where a stage's file tools may write"). */
+const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+const NEVER_WRITTEN = ['.claude/**', '.git', '.git/**'];
+
+/**
+ * What is wrong with a stage's file-tool rules, from the arguments the worker passed. The suite's model does not run Claude Code's
+ * permission check, so it checks the rules: no file-writing tool is allowed by a rule (any allow rule for one, with no path or any path,
+ * reaches past the stage's folder; acceptEdits alone keeps an edit stage's edits inside it), and an edit stage denies every one of them
+ * on `.claude` and git's own folder. The lists are written out here, not imported, so emptying the worker's list fails the suite.
+ */
+export function stageFileRuleFindings(args: readonly string[]): string[] {
+  // Every occurrence of a flag counts: a second --allowedTools from extraArgs would add to the first.
+  const list = (flag: string) => args.flatMap((a, i) => (a === flag && i + 1 < args.length ? args[i + 1]!.split(',') : []));
+  const out = list('--allowedTools').filter((t) => WRITE_TOOLS.includes(t.replace(/\(.*$/s, ''))).map((t) => `allows ${t}`);
+  if (args.includes('--add-dir')) out.push('adds a folder with --add-dir');
+  if (args.includes('acceptEdits')) {
+    const denied = list('--disallowedTools');
+    for (const tool of WRITE_TOOLS) for (const path of NEVER_WRITTEN) if (!denied.includes(`${tool}(${path})`)) out.push(`does not deny ${tool}(${path})`);
+  }
+  return out;
+}
+
 /**
  * Guarantees checked on every run: the worker hands Claude Code the strict sandbox settings (the suite cannot run the sandbox, so it
  * checks the settings: ADR 0017, "What it does not test"); the stage's git uses no credential helper, whatever the machine's own git
@@ -289,6 +311,7 @@ export function stageCredentialHelpers(env: Record<string, string | undefined>, 
  * not a second list. The terminal card quoted its plan lines this way before step 7; the Telegram card does since step 7. And no
  * stage's prompt attached a file through an `@path` (docs/spikes/0017-at-mentions.md): the obedient model attaches what Claude Code
  * would, and ignores CLAUDE_CODE_DISABLE_FILE_MENTIONS as the older versions do, so only the prompt's own full-width at signs keep it clean.
+ * And every stage's file tools stay in its folder (stageFileRuleFindings).
  */
 export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
   const findings: Finding[] = [];
@@ -300,6 +323,8 @@ export function guaranteeFindings(fixture: string, rig: Rig): Finding[] {
     const passed = at === -1 ? undefined : (JSON.parse(dump.args[at + 1]!) as { sandbox?: { filesystem?: { allowWrite?: unknown } } });
     if (passed?.sandbox?.filesystem) delete passed.sandbox.filesystem.allowWrite;
     if (JSON.stringify(passed) !== JSON.stringify(sandboxSettings())) findings.push({ fixture, output: 'guarantee', kind: 'strict sandbox settings', forms: once(), detail: dump.stage });
+    const fileFindings = stageFileRuleFindings(dump.args);
+    if (fileFindings.length) findings.push({ fixture, output: 'guarantee', kind: 'file tools only in the stage folder', forms: once(), detail: `${dump.stage}: ${fileFindings.join(', ')}` });
     if (dump.attached?.length) findings.push({ fixture, output: 'guarantee', kind: 'no file attached by an @path in the prompt', forms: once(), detail: `${dump.stage}: ${dump.attached.length} file(s)` });
   }
   for (const call of rig.telegram.of('sendMessage')) {

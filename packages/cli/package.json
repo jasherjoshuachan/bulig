@@ -18,6 +18,7 @@
     "@bulig/pipeline-dev": "workspace:*",
     "@bulig/plugin-sdk": "workspace:*",
     "@bulig/secret-scan": "workspace:*",
+    "@bulig/self-diagnosis": "workspace:*",
     "@bulig/text": "workspace:*",
     "@bulig/worker-claude-code": "workspace:*",
     "@bulig/worker-gateway": "workspace:*",

@@ -1,5 +1,6 @@
 import type { Job, Stage } from '@bulig/plugin-sdk';
 import { SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '@bulig/scope';
+import { isDraftTitle } from '@bulig/text';
 import type { RecallRecord } from './recall.ts';
 
 // Defined in @bulig/text so the channel that shows a verdict reads it with the same parser that decides on it.
@@ -136,7 +137,7 @@ export const outputOf = (s: Stage): StageOutput => (s.output && typeof s.output 
  *
  * Stages whose run was cut short by a restart are marked `interrupted` and ignored, so they run again.
  */
-export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: number): Action {
+export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, allStages: Stage[], maxBuilds: number): Action {
   if (job.status === 'done') return { kind: 'done' };
   if (job.status === 'failed' || job.status === 'cancelled') return { kind: 'wait' };
 
@@ -266,6 +267,9 @@ export function decide(job: Pick<Job, 'status'>, allStages: Stage[], maxBuilds: 
     }
     return { kind: 'fail', reason: `checks failed: ${reason}` };
   }
+
+  // A draft ends here, with its PR open and green: whether to merge it is for a person, on the PR itself (ADR 0019).
+  if (isDraftTitle(job.title ?? '')) return { kind: 'done' };
 
   const ok = after('approve-merge', checks);
   const merge = after('merge', checks);

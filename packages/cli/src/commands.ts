@@ -10,6 +10,7 @@ import github from '@bulig/github';
 import liveCheck from '@bulig/live-check';
 import memory from '@bulig/memory';
 import monitor from '@bulig/monitor';
+import selfDiagnosis from '@bulig/self-diagnosis';
 import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
@@ -270,7 +271,7 @@ async function openSession(
   // The gateway belongs to `serve`: a one-shot command must not open the port or hand its stages to anyone.
   const gatewayOn = config.enabled.includes('worker-gateway') && plugins.includes(gateway);
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
-  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor'] : []);
+  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor', 'self-diagnosis'] : []);
   assertEyesWiring(config, io.home);
   const memoryWarning = memoryWiringWarning(config);
   if (memoryWarning) io.err(`warn: ${memoryWarning}`);
@@ -533,8 +534,8 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
     io,
     'all',
     undefined,
-    // The monitor goes last: its timers start in register, so every other plugin is already up when its first check reports.
-    (channel) => io.servePlugins ?? [telegram, gateway, channel.plugin, ...CORE_PLUGINS, monitor],
+    // The monitor and self-diagnosis go last: their timers start in register, so every other plugin is already up when one first reports.
+    (channel) => io.servePlugins ?? [telegram, gateway, channel.plugin, ...CORE_PLUGINS, monitor, selfDiagnosis],
     (reason) => {
       // Lost lease means stop writing at once (ADR 0010). The kernel has already stopped writing. Stop the workers too, and
       // end non-zero so a supervisor restarts serve; the next start resumes from the record.

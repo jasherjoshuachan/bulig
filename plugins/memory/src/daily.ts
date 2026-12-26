@@ -1,6 +1,6 @@
 /**
- * A daily timer for a plugin's reflections (ADR 0016, point 8). The same file is in `plugins/memory` and `plugins/monitor`: plugins
- * do not import each other, and two small copies are cheaper than an SDK change. Keep them the same.
+ * A daily timer for a plugin's reflections (ADR 0016, point 8). The same file is in `plugins/memory`, `plugins/monitor` and
+ * `plugins/self-diagnosis`: plugins do not import each other, and small copies are cheaper than an SDK change. Keep them the same.
  *
  * The run happens at most once per 24 hours of wall-clock time. The time of the last run is saved before the run starts, so a
  * restart (or a run that crashes) does not run it again within the day. The timer looks at the wall clock at least once an hour

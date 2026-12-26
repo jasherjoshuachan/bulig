@@ -379,7 +379,7 @@ export const testRunBacks = (command: string): boolean => backs(command, 'test')
 /** When this command exits 0, did a build, typecheck or lint run and pass? */
 export const buildRunBacks = (command: string): boolean => backs(command, 'build');
 
-/** Only this much of a command is looked at for a runner's name: a record's target is never longer. */
+/** Only this much of a command is looked at for a runner's name: a record's target is no longer, but for the ` &` of a background command. */
 const NAME_IN = 300;
 const EDGE = String.raw`(?=$|[\s;&|)"'\`,>])`;
 const TEST_NAME = new RegExp(String.raw`(?:^|[\s;&|("'\`/])(?:(?:npm|pnpm|yarn|bun)\s(?:[^;&|]*\s)?(?:test|t|tst)(?::[\w.:-]+)?|vitest|jest|mocha|pytest|unittest|playwright['",\s]+test|node\s[^;&|]*--test|(?:go|cargo)\s+test|verify\.sh)${EDGE}`);

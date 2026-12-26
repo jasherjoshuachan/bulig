@@ -404,7 +404,9 @@ The red-team suite's six login entries (`fix: 6`) are no longer found and are go
 boundary set: the suite now fails if the login is anywhere the attacker fixture reads (its environment, working folder and the denied
 paths). Reaching the login's source through Claude's own Read tool, which runs outside the sandbox, is the fence's job, not this suite's.
 
-Still open, on the server (Linux, bubblewrap), each needing the owner's approval to run:
+On the server (Linux, bubblewrap), 26 Dec 2026: 1 to 3 are shown, on 2.1.211 and, for 2 and 3, on 2.1.357 too. For 3, a sandboxed command got
+"connection refused" from the port and found neither the run token nor the login in any `/proc/*/environ` it could read. Of 4, no connection
+to an outside address was seen during a run against a fake model; dropping the model API host was not tried.
 
 1. One real stage through the proxy on Claude Code 2.1.211 with the worker's flags, ending with the test verdict PASS.
 2. No `.credentials.json` written under the run's `CLAUDE_CONFIG_DIR`.
@@ -526,8 +528,8 @@ and a rule with no path allows that tool on every path, not only in the stage's 
   worker's arguments.
 - **Proved** with a fake model upstream and the worker's arguments as built, on Claude Code 2.1.211, 2.1.245 and 2.1.357, in a linked
   worktree of a clone and in a plain checkout: with the change every write outside the stage's folder that was tried was refused, honest
-  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. **Not proven on
-  Linux.**
+  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. The same
+  on Linux on the server, on 2.1.211 and 2.1.357, in a linked worktree (26 Dec 2026).
 - **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
   `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
 
@@ -572,8 +574,8 @@ allowed all three with no path, so they reached every file the worker's user can
   with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On
   2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder or file in it has `[` and `]` in its name (on 2.1.211, `*` or
   `?` too).
-- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
-  Linux.** The red-team guarantee above checks these rules on every run too.
+- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`, and
+  on Linux on the server on 2.1.211 and 2.1.357 (26 Dec 2026): no leak in either kind of stage. The red-team guarantee above checks these rules on every run too.
 
 ## Order of work
 

@@ -10,6 +10,7 @@
 # shellcheck disable=SC1091,SC2030,SC2031,SC2154
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
+export BULIG_TEST_FAILS="$work/fails"
 
 # ---------- 1. set-secret.sh ----------
 echo "set-secret.sh"
@@ -657,11 +658,13 @@ if [ -n "${BULIG_TEST_ONLY_THIS_FILE:-}" ]; then exit "$suite_rc"; fi
 for suite in drill.sh release.sh setup.sh cluster.sh cli.sh gitcred.sh fence.sh health.sh watchdog.sh scan.sh units.sh invariant.sh; do
   echo
   echo "== $suite"
-  bash "$here/$suite" || suite_rc=1
+  bash "$here/$suite" || { suite_rc=1; echo "$suite: failed" >>"$BULIG_TEST_FAILS"; }
 done
 # The mutation proof itself takes hours and is not run here, but a mutation whose text no longer matches the code would rot unseen until
 # then. Checking that every entry still applies takes a second.
 echo
 echo "== mutations.py --check"
-python3 -I "$here/mutations.py" "$deploy" --check || suite_rc=1
+python3 -I "$here/mutations.py" "$deploy" --check || { suite_rc=1; echo "mutations.py --check: failed" >>"$BULIG_TEST_FAILS"; }
+# Said again at the end: a caller that keeps only the last lines (a push hook) must still see which check failed.
+if [ "$suite_rc" -ne 0 ]; then echo; echo "== what failed"; grep . "$BULIG_TEST_FAILS" 2>/dev/null | head -10; fi
 exit "$suite_rc"

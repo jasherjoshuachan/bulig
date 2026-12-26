@@ -1147,6 +1147,35 @@ describe('merge.requested', () => {
     expect(h.seen.some((e) => e.type === 'pr.merged' || e.type === 'merge.refused')).toBe(false);
   });
 
+  it.each([
+    ['exits 0 with "already merged"', {}],
+    ['exits 1', { mergeExit: 1, mergeAnyway: true, mergeError: 'failed to delete local branch' }],
+  ])('a hand merge at another commit just before the merge call is a hard failure when gh %s', async (_how, gh) => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ ...gh, handMergedAt: 'd'.repeat(40) });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const failed = await h.waitFor('merge.failed');
+    expect((failed.payload as { reason: string }).reason).toMatch(/merged at ddddddd, not the approved/);
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(true);
+    expect(h.seen.some((e) => e.type === 'pr.merged' || e.type === 'merge.refused')).toBe(false);
+    expect(existsSync(pr.cwd)).toBe(true);
+  });
+
+  it('a merge whose commit cannot be read back is asked again, and then counts without merging twice', async () => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ viewErrorAfterMerge: true });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const refused = await h.waitFor('merge.refused');
+    expect((refused.payload as { reason: string }).reason).toMatch(/could not read back/);
+    expect(h.seen.some((e) => e.type === 'pr.merged')).toBe(false);
+    h.setState({ prState: 'MERGED', headRefOid: pr.headSha });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    await h.waitFor('pr.merged');
+    expect(h.calls().filter((c) => c.args[1] === 'merge')).toHaveLength(1);
+  });
+
   it('a PR closed without merging fails the merge for good', async () => {
     const h = await setup({ allowNoChecks: true });
     const pr = await openPr(h);

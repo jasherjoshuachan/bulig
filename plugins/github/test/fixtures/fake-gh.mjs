@@ -89,6 +89,11 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
   const json = args[args.indexOf('--json') + 1] ?? '';
   const prState = state.prState ?? 'OPEN';
   // mergeCommit: GitHub's squash commit once merged, null before. mergeOid sets it; mergeCommitNull leaves it null even when merged.
+  // viewErrorAfterMerge: the read back right after a merge call fails.
+  if (state.viewErrorAfterMerge && state.mergeCalled && !json.includes('mergeCommit')) {
+    console.error('HTTP 502: Bad Gateway');
+    process.exit(1);
+  }
   const mergeCommit = prState === 'MERGED' && !state.mergeCommitNull ? { oid: state.mergeOid ?? 'c'.repeat(40) } : null;
   if (json.includes('mergeCommit') && state.mergeViewExit) {
     console.error(state.mergeViewError ?? 'HTTP 404: Not Found');
@@ -106,7 +111,8 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
     process.exit(1);
   }
   // Merging flips the PR to MERGED, even when gh then fails to tidy up locally.
-  if (statePath && (!state.mergeExit || state.mergeAnyway)) save({ ...state, prState: 'MERGED' });
+  // handMergedAt: someone merged the PR by hand at this commit just before the call. gh ignores the pin then.
+  if (statePath && (!state.mergeExit || state.mergeAnyway)) save({ ...state, prState: 'MERGED', mergeCalled: true, ...(state.handMergedAt && { headRefOid: state.handMergedAt }) });
   if (state.mergeExit) {
     console.error(state.mergeError ?? 'merge failed');
     process.exit(state.mergeExit);

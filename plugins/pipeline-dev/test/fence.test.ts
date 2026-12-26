@@ -76,7 +76,7 @@ describe('prompt templates and data blocks', () => {
   });
 
   it('issue, plan, critique and feedback come out inside blocks of the right kind, in every prompt that has the slot', () => {
-    const vars = { title: 'The title', issue: 'ISSUE TEXT', plan: 'PLAN TEXT', critique: 'CRITIQUE TEXT', feedback: 'FEEDBACK TEXT', scope: '- a.ts', base: 'BASE', sha: 'SHA' };
+    const vars = { title: 'The title', issue: 'ISSUE TEXT', plan: 'PLAN TEXT', critique: 'CRITIQUE TEXT', feedback: 'FEEDBACK TEXT', scope: '- a.ts', base: 'BASE' };
     const expected: Record<string, Record<string, string>> = {
       plan: { 'ISSUE TEXT': 'task details', 'FEEDBACK TEXT': 'review' },
       critique: { 'ISSUE TEXT': 'task details', 'PLAN TEXT': 'plan from an earlier stage' },
@@ -143,8 +143,8 @@ describe('prompt templates and data blocks', () => {
 const AT_TEXT = ['@~/.netrc', 'see @/etc/hosts', 'quoted @"a b/c.txt"', '```\n@./x.md\n```', 'nbsp\u00a0@x.md', '> @y.md#L1-2', 'mail a@b.c'].join('\n');
 
 describe('prompts and @path (docs/spikes/0017-at-mentions.md)', () => {
-  // Every slot renderPrompt knows, the fenced ones and the others: a slot that is not fenced (title, scope, base, sha) is covered too.
-  const SLOTS = ['title', 'issue', 'plan', 'critique', 'feedback', 'scope', 'notes', 'base', 'sha'];
+  // Every slot renderPrompt knows, the fenced ones and the others: a slot that is not fenced (title, scope, base) is covered too.
+  const SLOTS = ['title', 'issue', 'plan', 'critique', 'feedback', 'scope', 'notes', 'base'];
 
   it('no prompt carries an at sign, whichever slot holds it, alone or all at once, and each ends with the note once', () => {
     for (const name of STAGES) {

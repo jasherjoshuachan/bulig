@@ -379,16 +379,18 @@ describe('nothing changes the code after the independent review', () => {
   });
 
   it('after a failed review the rebuild is committed again and the PR expects the new commit', async () => {
-    const r = rig({ review: [FAIL('missing a case'), PASS] });
+    // How many commits had been asked for when each review started: the second one judges the rebuild, not the change that failed.
+    const commitsAtReview: number[] = [];
+    const commits = () => r.github.filter((g) => g.type === 'commit.requested').length;
+    const r = rig({ review: (_prompt, attempt) => (commitsAtReview.push(commits()), attempt === 1 ? FAIL('missing a case') : PASS) });
     await r.k.start();
     await settle(r.k);
     const job = await jobOf(r.k);
     await settle(r.k);
     r.human.grant(job.id, 'plan');
     await settle(r.k);
-    const reviews = r.worker.filter((s) => s.stage === 'review');
-    expect(reviews).toHaveLength(2);
-    expect(r.github.filter((g) => g.type === 'commit.requested')).toHaveLength(6);
+    expect(commitsAtReview).toEqual([3, 6]);
+    expect(commits()).toBe(6);
     expect(r.github.find((g) => g.type === 'pr.requested')!.payload).toMatchObject({ expectSha: 'c0ffee6' });
   });
 

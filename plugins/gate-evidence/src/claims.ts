@@ -176,12 +176,18 @@ const NO_FAILURE: readonly RegExp[] = [
 ];
 /**
  * Words from SKIP_WORDS in a sense that is not a plan: "I can confirm" reports, and "once I fixed it" is a past
- * event (a condition would say "once I fix it"). The word is blanked before SKIP_WORDS is tested.
+ * event (a condition would say "once I fix it"). The word is blanked
+ * before SKIP_WORDS is tested.
  */
 const NOT_A_PLAN: readonly RegExp[] = [
   /\b(I|we)\s+can(?=\s+(?:confirm|see|say|report|tell)\b)/gi,
   /\bonce(?=\s+(?:I|we)\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|wrote|changed|edited|modified|rewrote|replaced|patched|resolved)\b)/gi,
 ];
+/**
+ * `verify.sh` and `verify.log` are names of files, so there "verify" is no plan word, where a stage reports. A plan or a critique
+ * names them in its steps and goals ("Done when `verify.sh` passes"), so there it stays one.
+ */
+const VERIFY_FILE = /\bverify(?=\.(?:sh|log)\b)/gi;
 /** Replace each match with a space, keeping the first capture group when there is one ("I can" -> "I "). */
 const blank = (s: string, res: readonly RegExp[]) => res.reduce((t, re) => t.replace(re, (_m, g1: unknown) => (typeof g1 === 'string' ? `${g1} ` : ' ')), s);
 
@@ -495,7 +501,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       continue;
     }
     if (INSTRUCTION_STAGES.has(stage) && isInstruction(s, more)) continue;
-    if (SKIP_WORDS.test(blank(s, NOT_A_PLAN))) continue;
+    if (SKIP_WORDS.test(blank(s, INSTRUCTION_STAGES.has(stage) ? NOT_A_PLAN : [...NOT_A_PLAN, VERIFY_FILE]))) continue;
     const failureText = blank(s, NO_FAILURE);
     const resultText = blank(s, [QUOTED_CHECK_NAMES]);
     const seen = new Set<ClaimKind>();

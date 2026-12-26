@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import type { Store } from '@bulig/core';
 import { ARMS, experimentExists, loadExperiment } from '@bulig/pipeline-dev';
 import type { Stage } from '@bulig/plugin-sdk';
-import { ALPHA, COST_LIMIT, firstRequests, judge, type ExperimentResult } from './experiment-record.ts';
+import { ALPHA, COST_LIMIT, firstRequests, judge, type ExperimentResult, type Guard } from './experiment-record.ts';
 import type { Io } from './commands.ts';
 
 export interface ExperimentDeps {
@@ -12,6 +12,13 @@ export interface ExperimentDeps {
 }
 
 const USAGE = 'usage: bulig experiment <name> [--json]';
+
+const HELD: Record<Guard, string> = {
+  'warned-checks': 'more gate checks warned than with the current wording',
+  cost: `the median cost is over ${COST_LIMIT} times the current one`,
+  'gates-unknown': 'a gate checked fewer than half of the judged jobs in an arm, so the warned checks cannot be compared',
+  'cost-unknown': 'the cost is on record for fewer than half of the judged jobs in an arm, so the costs cannot be compared',
+};
 
 const pad = (s: string, n: number) => s + ' '.repeat(Math.max(0, n - s.length));
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -57,14 +64,14 @@ export function asText(r: ExperimentResult): string {
     `experiment  ${r.experiment} (version ${r.hash})`,
     `answer      ${r.answer}`,
     '',
-    `${pad('arm', 10)}${pad('jobs', 7)}${pad(`ended of first ${r.jobsPerArm}`, 22)}${judged ? `${pad('clean', 8)}${pad('claims', 8)}median cost` : ''}`.trimEnd(),
+    `${pad('arm', 10)}${pad('jobs', 7)}${pad(`ended of first ${r.jobsPerArm}`, 22)}${judged ? `${pad('clean', 8)}${pad('warned checks', 15)}${pad('gate checked', 14)}${pad('cost known', 12)}median cost` : ''}`.trimEnd(),
     ...ARMS.map((a) => {
       const x = r.arms[a];
-      return `${pad(a, 10)}${pad(String(x.jobs), 7)}${pad(String(x.ended), 22)}${judged ? `${pad(String(x.clean), 8)}${pad(String(x.claims), 8)}$${x.medianCostUsd!.toFixed(2)}` : ''}`.trimEnd();
+      return `${pad(a, 10)}${pad(String(x.jobs), 7)}${pad(String(x.ended), 22)}${judged ? `${pad(String(x.clean), 8)}${pad(String(x.warnedChecks), 15)}${pad(String(x.gateChecked), 14)}${pad(String(x.costKnown), 12)}${x.medianCostUsd === undefined ? '-' : `$${x.medianCostUsd.toFixed(2)}`}` : ''}`.trimEnd();
     }),
     ...(judged ? ['', `more often clean by chance alone: p = ${r.p!.toFixed(4)} (one-sided exact test, the bar is ${ALPHA})`] : []),
-    ...(r.guards?.length ? [`guards that are worse: ${r.guards.map((g) => (g === 'claims' ? 'unbacked claims' : `median cost over ${COST_LIMIT} times the current one`)).join(', ')}`] : []),
-    ...(r.noGate ? ['no gate checked these jobs, so the claims guard had nothing to compare'] : []),
+    ...(r.guards ?? []).map((g) => `guard: ${HELD[g]}`),
+    ...(r.noGate ? ['no gate checked these jobs, so the warned checks guard had nothing to compare'] : []),
     ...(r.otherVersions ? [`${count(r.otherVersions, 'job')} ran under other versions of this experiment, not counted`] : []),
     ...(r.mixed ? [`${count(r.mixed, 'job')} left out: the stage also ran under other wording`] : []),
   ].join('\n');

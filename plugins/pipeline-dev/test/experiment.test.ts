@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { templateOf } from '../src/prompts.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, settle, type Sent } from './harness.ts';
 
 const MARK = 'VARIANT WORDING.';
-const variant = (stage: string) => `${MARK}\n\n${templateOf(stage)}`;
+const variant = (stage: string) => `${templateOf(stage)}\n${MARK}`;
 
 const root = mkdtempSync(join(tmpdir(), 'bulig-exp-'));
 const shipped = EXPERIMENTS.dir;
@@ -25,6 +25,19 @@ function write(stage = 'plan', { spec, prompt, name = 'try' }: { spec?: unknown;
   writeFileSync(join(root, name, 'experiment.json'), typeof json === 'string' ? json : JSON.stringify(json));
   writeFileSync(join(root, name, 'prompt.md'), prompt ?? variant(stage));
 }
+
+describe('the experiments this repository ships', () => {
+  // CI loads every one, since nothing else reads them until a config names one. It passes when there are none.
+  it('all load', () => {
+    const names = existsSync(shipped) ? readdirSync(shipped) : [];
+    EXPERIMENTS.dir = shipped;
+    try {
+      for (const name of names) expect(() => loadExperiment(name), name).not.toThrow();
+    } finally {
+      EXPERIMENTS.dir = root;
+    }
+  });
+});
 
 describe('loading an experiment', () => {
   it.each(['plan', 'build', 'docs'])('reads a good one for %s', (stage) => {
@@ -55,6 +68,12 @@ describe('loading an experiment', () => {
     ['an unknown key', { spec: { stage: 'plan', jobsPerArm: 3, why: 'x', prompt: 'y' } }, /does not know: prompt/],
     ['a judge stage', { spec: { stage: 'review', jobsPerArm: 3, why: 'x' } }, /must be one of plan, build, docs/],
     ['no size', { spec: { stage: 'plan', why: 'x' } }, /jobsPerArm/],
+    ['a size that could never promote', { spec: { stage: 'plan', jobsPerArm: 2, why: 'x' } }, /from 3 to 500/],
+    ['the data rule far down', { prompt: `a\nb\nc\nd\n${templateOf('plan')}` }, /data rule/],
+    ['the data rule after other text', { prompt: templateOf('plan').replace('{{dataRule}}', 'Note: {{dataRule}}') }, /data rule/],
+    ['a data slot after other text', { prompt: templateOf('plan').replace('{{issue}}', 'Here: {{issue}}') }, /\{\{issue\}\} must be on a line of its own/],
+    ['a plan wording without the SCOPE rule', { prompt: templateOf('plan').replace('one path or glob per line', 'some paths') }, /shared rule for the SCOPE block/],
+    ['a plan wording without the SCOPE example', { prompt: templateOf('plan').replace('- src/lib/*.ts', '') }, /SCOPE example/],
     ['a size too large', { spec: { stage: 'plan', jobsPerArm: 501, why: 'x' } }, /jobsPerArm/],
     ['two lines of why', { spec: { stage: 'plan', jobsPerArm: 3, why: 'a\nb' } }, /one line/],
     ['a slot missing', { prompt: templateOf('plan').replace('{{dataRule}}', '') }, /same \{\{slots\}\}/],

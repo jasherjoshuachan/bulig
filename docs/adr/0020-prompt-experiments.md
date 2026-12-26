@@ -14,7 +14,9 @@ job got, and nobody wrote down beforehand what "better" would mean.
    per arm, one line on why) and `prompt.md` (the other wording). It arrives by pull request, so a prompt never comes from a config file, and
    the size of the test is fixed before any job is counted.
 2. **The config only switches it on**: `"experiment": "<name>"` under `pipeline-dev`. One at a time. A name that is not lower case words joined by hyphens,
-   an unknown name, a bad file, or a prompt whose `{{slots}}` are not the ones the normal prompt has stops the start.
+   an unknown name, a bad file, or a prompt whose `{{slots}}` are not the ones the normal prompt has stops the start. So does a wording that would
+   fail what the normal prompts are tested for: the data rule near the top, each data block on a line of its own, and for `plan` the shared rule and
+   example for the SCOPE block. An arm is at least 3 jobs, since fewer can never reach 0.05.
 3. **The job's id picks the arm**, by a hash of the experiment's name and the id. Half of the jobs get each wording, a retry gets the same one
    as the first try, and a restart cannot change it.
 4. **The arm is written with the request.** `stage.requested` carries the experiment's name, the arm (`current` or `new`) and a hash of the stage, the two
@@ -22,14 +24,19 @@ job got, and nobody wrote down beforehand what "better" would mean.
    never added up. A worker does not read the mark, and a remote worker is not sent it.
 5. **Only stages that make something can be tried: plan, build and docs.** Critique, test and review are judges. The measure below would reward a
    judge that passes everything.
-6. **One measure: the job went through clean.** It ended `done` and no model stage needed a second try. A try cut off by a restart is not a try.
+6. **One measure: the job went through clean.** It ended `done`, no model stage needed a second try, and the merge held: no failed
+   deploy or live check and no revert asked for. A try or a look cut off by a restart does not count against it, and neither does a watch a person
+   stopped. A revert made by hand outside Bulig is not on the record.
 7. **`bulig experiment <name>` compares the arms and names one of four answers.** It judges the first jobs of each arm, up to the size in the file, by
    the order they were asked for, once all of them have ended. So looking early changes nothing. A job counts from its first request of the stage
    under the experiment. If the experiment was switched on, off or edited while the stage was still being tried, and the job would read as clean,
-   it is left out and the command says how many: the good result may belong to the other wording. A job that needed a second try stays counted.
+   it is left out and the command says how many: the good result may belong to the other wording. A job that would not read as clean stays counted against the arm it started in.
    - `not enough jobs yet`;
    - `promote`: the new wording went through clean more often, by a one-sided exact test at 0.05, and neither guard is worse;
-   - `held by a guard`: better on the measure, but the gates found more unbacked claims in its jobs, or its median cost is over 1.25 times the other's;
+   - `held by a guard`: better on the measure, but more gate checks warned in its jobs (one per warned verdict, not per claim; marks of "false"
+     taken off), or its median cost is over 1.25 times the other's, or the record is too thin to compare. A job's cost is known only when every
+     model stage try has one, and the median is over those jobs. With the cost known for fewer than half of the judged jobs in either arm, it is held
+     (`cost-unknown`). When a gate checked some judged jobs but fewer than half of either arm, it is held too (`gates-unknown`);
    - `keep the current prompt`: anything else.
 8. **Promotion is an ordinary pull request** that moves the wording into `prompts/` and deletes the folder, with the command's output in its text. The
    command changes nothing and exits non-zero unless the answer is `promote`.
@@ -40,7 +47,7 @@ job got, and nobody wrote down beforehand what "better" would mean.
 - At today's pace an experiment takes weeks. One at a time is what the number of jobs allows.
 - Jobs differ. The hash spreads easy and hard ones over the arms by chance, and that is all it does.
 - Test jobs (`[synthetic]`) get an arm but are not counted.
-- The unbacked claims guard only sees what a gate checked. With the gates off it has nothing to compare, and the command says so.
+- The warned checks guard only sees what a gate checked. With the gates off in both arms it has nothing to compare, and the command says so.
 - Nothing stops a person from merging a new wording without an experiment. A prompt fix for a clear fault should not have to wait for one.
 
 ## Not chosen

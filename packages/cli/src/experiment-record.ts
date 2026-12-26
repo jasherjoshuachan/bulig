@@ -23,11 +23,18 @@ export interface ArmResult {
   jobs: number;
   /** How many of the first jobs (up to the size) have ended. */
   ended: number;
-  /** These three are left out until both arms have their jobs, so an early look has nothing to act on. */
+  /** The rest is left out until both arms have their jobs, so an early look has nothing to act on. */
   clean?: number;
-  claims?: number;
+  /** Gate checks that warned: one per warned verdict, however many lines it holds (the gates cap their lines). */
+  warnedChecks?: number;
+  /** Jobs a gate checked at all. */
+  gateChecked?: number;
+  /** Jobs whose whole cost is on record, and the median over those only. No median when there are none. */
+  costKnown?: number;
   medianCostUsd?: number;
 }
+
+export type Guard = 'warned-checks' | 'cost' | 'gates-unknown' | 'cost-unknown';
 
 export interface ExperimentResult {
   experiment: string;
@@ -37,9 +44,9 @@ export interface ExperimentResult {
   arms: Record<Arm, ArmResult>;
   /** One-sided Fisher exact test that the new wording goes through clean more often. */
   p?: number;
-  /** The guards the new wording is worse on. */
-  guards?: Array<'claims' | 'cost'>;
-  /** No gate checked any of the judged jobs, so the claims guard had nothing to compare. */
+  /** The guards that hold the new wording: it is worse on them, or the record is too thin to say. */
+  guards?: Guard[];
+  /** No gate checked any of the judged jobs (gates off), so the warned checks guard had nothing to compare. */
   noGate?: true;
   /** Jobs that ran under another version of this experiment. */
   otherVersions: number;
@@ -71,9 +78,29 @@ export function fisherOneSided(newClean: number, newJobs: number, curClean: numb
   return Math.min(1, p);
 }
 
-/** The job ended done and no model stage needed a second try. A try cut off by a restart is not a try. */
-const wentClean = (job: Job, stages: readonly Stage[]): boolean =>
-  job.status === 'done' && MODEL_STAGES.every((name) => stages.filter((s) => s.name === name && asRecord(s.output).interrupted !== true).length <= 1);
+/** The model stage tries on record. A try cut off by a restart is not a try. */
+const triesOf = (stages: readonly Stage[]) => stages.filter((s) => MODEL_STAGES.includes(s.name) && asRecord(s.output).interrupted !== true);
+
+/**
+ * The merge did not hold: the deploy or the live check failed, or a revert was asked for. A look cut off by a restart or stopped by a
+ * person says nothing about the change.
+ */
+const brokeAfterMerge = (stages: readonly Stage[]) =>
+  stages.some(
+    (s) => s.name === 'revert' || ((s.name === 'deploy' || s.name === 'live') && s.status === 'failed' && asRecord(s.output).interrupted !== true && asRecord(s.output).stopped !== true),
+  );
+
+/** The job ended done, no model stage needed a second try, and nothing after the merge went wrong. */
+const wentClean = (job: Job, stages: readonly Stage[]): boolean => {
+  const tried = triesOf(stages).map((s) => s.name);
+  return job.status === 'done' && new Set(tried).size === tried.length && !brokeAfterMerge(stages);
+};
+
+/** The job's model cost, or undefined when any try has none on record: a missing cost is not a cost of nothing. */
+function costOf(stages: readonly Stage[]): number | undefined {
+  const costs = triesOf(stages).map((s) => asRecord(s.output).costUsd);
+  return costs.length && costs.every((c): c is number => typeof c === 'number' && Number.isFinite(c)) ? sum(costs as number[]) : undefined;
+}
 
 /** The pipeline's requests, oldest first, each with the experiment mark it carried. Another source's look-alike does not count. */
 function requestsOf(events: readonly BuligEvent[]) {
@@ -114,8 +141,9 @@ export function judge(input: {
   const counted: Record<Arm, Job[]> = { current: [], new: [] };
   for (const r of first) {
     if (r.hash !== hash || !ARMS.includes(r.arm as Arm)) continue;
-    // The experiment was switched on, off or edited while this job's stage was still being tried. A job that needed a second try is not
-    // clean whatever the wording, so it stays. One that would read as clean may owe that to the other wording, so it does not count.
+    // The experiment was switched on, off or edited while this job's stage was still being tried. A job that would read as clean may owe
+    // that to the other wording, so it does not count. One that would not stays counted against the arm it started in, although either
+    // wording may have caused it: dropping bad results would flatter that arm.
     const other = all.some((x) => x.jobId === r.jobId && x.stage === r.stage && (x.name !== name || x.hash !== r.hash || x.arm !== r.arm));
     if (other && wentClean(r.job, stagesOfJob(r.jobId))) mixed++;
     else counted[r.arm as Arm].push(r.job);
@@ -138,17 +166,28 @@ export function judge(input: {
   const verdicts = events.map(verdictOf).filter((v) => v !== undefined);
   for (const arm of ARMS) {
     const ids = new Set(sample(arm).map((j) => j.id));
+    const mine = verdicts.filter((v) => ids.has(v.jobId));
+    const costs = sample(arm).map((j) => costOf(stagesOfJob(j.id))).filter((c) => c !== undefined);
     Object.assign(result.arms[arm], {
       clean: sample(arm).filter((j) => wentClean(j, stagesOfJob(j.id))).length,
-      claims: verdicts.filter((v) => ids.has(v.jobId) && v.warned && !wrong.has(v.eventId)).length,
-      medianCostUsd: median(sample(arm).map((j) => sum(stagesOfJob(j.id).map((s) => asRecord(s.output).costUsd).filter((c): c is number => typeof c === 'number' && Number.isFinite(c))))),
+      warnedChecks: mine.filter((v) => v.warned && !wrong.has(v.eventId)).length,
+      gateChecked: new Set(mine.map((v) => v.jobId)).size,
+      costKnown: costs.length,
+      ...(costs.length && { medianCostUsd: median(costs) }),
     });
   }
-  const judged = new Set(ARMS.flatMap((a) => sample(a).map((j) => j.id)));
-  if (!verdicts.some((v) => judged.has(v.jobId))) result.noGate = true;
   const { current, new: next } = result.arms;
+  const thin = (n: (a: ArmResult) => number) => ARMS.some((a) => n(result.arms[a]) * 2 < jobsPerArm);
+  const gatesOff = current.gateChecked === 0 && next.gateChecked === 0;
+  if (gatesOff) result.noGate = true;
   result.p = fisherOneSided(next.clean!, jobsPerArm, current.clean!, jobsPerArm);
-  result.guards = [...(next.claims! > current.claims! ? ['claims' as const] : []), ...(next.medianCostUsd! > COST_LIMIT * current.medianCostUsd! ? ['cost' as const] : [])];
+  const guards: Array<[Guard, boolean]> = [
+    ['warned-checks', next.warnedChecks! > current.warnedChecks!],
+    ['cost', current.medianCostUsd !== undefined && next.medianCostUsd !== undefined && next.medianCostUsd > COST_LIMIT * current.medianCostUsd],
+    ['gates-unknown', !gatesOff && thin((a) => a.gateChecked!)],
+    ['cost-unknown', thin((a) => a.costKnown!)],
+  ];
+  result.guards = guards.filter(([, holds]) => holds).map(([g]) => g);
   // The small slack is for a p that is exactly the bar (3 of 3 against 0 of 3) and comes out a hair above it.
   const better = result.p <= ALPHA + 1e-12;
   result.answer = !better ? 'keep the current prompt' : result.guards.length ? 'held by a guard' : 'promote';

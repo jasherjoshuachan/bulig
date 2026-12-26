@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { templateOf } from './prompts.ts';
+import { dataRuleProblem, scopeWordingProblem, templateOf } from './prompts.ts';
 
 /**
  * Prompt experiments (ADR 0020). An experiment is a folder, experiments/<name>/, with experiment.json (the stage, how many jobs per arm,
@@ -17,6 +17,8 @@ const TRIABLE = ['plan', 'build', 'docs'] as const;
 /** Strict kebab-case: the name becomes part of a path, so it must not be able to leave the folder. */
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_NAME = 64;
+/** With fewer than 3 an arm, even all against none cannot reach 0.05, so the experiment could never promote. */
+const MIN_JOBS_PER_ARM = 3;
 const MAX_JOBS_PER_ARM = 500;
 
 export const ARMS = ['current', 'new'] as const;
@@ -64,12 +66,14 @@ export function loadExperiment(name: unknown): Experiment {
   const { stage, jobsPerArm, why, ...extra } = spec as Record<string, unknown>;
   if (Object.keys(extra).length) throw bad(`experiment.json has keys it does not know: ${Object.keys(extra).join(', ')}`);
   if (!TRIABLE.includes(stage as Experiment['stage'])) throw bad(`"stage" must be one of ${TRIABLE.join(', ')}, not ${JSON.stringify(stage)}`);
-  if (!Number.isInteger(jobsPerArm) || (jobsPerArm as number) < 1 || (jobsPerArm as number) > MAX_JOBS_PER_ARM) throw bad(`"jobsPerArm" must be a whole number from 1 to ${MAX_JOBS_PER_ARM}`);
+  if (!Number.isInteger(jobsPerArm) || (jobsPerArm as number) < MIN_JOBS_PER_ARM || (jobsPerArm as number) > MAX_JOBS_PER_ARM) throw bad(`"jobsPerArm" must be a whole number from ${MIN_JOBS_PER_ARM} to ${MAX_JOBS_PER_ARM}`);
   if (typeof why !== 'string' || !why.trim() || why.includes('\n')) throw bad('"why" must be one line of text');
   const prompts = { current: templateOf(stage as string), new: file('prompt.md') };
   if (slotsOf(prompts.new) !== slotsOf(prompts.current)) {
     throw bad(`prompt.md must have the same {{slots}} as the ${String(stage)} prompt (${slotsOf(prompts.current)}), not (${slotsOf(prompts.new) || 'none'})`);
   }
+  const wording = dataRuleProblem(stage as string, prompts.new) ?? (stage === 'plan' ? scopeWordingProblem(prompts.new) : undefined);
+  if (wording) throw bad(`prompt.md: ${wording}`);
   const hash = sha256(JSON.stringify([stage, jobsPerArm, prompts.current, prompts.new])).toString('hex').slice(0, 12);
   return { name: id, stage: stage as Experiment['stage'], jobsPerArm: jobsPerArm as number, prompts, hash };
 }

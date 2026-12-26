@@ -12,7 +12,7 @@ import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bul
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
 export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
-export { ARMS, EXPERIMENTS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
+export { ARMS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';

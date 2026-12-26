@@ -17,7 +17,7 @@ beforeAll(() => {
   EXPERIMENTS.dir = join(root, 'experiments');
   mkdirSync(join(EXPERIMENTS.dir, 'try'), { recursive: true });
   writeFileSync(join(EXPERIMENTS.dir, 'try', 'experiment.json'), JSON.stringify({ stage: 'plan', jobsPerArm: 3, why: 'x' }));
-  writeFileSync(join(EXPERIMENTS.dir, 'try', 'prompt.md'), `${MARK}\n\n${templateOf('plan')}`);
+  writeFileSync(join(EXPERIMENTS.dir, 'try', 'prompt.md'), `${templateOf('plan')}\n${MARK}`);
 });
 afterAll(() => {
   EXPERIMENTS.dir = shipped;
@@ -48,8 +48,13 @@ interface Made {
   /** Build tries: 2 means not clean. */
   tries?: number;
   interrupted?: boolean;
-  cost?: number;
+  /** null: a try with no cost on record. */
+  cost?: number | null;
   warn?: boolean;
+  /** A gate checked the job and had nothing to say. */
+  checked?: boolean;
+  /** Stages after the build. */
+  after?: Array<[name: string, status: Stage['status'], output?: Record<string, unknown>]>;
   status?: Job['status'];
   title?: string;
   hash?: string;
@@ -73,10 +78,12 @@ function record(list: Made[], size = 3) {
     if (m.then !== undefined) event('stage.requested', 'pipeline-dev', id, { stage: 'plan', ...(m.then && { experiment: { ...mark, hash: m.then } }) });
     const row = (name: string, output: Record<string, unknown>) => ({ id: `s${++n}`, jobId: id, name, status: 'passed' as const, attempt: 1, startedAt: '', endedAt: '', output });
     stages.set(id, [
-      row('plan', { costUsd: m.cost ?? 1, result: 'model words' }),
+      row('plan', { ...(m.cost !== null && { costUsd: m.cost ?? 1 }), result: 'model words' }),
       ...(m.interrupted ? [row('build', { interrupted: true })] : []),
-      ...Array.from({ length: m.tries ?? 1 }, () => row('build', {})),
+      ...Array.from({ length: m.tries ?? 1 }, () => row('build', { costUsd: 0 })),
+      ...(m.after ?? []).map(([name, status, output = {}]) => ({ ...row(name, output), status })),
     ]);
+    if (m.checked) event('stage.checked', 'gate-evidence', id, { stage: 'plan', checked: true, unverified: [] });
     if (m.warn) event('stage.checked', 'gate-evidence', id, { stage: 'plan', checked: true, unverified: ['model words'] });
   }
   const run = () => judge({ name: 'try', hash: 'h1', jobsPerArm: size, jobs, stages, events });
@@ -95,15 +102,51 @@ describe('the four answers', () => {
   });
 
   it('is held by each guard, and a cost at exactly the limit passes', () => {
-    expect(better({}, { warn: true }).run()).toMatchObject({ answer: 'held by a guard', guards: ['claims'] });
+    expect(better({ checked: true }, { warn: true }).run()).toMatchObject({ answer: 'held by a guard', guards: ['warned-checks'] });
     expect(better({}, { cost: 1.26 }).run()).toMatchObject({ answer: 'held by a guard', guards: ['cost'] });
     expect(better({}, { cost: 1.25 }).run().answer).toBe('promote');
   });
 
   it('a warning marked false does not count', () => {
-    const r = better({}, { warn: true });
+    const r = better({ checked: true }, { warn: true });
     for (const e of r.events.filter((x) => x.type === 'stage.checked')) r.event('gates.warning.false', 'cli', undefined, { target: e.id });
-    expect(r.run()).toMatchObject({ answer: 'promote', arms: { new: { claims: 0 } } });
+    expect(r.run()).toMatchObject({ answer: 'promote', arms: { new: { warnedChecks: 0, gateChecked: 3 } } });
+  });
+
+  it('a cost that is not on record is not a cost of nothing', () => {
+    const costs = (...list: Array<number | null>) => record([...three('current', { tries: 2 }), ...list.map((cost) => ({ arm: 'new' as const, cost }))]).run();
+    // The median is over the jobs that have one: with two unknown, the one that is known is the median, not $0.
+    const thin = costs(5, null, null);
+    expect(thin).toMatchObject({ answer: 'held by a guard', guards: ['cost', 'cost-unknown'], arms: { new: { costKnown: 1, medianCostUsd: 5 } } });
+    expect(asText(thin)).toContain('on record for fewer than half');
+    const none = costs(null, null, null);
+    expect(none).toMatchObject({ answer: 'held by a guard', guards: ['cost-unknown'], arms: { new: { costKnown: 0 } } });
+    expect(none.arms.new).not.toHaveProperty('medianCostUsd');
+    expect(costs(1, 1, null)).toMatchObject({ answer: 'promote', arms: { new: { costKnown: 2 } } });
+    // One try without a cost makes the whole job's cost unknown.
+    const retried = record([...three('current', { tries: 2, after: [['review', 'failed']] }), ...three('new')]).run();
+    expect(retried).toMatchObject({ guards: ['cost-unknown'], arms: { current: { costKnown: 0 } } });
+  });
+
+  it('is held when gates checked too few of the judged jobs to compare', () => {
+    const r = better({ checked: true }).run();
+    expect(r).toMatchObject({ answer: 'held by a guard', guards: ['gates-unknown'], arms: { current: { gateChecked: 3 }, new: { gateChecked: 0 } } });
+    expect(asText(r)).toContain('a gate checked fewer than half');
+    const half = (k: number) => Array.from({ length: 3 }, (_, i) => i < k);
+    const some = (k: number) => record([...three('current', { tries: 2, checked: true }), ...half(k).map((checked) => ({ arm: 'new' as const, checked }))]).run();
+    expect(some(1).answer).toBe('held by a guard');
+    expect(some(2).answer).toBe('promote');
+  });
+
+  it.each<[string, NonNullable<Made['after']>, number]>([
+    ['the live check failed', [['deploy', 'passed'], ['live', 'failed', { kind: 'failing' }]], 0],
+    ['the deploy failed', [['deploy', 'failed', { kind: 'failed' }]], 0],
+    ['a revert was asked for', [['revert', 'passed']], 0],
+    ['the watch was stopped', [['deploy', 'failed', { stopped: true }]], 3],
+    ['a restart cut the look off', [['live', 'failed', { interrupted: true }], ['live', 'passed']], 3],
+    ['the Eyes were skipped', [['deploy', 'passed', { skipped: 'x' }]], 3],
+  ])('after the merge, when %s', (_, after, clean) => {
+    expect(record([...three('current'), ...three('new', { after })]).run().arms.new.clean).toBe(clean);
   });
 
   it('judges the first jobs asked for, so a later one changes nothing', () => {
@@ -132,13 +175,13 @@ describe('the four answers', () => {
     expect(r).toMatchObject({ mixed: 2, arms: { new: { jobs: 2 } } });
   });
 
-  it('says when no gate checked the judged jobs', () => {
-    expect(better().run().noGate).toBe(true);
+  it('says when no gate checked the judged jobs, and does not hold it for that', () => {
+    expect(better().run()).toMatchObject({ noGate: true, answer: 'promote' });
     expect(better({ warn: true }).run()).not.toHaveProperty('noGate');
   });
 
   it('nothing that names the work is in any form of it', () => {
-    const r = better({ warn: true }).run();
+    const r = better({ warn: true }, { checked: true }).run();
     for (const shown of [asText(r), JSON.stringify(r)]) for (const s of ['private title', 'secret-repo', 'model words']) expect(shown).not.toContain(s);
   });
 });
@@ -195,7 +238,7 @@ describe('bulig experiment', () => {
     expect(after.out).toContain(`experiment  try (version ${hash})`);
     expect(after.out).toContain('answer      promote');
     const json = JSON.parse((await run('try', '--json')).out);
-    expect(json).toMatchObject({ hash, answer: 'promote', otherVersions: 0, mixed: 0, arms: { current: { clean: 0 }, new: { clean: 3 } } });
+    expect(json).toMatchObject({ hash, answer: 'promote', otherVersions: 0, mixed: 0, arms: { current: { clean: 0, costKnown: 3 }, new: { clean: 3, costKnown: 3 } } });
     for (const s of ['private', '/repo']) expect(after.out + JSON.stringify(json)).not.toContain(s);
 
     // The folder is gone after a promotion.

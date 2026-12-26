@@ -157,7 +157,7 @@ function known(args: readonly string[], flags: Flags, operand: (w: string) => bo
     const value = eq < 0 ? args[++i] : a.slice(eq + 1);
     if (value === undefined || value.startsWith('-')) return false;
     if (!NAME_FLAG.test(name) && !handable(value)) return false;
-    if (flags === PYTEST && value.startsWith('@')) return false;
+    if ((flags === PYTEST || flags === TSC) && value.startsWith('@')) return false;
     if (REPORTER_FLAG.test(name) && !isReporter(value)) return false;
     if (CONFIG_FLAG.test(name) && !isFile(value)) return false;
   }
@@ -181,7 +181,7 @@ const NODE_TEST: Flags = {
   value: ['--test-reporter', '--test-name-pattern', '--test-concurrency', '--test-timeout'],
   bare: ['--test', '--experimental-strip-types', '--experimental-test-coverage', '--no-warnings'],
 };
-/** pytest reads any word that starts with `@` as a file of flags, a value too. */
+/** pytest reads any word that starts with `@` as a file of flags, a value too. So does tsc after `--pretty`, which needs no value. */
 const PYTEST: Flags = { value: ['-k', '-m', '--maxfail', '-n', '--tb', '--durations'], bare: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-ra', '--lf', '--ff'] };
 const UNITTEST: Flags = { value: ['-s', '-p', '-k'], bare: ['-v', '-q', '-f', '-b'] };
 const GO_TEST: Flags = { value: ['-run', '-timeout', '-p', '-parallel', '-tags'], bare: ['-count=1', '-v', '-race', '-cover', '-short', '-failfast'] };

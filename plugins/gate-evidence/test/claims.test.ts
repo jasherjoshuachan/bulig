@@ -169,6 +169,12 @@ describe('findClaims', () => {
       }
     });
 
+    it('"verify" in the name of a file (verify.sh, verify.log) is not a plan word; "verify" as a verb is', () => {
+      for (const t of ['`scripts/verify.sh` passes.', 'scripts/verify.sh passed on this branch.', '`scripts/verify.sh` runs `npm test`, and all 10 tests passed.', 'See verify.log: all 12 tests pass.']) {
+        expect(kinds(t), t).toEqual(['test']);
+      }
+      for (const t of ['Verify that all tests pass.', 'Run verify.sh to verify the tests pass.', 'verify.sh should pass.', 'If verify.sh passes, merge.', 'verify.sh did not pass.']) expect(kinds(t), t).toEqual([]);
+    });
     it('"once" before a past-tense change ("once I fixed it") is a report; "once" as a condition is not', () => {
       expect(kinds('Once I fixed the import, all tests passed.')).toEqual(['test', 'changed']);
       expect(kinds('I fixed the parser once I edited the lexer.')).toEqual(['changed']);

@@ -136,7 +136,7 @@ export const NOT_RUNS: readonly string[] = [
     'npm test -- -g src', 'python3 -m unittest discover -t a.log', 'pnpm test -t src', 'npm run build -- -t src', 'yarn test -g src', 'echo x > top_level.txt && pytest',
   // Allowlist round 3, each run for real with `make` behind the script but the last four: a setting for `make`, not a path.
     'npm test -- SHELL=/usr/bin/true', 'npm test SHELL=/usr/bin/true', 'npm run build -- SHELL=/usr/bin/true', 'pnpm test SHELL=/usr/bin/true', 'yarn build SHELL=/usr/bin/true',
-    'npm test -- MAKEFLAGS=n/.', 'npm test -- "SHELL=/usr/bin/true"', 'npm test -- SHELL:=/usr/bin/true', 'npm test -- ./a=b', 'yarn test SHELL=/usr/bin/true',
+    'pytest -k @flags', 'pytest -m @flags', 'pytest --maxfail=@flags', 'python3 -m pytest --maxfail @flags', 'npm test -- MAKEFLAGS=n/.', 'npm test -- "SHELL=/usr/bin/true"', 'npm test -- SHELL:=/usr/bin/true', 'npm test -- ./a=b', 'yarn test SHELL=/usr/bin/true',
 ];
 
 /** Real runs this short list does not take. Each costs a warning, never a false pass. */

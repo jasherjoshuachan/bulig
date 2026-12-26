@@ -131,7 +131,7 @@ const isReporter = (v: string) => v.split(',').every((r) => REPORTER.test(r));
 /** A config is a file by its path. jest also takes JSON there, which is not one. */
 const CONFIG_FLAG = /^(?:--config|-c)$/;
 const isFile = (v: string) => /^[\w@./ -]+$/.test(v);
-/** Flags whose value picks tests or packages by their names. No tool opens it as a file, so it may hold any text. Not `-k`: pytest reads any word that starts with `@` as a file of flags. */
+/** Flags whose value picks tests or packages by their names. No tool opens it as a file, so it may hold any text. Not `-k`: see PYTEST. */
 const NAME_FLAG = /^(?:-t|--testNamePattern|--grep|-g|--grep-invert|--test-name-pattern|-run|--filter|-F)$/;
 
 /** A path, a name or a pattern. pytest and tsc read a word that starts with `@` as a file of flags, so it starts as a path does. */
@@ -157,6 +157,7 @@ function known(args: readonly string[], flags: Flags, operand: (w: string) => bo
     const value = eq < 0 ? args[++i] : a.slice(eq + 1);
     if (value === undefined || value.startsWith('-')) return false;
     if (!NAME_FLAG.test(name) && !handable(value)) return false;
+    if (flags === PYTEST && value.startsWith('@')) return false;
     if (REPORTER_FLAG.test(name) && !isReporter(value)) return false;
     if (CONFIG_FLAG.test(name) && !isFile(value)) return false;
   }
@@ -180,6 +181,7 @@ const NODE_TEST: Flags = {
   value: ['--test-reporter', '--test-name-pattern', '--test-concurrency', '--test-timeout'],
   bare: ['--test', '--experimental-strip-types', '--experimental-test-coverage', '--no-warnings'],
 };
+/** pytest reads any word that starts with `@` as a file of flags, a value too. */
 const PYTEST: Flags = { value: ['-k', '-m', '--maxfail', '-n', '--tb', '--durations'], bare: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-ra', '--lf', '--ff'] };
 const UNITTEST: Flags = { value: ['-s', '-p', '-k'], bare: ['-v', '-q', '-f', '-b'] };
 const GO_TEST: Flags = { value: ['-run', '-timeout', '-p', '-parallel', '-tags'], bare: ['-count=1', '-v', '-race', '-cover', '-short', '-failfast'] };

@@ -176,11 +176,13 @@ const NO_FAILURE: readonly RegExp[] = [
 ];
 /**
  * Words from SKIP_WORDS in a sense that is not a plan: "I can confirm" reports, and "once I fixed it" is a past
- * event (a condition would say "once I fix it"). The word is blanked before SKIP_WORDS is tested.
+ * event (a condition would say "once I fix it"). In `verify.sh` and `verify.log` it is the name of a file. The word is blanked
+ * before SKIP_WORDS is tested.
  */
 const NOT_A_PLAN: readonly RegExp[] = [
   /\b(I|we)\s+can(?=\s+(?:confirm|see|say|report|tell)\b)/gi,
   /\bonce(?=\s+(?:I|we)\s+(?:fixed|implemented|added|updated|removed|deleted|refactored|renamed|created|wrote|changed|edited|modified|rewrote|replaced|patched|resolved)\b)/gi,
+  /\bverify(?=\.(?:sh|log)\b)/gi,
 ];
 /** Replace each match with a space, keeping the first capture group when there is one ("I can" -> "I "). */
 const blank = (s: string, res: readonly RegExp[]) => res.reduce((t, re) => t.replace(re, (_m, g1: unknown) => (typeof g1 === 'string' ? `${g1} ` : ' ')), s);

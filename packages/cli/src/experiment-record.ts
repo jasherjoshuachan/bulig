@@ -82,12 +82,12 @@ export function fisherOneSided(newClean: number, newJobs: number, curClean: numb
 const triesOf = (stages: readonly Stage[]) => stages.filter((s) => MODEL_STAGES.includes(s.name) && asRecord(s.output).interrupted !== true);
 
 /**
- * The merge did not hold: the deploy or the live check failed, or a revert was asked for. A look cut off by a restart or stopped by a
- * person says nothing about the change.
+ * The merge did not hold: the host said the deploy failed, the live check kept failing, or a revert was asked for. The same evidence that
+ * makes the pipeline offer a revert. A look that timed out, could not run, was cut off or was stopped says nothing about the change.
  */
 const brokeAfterMerge = (stages: readonly Stage[]) =>
   stages.some(
-    (s) => s.name === 'revert' || ((s.name === 'deploy' || s.name === 'live') && s.status === 'failed' && asRecord(s.output).interrupted !== true && asRecord(s.output).stopped !== true),
+    (s) => s.name === 'revert' || (s.status === 'failed' && ((s.name === 'deploy' && asRecord(s.output).kind === 'failed') || (s.name === 'live' && asRecord(s.output).kind === 'failing'))),
   );
 
 /** The job ended done, no model stage needed a second try, and nothing after the merge went wrong. */

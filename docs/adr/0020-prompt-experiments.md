@@ -24,9 +24,9 @@ job got, and nobody wrote down beforehand what "better" would mean.
    never added up. A worker does not read the mark, and a remote worker is not sent it.
 5. **Only stages that make something can be tried: plan, build and docs.** Critique, test and review are judges. The measure below would reward a
    judge that passes everything.
-6. **One measure: the job went through clean.** It ended `done`, no model stage needed a second try, and the merge held: no failed
-   deploy or live check and no revert asked for. A try or a look cut off by a restart does not count against it, and neither does a watch a person
-   stopped. A revert made by hand outside Bulig is not on the record.
+6. **One measure: the job went through clean.** It ended `done`, no model stage needed a second try, and the merge held: the host did
+   not say the deploy failed, the live check did not keep failing, and no revert was asked for. A try cut off by a restart does not count against it,
+   and neither does a look that timed out, could not run or was stopped: that says nothing about the change. A revert made by hand outside Bulig is not on the record.
 7. **`bulig experiment <name>` compares the arms and names one of four answers.** It judges the first jobs of each arm, up to the size in the file, by
    the order they were asked for, once all of them have ended. So looking early changes nothing. A job counts from its first request of the stage
    under the experiment. If the experiment was switched on, off or edited while the stage was still being tried, and the job would read as clean,
@@ -47,6 +47,8 @@ job got, and nobody wrote down beforehand what "better" would mean.
 - At today's pace an experiment takes weeks. One at a time is what the number of jobs allows.
 - Jobs differ. The hash spreads easy and hard ones over the arms by chance, and that is all it does.
 - Test jobs (`[synthetic]`) get an arm but are not counted.
+- A try that crashed often has no cost on record. When that leaves fewer than half of an arm's jobs with a known cost, the answer is held even if the
+  new wording is what stopped the crashes. A person can still merge it as a plain fix.
 - The warned checks guard only sees what a gate checked. With the gates off in both arms it has nothing to compare, and the command says so.
 - Nothing stops a person from merging a new wording without an experiment. A prompt fix for a clear fault should not have to wait for one.
 

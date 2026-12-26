@@ -29,7 +29,7 @@ function write(stage = 'plan', { spec, prompt, name = 'try' }: { spec?: unknown;
 describe('the experiments this repository ships', () => {
   // CI loads every one, since nothing else reads them until a config names one. It passes when there are none.
   it('all load', () => {
-    const names = existsSync(shipped) ? readdirSync(shipped) : [];
+    const names = existsSync(shipped) ? readdirSync(shipped, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
     EXPERIMENTS.dir = shipped;
     try {
       for (const name of names) expect(() => loadExperiment(name), name).not.toThrow();

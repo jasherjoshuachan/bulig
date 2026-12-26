@@ -40,7 +40,8 @@ export const REPO_FILE_INTRO = "The repository's CLAUDE.md, for what it says abo
  * feedback) are fenced here, each with an id made fresh for this prompt. `notes` is already a block (see notesBlock) and goes in as
  * given. `scope` is not fenced: its entries come from the plan (a model wrote them), one parsed line each, but the person approved
  * that exact list on the card and the stage is held to it, so it is the stage's rule rather than data. Step 8 of ADR 0017 (the
- * closed list of parsed fields) narrows what an entry may hold. The other slots (base, sha, the data rule) are Bulig's own text.
+ * closed list of parsed fields) narrows what an entry may hold. The other slots (base, the data rule) are Bulig's own text.
+ * There is no slot for the job's own commit: a worker rebuilds the job as a commit of its own, so the kernel's hash does not exist there.
  *
  * The title and the scope entries are not fenced, but they are text Bulig did not write, so after filling every `@` in the whole prompt
  * becomes a full-width one (`noFileMentions`, docs/spikes/0017-at-mentions.md): an `@path` in a prompt makes Claude Code attach that file,

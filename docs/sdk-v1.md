@@ -88,11 +88,11 @@ The scope helpers (`parseScopeBlock`, `normalizeScopeEntry`, `matchesScope`, `ma
 
 ## 4. How plugins reach the kernel today
 
-There is no other route than the context. A plugin can still import Node APIs, because it shares the process (ADR 0003 says so). The table is every context path the eleven plugins in the repo use.
+There is no other route than the context. A plugin can still import Node APIs, because it shares the process (ADR 0003 says so). The table is every context path the twelve plugins in the repo use.
 
 | Path | Used by | Status |
 |---|---|---|
-| `ctx.on` | all eleven | stable |
+| `ctx.on` | all twelve | stable |
 | `ctx.emit` | all but pipeline-dev, which sends every event with `emitCommitted` | stable |
 | `ctx.emitCommitted` | pipeline-dev, channel-telegram (a deny from the host), worker-gateway | experimental |
 | `ctx.generation`, `Stage.claimGeneration` | pipeline-dev (resume), worker-gateway (fencing) | experimental |
@@ -162,7 +162,7 @@ Job titles and bodies, repo files, pages, notes, and every word or command a mod
 
 | Event | Emitted by | Payload | Status |
 |---|---|---|---|
-| `stage.requested` | pipeline | `{ stage, prompt, model, mode: "readonly"\|"edit", cwd, stageId? }` | stable (`stageId` is experimental) |
+| `stage.requested` | pipeline | `{ stage, prompt, model, mode: "readonly"\|"edit", cwd, stageId?, experiment?: { name, arm: "current"\|"new", hash } }` | stable (`stageId` and `experiment` are experimental). `experiment` marks a stage whose wording is being tried ([ADR 0020](adr/0020-prompt-experiments.md)); a worker does not read it |
 | `stage.completed` | worker | `{ stage, ok: true, result: string, costUsd?, sessionId?, evidence?: EvidenceRecord[], repoFacts?: { dirs: string[], deps?: string[] }, changedPaths?: string[], changedPathsCut?: true }` | `stage`, `ok`, `result` stable. `costUsd`, `sessionId` experimental. `evidence` and `repoFacts` experimental: they are gate-evidence's input, built by worker-claude-code's code (in process, or in `bulig worker` and passed on by worker-gateway). `repoFacts` is the worktree's folder names and package.json dependencies, read from disk after the run. `changedPaths` and `changedPathsCut` experimental: the paths the job has changed since the commit its branch grew from (committed, edited and new files, both sides of a rename; an empty list means nothing yet), cut at 20,000 with `changedPathsCut: true`. They are written only by the kernel (the gateway or the in-process worker), never from a remote worker's output, and are left out when the kernel could not make the list. A `screen` note (below) is experimental. |
 | `stage.checked` | gate-evidence | the `stage.completed` fields, plus `{ checked, mode?, evidenceSummary?, evidenceLines?, evidenceLog?, unverified? }`. `evidenceLines` is the short list for the card and the PR; `evidenceLog` is every record in order, uncut | name and the forwarded fields stable. The gate fields are experimental. |
 | `stage.screened` | gate-promise | the `stage.checked` or `stage.completed` fields minus raw `evidence`, plus `{ promiseChecked, promiseMode?, promises? }` | name and forwarded fields stable. The gate fields are experimental. |
@@ -318,9 +318,9 @@ What it cannot see, so do not read a pass as more than it is:
 - **The capability to effect map is a convention.** `EFFECT_CAPABILITIES` says network is covered by `net.*` or `channel.send:*`, processes by `claude.run`, `git.*`, `gh.*` or `proc.*`, and file writes by `fs.*`, `git.*` or `gh.*`. It checks that a plugin declared something sensible, not that the name means what it says. The kernel still does not enforce those names (section 5).
 - **It is not a security boundary.** A plugin that wants to hide an effect can. The suite catches mistakes.
 
-## 10. Results for the eleven plugins in the repo
+## 10. Results for the twelve plugins in the repo
 
-All eleven pass every rule. Each has a `test/conformance.test.ts` that lists the scenarios it used, and the notes it prints say which declared emits no scenario reached. The only item the suite raised during the port was `gate-promise`, which declares `stage.completed` and `stage.checked` but subscribes to one of them depending on `input`. That is correct for a setting that picks one, so the rule was written against the union of subscriptions over the scenarios, and `gate-promise`'s tests cover both settings.
+All twelve pass every rule. Each has a `test/conformance.test.ts` that lists the scenarios it used, and the notes it prints say which declared emits no scenario reached. The only item the suite raised during the port was `gate-promise`, which declares `stage.completed` and `stage.checked` but subscribes to one of them depending on `input`. That is correct for a setting that picks one, so the rule was written against the union of subscriptions over the scenarios, and `gate-promise`'s tests cover both settings.
 
 ## 11. Not ready to freeze
 

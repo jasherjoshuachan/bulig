@@ -11,6 +11,7 @@ import liveCheck from '@bulig/live-check';
 import memory from '@bulig/memory';
 import monitor from '@bulig/monitor';
 import pipeline, { isPackRepo, parseEyes, parsePackRepos, repoPath } from '@bulig/pipeline-dev';
+import selfDiagnosis from '@bulig/self-diagnosis';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
 import gateway from '@bulig/worker-gateway';
@@ -20,7 +21,9 @@ import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
 import { loadPacks } from './packs.ts';
+import { cmdScorecard } from './scorecard.ts';
 import { cmdWorker } from './worker-cmd.ts';
+import { cmdExperiment } from './experiment.ts';
 import { memoryWiringWarning, recallLines, recallNote } from './recall-view.ts';
 import { monitorWiringWarning } from './monitor-wiring.ts';
 
@@ -60,6 +63,8 @@ Usage:
   bulig resume <jobId>
   bulig status [jobId]
   bulig history <jobId>
+  bulig scorecard [--days <n>] [--md | --json]
+  bulig experiment <name> [--json]         (compare the two wordings of a prompt experiment)
   bulig worker --kernel <url> --id <workerId> (--token-env <VAR> | --token-file <path>) [--slots 2] --repo <kernelPath>=<localClone> ...
 
 A job id can be shortened to any unique start of it.
@@ -93,6 +98,10 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
         return await cmdHistory(rest, io);
       case 'gates':
         return await cmdGates(rest, io, { readStore, withKernel, UserError, screenedIo });
+      case 'scorecard':
+        return await cmdScorecard(rest, io, { readStore, UserError });
+      case 'experiment':
+        return await cmdExperiment(rest, io, { readStore, UserError });
       case 'worker':
         return await cmdWorker(rest, io);
       case undefined:
@@ -287,7 +296,7 @@ async function openSession(
   // The gateway belongs to `serve`: a one-shot command must not open the port or hand its stages to anyone.
   const gatewayOn = config.enabled.includes('worker-gateway') && plugins.includes(gateway);
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
-  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor', ...Object.keys(config.packs ?? {})] : []);
+  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor', 'self-diagnosis', ...Object.keys(config.packs ?? {})] : []);
   assertEyesWiring(config, io.home);
   const memoryWarning = memoryWiringWarning(config);
   if (memoryWarning) io.err(`warn: ${memoryWarning}`);
@@ -564,8 +573,8 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
     io,
     'all',
     undefined,
-    // The monitor goes last: its timers start in register, so every other plugin is already up when its first check reports.
-    (channel) => (io.servePlugins ? [...io.servePlugins, ...packs] : [telegram, gateway, channel.plugin, ...CORE_PLUGINS, ...packs, monitor]),
+    // The monitor and self-diagnosis go last: their timers start in register, so every other plugin is already up when one first reports.
+    (channel) => (io.servePlugins ? [...io.servePlugins, ...packs] : [telegram, gateway, channel.plugin, ...CORE_PLUGINS, ...packs, monitor, selfDiagnosis]),
     (reason) => {
       // Lost lease means stop writing at once (ADR 0010). The kernel has already stopped writing. Stop the workers too, and
       // end non-zero so a supervisor restarts serve; the next start resumes from the record.

@@ -2,16 +2,18 @@ import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage
 import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
+import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { parsePackRepos, withoutPackJobs } from './pack-repos.ts';
 import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
-import { clipText } from '@bulig/text';
+import { clipText, isDraftTitle } from '@bulig/text';
 import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
 export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
+export { ARMS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
 export { isPackRepo, parsePackRepos } from './pack-repos.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
@@ -61,6 +63,11 @@ export interface PipelineConfig {
    * cancel it or clean it up. The pack does. Default none.
    */
   packRepos?: string[];
+  /**
+   * The name of one prompt experiment to run (ADR 0020), a folder in this plugin's experiments/. Half of the jobs, picked by their id,
+   * get its wording for one stage. Default none. The wording is never in the config: it is what the worker obeys, so it is reviewed as code.
+   */
+  experiment?: string;
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
@@ -176,6 +183,9 @@ export default definePlugin({
     const eyes = parseEyes(cfg.eyes);
     if (eyes) ctx.require('revert.request');
     const recallMode = parseRecallMode(cfg.recall);
+    // Read once, so what is sent is what the hash on the request was made from. A bad name or bad files stop the start.
+    const experiment = cfg.experiment === undefined ? undefined : loadExperiment(cfg.experiment);
+    if (experiment) ctx.log.info(`pipeline-dev: experiment ${experiment.name} (version ${experiment.hash}) is on for the ${experiment.stage} stage`);
     const repoInstructions = parseRepoInstructions(cfg.repoInstructions);
     const optedIn = repoInstructions.filter((r) => r.mode === 'data').map((r) => r.alias);
     if (optedIn.length) ctx.log.info(`pipeline-dev: repoInstructions gives the CLAUDE.md of these repos to the model as data: ${optedIn.join(', ')}`);
@@ -243,6 +253,9 @@ export default definePlugin({
     };
     const withEvidence = (block: string, text: string) => (block ? `${block}\n\n${text}` : text);
 
+    /** A merge removes the worktree itself. These jobs ended without one: failed, cancelled, or a draft that stopped at its PR (ADR 0019). */
+    const endedUnmerged = (job: Pick<Job, 'status' | 'title'>): boolean => job.status === 'failed' || job.status === 'cancelled' || (job.status === 'done' && isDraftTitle(job.title));
+
     /** Jobs whose worktree cleanup was already asked for, so it is asked for once. */
     const cleanupAsked = new Set<string>();
 
@@ -254,7 +267,7 @@ export default definePlugin({
     async function cleanupIfIdle(jobId: string): Promise<void> {
       if (cleanupAsked.has(jobId)) return;
       const job = await ctx.jobs.get(jobId);
-      if (!job || (job.status !== 'failed' && job.status !== 'cancelled')) return;
+      if (!job || !endedUnmerged(job)) return;
       const stages = await ctx.jobs.stages(jobId);
       // A stage waiting for a person, or for the PR's checks, has no process behind it that writes here, so it does not hold the cleanup up.
       if (stages.some((s) => s.status === 'running' && !idleWhileRunning(s.name))) return;
@@ -472,6 +485,8 @@ export default definePlugin({
             if (read.skipped) ctx.log.warn(`pipeline-dev: job ${job.id}: ${read.skipped}, so the ${name} prompt goes without it`);
             repoFile = read.text;
           }
+          // The arm comes from the job's id (ADR 0020), so a retry, a resume and a restart all land on the same wording.
+          const tried = experiment?.stage === name ? { name: experiment.name, arm: armOf(experiment.name, job.id), hash: experiment.hash } : undefined;
           const prompt = renderPrompt(name, {
             repoFile,
             scope: scopeLines(scope),
@@ -482,7 +497,7 @@ export default definePlugin({
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
             feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
-          });
+          }, tried && experiment!.prompts[tried.arm]);
           const opened = await ctx.jobs.startStage(job.id, name);
           await announceStage(
             opened,
@@ -495,6 +510,8 @@ export default definePlugin({
               model: STRONG.has(name) ? strong : standard,
               mode: READONLY.has(name) ? 'readonly' : 'edit',
               cwd: String(wt.cwd),
+              // On the record with the request, so results can be told apart by wording. No worker reads it.
+              ...(tried && { experiment: tried }),
             },
             job.id,
           );
@@ -674,7 +691,7 @@ export default definePlugin({
         if (cfg.resume === false) return;
         for (const job of await ctx.jobs.list()) {
           if (Array.isArray(cfg.resume) && !cfg.resume.includes(job.id)) continue;
-          if (job.status === 'failed' || job.status === 'cancelled') {
+          if (endedUnmerged(job)) {
             // The job ended while a stage was running and the process died before the stage closed. Close it, and
             // the cleanup that was waiting for it can go ahead.
             await attempt(job.id, async () => {
@@ -778,7 +795,7 @@ export default definePlugin({
     // The job ended. If nothing is running for it, clean up now; otherwise the last stage to close does it.
     ctx.on('job.status', (e) => {
       const to = (e.payload as { to?: string } | null)?.to;
-      if (!e.jobId || (to !== 'failed' && to !== 'cancelled')) return;
+      if (!e.jobId || (to !== 'done' && to !== 'failed' && to !== 'cancelled')) return;
       return guard(e.jobId, () => cleanupIfIdle(e.jobId!));
     });
 

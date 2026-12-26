@@ -2,9 +2,10 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import type { Stage } from '@bulig/plugin-sdk';
 import { SqliteStore, type Store, type StoreTx } from '@bulig/core';
-import { SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '@bulig/scope';
+import { SCOPE_BLOCK_EXAMPLE } from '@bulig/scope';
 import { decide, parseVerdict, renderPrompt } from '../src/index.ts';
 import { planRetryFeedback } from '../src/decide.ts';
+import { scopeWordingProblem } from '../src/prompts.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, openApproval, raw, stageNames, types, type Script, type Sent, settle } from './harness.ts';
 
 // better-sqlite3 belongs to @bulig/core, not to this plugin: load it the way core does.
@@ -502,6 +503,22 @@ describe('worktrees are removed when a job ends without merging', () => {
     second.human.deny(j2.id);
     await settle(second.k);
     expect(cleanups(second)).toHaveLength(0);
+  });
+
+  it('a draft stops at its PR, asks for no merge, and leaves no worktree behind', async () => {
+    const r = rig();
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k, '[draft] Add multiply');
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect((await r.k.jobs.get(job.id))!.status).toBe('done');
+    expect(r.github.filter((g) => g.type === 'pr.requested')).toHaveLength(1);
+    expect(r.github.filter((g) => g.type === 'merge.requested')).toHaveLength(0);
+    expect((await r.k.jobs.stages(job.id)).some((s) => s.name === 'approve-merge' || s.name === 'merge')).toBe(false);
+    const worktree = r.github.find((g) => g.type === 'worktree.requested')!.payload as { branch: string };
+    expect(cleanups(r)).toEqual([{ type: 'worktree.cleanup.requested', payload: { repoPath: '/repo', branch: worktree.branch } }]);
   });
 
   it('a merged job is not cleaned up here (the merge already removed its worktree), and a job with no worktree has nothing to remove', async () => {
@@ -1441,10 +1458,7 @@ describe('scope guard: the SCOPE block as real plans write it (job 3c70469d)', (
     const fb = planRetryFeedback('the SCOPE block is empty: it has no paths');
     const prompt = renderPrompt('plan', { title: 't', issue: 'i', feedback: '' });
     for (const [name, text] of [['feedback', fb], ['prompt', prompt]] as const) {
-      expect(text.toLowerCase(), name).toContain(SCOPE_BLOCK_RULE.toLowerCase());
-      expect(text, name).toContain(SCOPE_BLOCK_IN_REPLY);
-      expect(text, name).toContain(SCOPE_BLOCK_EXAMPLE);
-      expect(text, name).toMatch(/Do not write a plan file/);
+      expect(scopeWordingProblem(text), name).toBeUndefined();
       expect(text, name).not.toMatch(/—/);
     }
     expect(fb).toMatch(/^Your last plan was rejected: the SCOPE block is empty: it has no paths\.\n/);

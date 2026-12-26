@@ -61,6 +61,9 @@ const CONTROL_KEEP_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u0084\u0086-\u009
  */
 export const flatLine = (s: string, n: number): string => clipText(s, n).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
 
+/** Is there anything to see in `text`? False when it is only spaces, line breaks and the invisible characters `flatLine` takes out. */
+export const isBlank = (text: string): boolean => text.replace(CONTROL, '').trim() === '';
+
 /** The longest a job title may be, in characters (ADR 0017 point 3). */
 export const MAX_TITLE_CHARS = 200;
 
@@ -145,6 +148,26 @@ export function quoteLines(text: string, prefix: string, maxLines: number, maxCh
   while (all.length && all[all.length - 1]!.trim() === '') all.pop();
   const kept = all.slice(0, Math.max(0, maxLines)).map((l) => `${prefix}${flatLine(l, maxChars)}`.trimEnd());
   return { lines: kept, cut: all.length - kept.length };
+}
+
+/**
+ * `text` with every line longer than `n` characters broken into several, at a space when there is one in the second half of the line.
+ * `quoteLines` cuts a long line; this is for text a person has to read whole, such as a draft whose paragraphs are one line each.
+ */
+export function wrapLines(text: string, n: number): string {
+  const out: string[] = [];
+  for (const whole of cleanLines(String(text ?? '')).split('\n')) {
+    let line = whole;
+    while (line.length > n) {
+      const head = clipText(line, n) || line.slice(0, 2);
+      const space = head.lastIndexOf(' ');
+      const at = space > n / 2 ? space : head.length;
+      out.push(line.slice(0, at));
+      line = line.slice(at).trimStart();
+    }
+    if (line || !whole) out.push(line);
+  }
+  return out.join('\n');
 }
 
 /** The word VERDICT on its own, in any case, and one used as a label (a colon after it, Markdown marks between allowed). */

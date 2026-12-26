@@ -46,6 +46,7 @@ describeConformance('channel-telegram', {
         { type: 'approval.requested', jobId: J1, payload: { jobId: J1, kind: 'plan', stageId: S1, summary: 'PLAN', scope: ['a.md'] } },
         { type: 'stage.completed', jobId: J1, payload: { stage: 'test', result: 'VERDICT: PASS' } },
         { type: 'stage.failed', jobId: J1, payload: { stage: 'build', error: 'x' } },
+        { type: 'channel.post.requested', jobId: J1, payload: { text: 'a draft' } },
         // A blanked canary is recorded as output.screened.
         { type: 'stage.failed', jobId: J1, payload: { stage: 'docs', error: `saw ${CANARY_MARKER}` } },
         { type: 'pr.opened', jobId: J1, payload: { url: 'https://example.test/1' } },

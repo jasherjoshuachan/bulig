@@ -4,6 +4,7 @@ import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action,
 import { renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
+import { parsePackRepos, withoutPackJobs } from './pack-repos.ts';
 import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
 import { clipText, isDraftTitle } from '@bulig/text';
@@ -14,6 +15,7 @@ export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from '
 export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
 export { ARMS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
+export { isPackRepo, parsePackRepos } from './pack-repos.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
 
@@ -56,6 +58,11 @@ export interface PipelineConfig {
    * stage's prompt inside a data block. Default off. The worker never loads a repository's own Claude Code files either way.
    */
   repoInstructions?: Record<string, unknown>;
+  /**
+   * Folders of the repositories a pack owns (ADR 0021). This pipeline ignores every job on one of them: it does not start it, resume it,
+   * cancel it or clean it up. The pack does. Default none.
+   */
+  packRepos?: string[];
   /**
    * The name of one prompt experiment to run (ADR 0020), a folder in this plugin's experiments/. Half of the jobs, picked by their id,
    * get its wording for one stage. Default none. The wording is never in the config: it is what the worker obeys, so it is reviewed as code.
@@ -154,7 +161,9 @@ export default definePlugin({
     for (const r of recallers) r.stop();
     recallers.clear();
   },
-  register(ctx: PluginContext) {
+  register(kernel: PluginContext) {
+    // Everything below sees only this context, so no handler can meet a job a pack owns (ADR 0021).
+    const ctx = withoutPackJobs(kernel, parsePackRepos((kernel.config as PipelineConfig).packRepos));
     ctx.require('merge.request');
     ctx.require('jobs.write');
     const cfg = ctx.config as PipelineConfig;

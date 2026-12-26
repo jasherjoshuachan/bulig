@@ -13,6 +13,8 @@ export const DEFAULT_EVENT_CAPABILITIES: Readonly<Record<string, string>> = {
   'revert.requested': 'revert.request',
   // Ending a job on a person's say-so. Without this, any plugin could cancel a job and skip jobs.write.
   'cancel.requested': 'approval.grant',
+  // Putting a plugin's own text in the chat (ADR 0021). Only a pack uses it so far; the channels show the text as model text.
+  'channel.post.requested': 'channel.post',
 };
 
 /** Capability that lets a plugin close an approval stage or end a job. Only the pipeline holds it by default. */

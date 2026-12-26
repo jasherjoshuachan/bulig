@@ -100,7 +100,7 @@ export interface Booted {
 export async function boot(
   fake: FakeTelegram,
   over: Partial<TelegramConfig> = {},
-  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean; extra?: Plugin[] } = {},
+  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean; extra?: Plugin[]; extraGrants?: Record<string, string[]> } = {},
 ): Promise<Booted> {
   const d = driver();
   const warnings: string[] = [];
@@ -111,7 +111,7 @@ export async function boot(
     dbPath,
     plugins: [d.plugin, plugin, ...(opts.extra ?? [])],
     enabled: ['driver', 'channel-telegram', ...(opts.extra ?? []).map((p) => p.manifest.name)],
-    grants: opts.grants === false ? {} : { 'channel-telegram': ['channel.send:telegram', 'approval.grant'], driver: ['jobs.write'] },
+    grants: opts.grants === false ? {} : { 'channel-telegram': ['channel.send:telegram', 'approval.grant'], driver: ['jobs.write'], ...opts.extraGrants },
     pluginConfig: {
       'channel-telegram': {
         tokenEnv: TOKEN_ENV,

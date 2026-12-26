@@ -1,6 +1,6 @@
 # Plugin SDK v1 (release candidate)
 
-This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.9`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
+This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.10`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
 
 The page is split by how much Bulig is willing to promise:
 
@@ -8,7 +8,7 @@ The page is split by how much Bulig is willing to promise:
 - **Experimental**: works today, written down here, and allowed to change in any minor release. Do not build a plugin that cannot survive a change to these.
 - **To remove**: exported today, wrong to keep. Gone or moved before 1.0.0 final.
 
-Eleven plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
+Twelve plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
 
 ## 1. Manifest
 
@@ -88,24 +88,24 @@ The scope helpers (`parseScopeBlock`, `normalizeScopeEntry`, `matchesScope`, `ma
 
 ## 4. How plugins reach the kernel today
 
-There is no other route than the context. A plugin can still import Node APIs, because it shares the process (ADR 0003 says so). The table is every context path the eleven plugins in the repo use.
+There is no other route than the context. A plugin can still import Node APIs, because it shares the process (ADR 0003 says so). The table is every context path the twelve plugins in the repo use.
 
 | Path | Used by | Status |
 |---|---|---|
-| `ctx.on` | all eleven | stable |
-| `ctx.emit` | all but pipeline-dev, which sends every event with `emitCommitted` | stable |
+| `ctx.on` | all but self-diagnosis | stable |
+| `ctx.emit` | all but pipeline-dev, which sends every event with `emitCommitted`, and self-diagnosis, which sends none | stable |
 | `ctx.emitCommitted` | pipeline-dev, channel-telegram (a deny from the host), worker-gateway | experimental |
 | `ctx.generation`, `Stage.claimGeneration` | pipeline-dev (resume), worker-gateway (fencing) | experimental |
 | `ctx.require` | channel-cli, channel-telegram, github, live-check, monitor (only when a check is an HTTP check), pipeline-dev, worker-claude-code, worker-gateway | stable |
 | `ctx.can` | channel-cli (`approval.grant`), memory (`memory.write`, `fs.export`), pipeline-dev (`memory.read`) | stable |
-| `ctx.jobs.get/list/stages` | channel-telegram, github, gate-promise, live-check, memory, monitor, pipeline-dev, worker-claude-code, worker-gateway | stable |
-| `ctx.jobs.create` | channel-telegram, channel-cli (through its `submit()`) | stable |
+| `ctx.jobs.get/list/stages` | channel-telegram, github, gate-promise, live-check, memory, monitor, pipeline-dev, self-diagnosis (`list` and `stages`), worker-claude-code, worker-gateway | stable |
+| `ctx.jobs.create` | channel-telegram, channel-cli (through its `submit()`), self-diagnosis | stable |
 | `ctx.jobs.setStatus` | pipeline-dev | stable |
 | `ctx.jobs.startStage/finishStage` | pipeline-dev, worker-gateway | experimental |
-| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job) | stable |
-| `ctx.state.list/delete` | memory, monitor, pipeline-dev (`delete` only) | experimental |
-| `ctx.log` | all but channel-cli and live-check | stable |
-| `ctx.config` | all but channel-cli | experimental |
+| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards), github (the git folder of each job's worktree), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job), self-diagnosis (when it last ran) | stable |
+| `ctx.state.list/delete` | github (`delete` only), memory, monitor, pipeline-dev (`delete` only) | experimental |
+| `ctx.log` | all but live-check | stable |
+| `ctx.config` | all twelve | experimental |
 | Direct `process.env` reads | channel-telegram, github and worker-gateway (a token, from a variable whose name comes from config), github, worker-claude-code and worker-gateway (the environment passed on to the processes they start; the workers pass only an allowlist), memory (`HOME`, to expand a leading `~` in `exportDir`) | not part of the SDK. Allowed, but a variable a plugin reads by name must get that name from config. Passing the environment on to a child process, and memory's `HOME`, are the exceptions in the repo today. |
 | Direct `fetch`, `child_process`, `fs`, `http` | channel-telegram, live-check and monitor (fetch), github and worker-claude-code (processes, files; worker-claude-code also opens one HTTP listener on 127.0.0.1 per Claude run, its credential proxy, which makes HTTPS requests to the model API with the login it holds, ADR 0017 point 6), worker-gateway (an HTTP listener, files, git), memory (writes its export files) | not part of the SDK. Covered by capability names the kernel does not enforce. See section 5 and the conformance limits. |
 
@@ -130,10 +130,11 @@ A capability is a name. The plugin lists it in `needs`, the config lists it unde
 | `memory.write` | memory | Change memory records: write lessons, add and remove a person's notes, count a recall, drop faded records. Without it memory still answers recalls but changes nothing: each add, remove or lesson is refused with `not-granted`. | Nothing. The memory plugin checks it on itself with `can()`. Experimental. Added with ADR 0016. |
 | `memory.read` | pipeline-dev | Ask memory for notes before the plan (`memory.recall.requested`). Without it pipeline-dev asks nothing and plans with no notes. | Nothing. pipeline-dev checks it on itself with `can()`. The emit is not gated, so any plugin that declares the event can ask. Experimental. Added with ADR 0016. |
 | `fs.export` | memory | Write the readable Markdown files under `exportDir`. | Nothing. Experimental. Added with ADR 0016. |
+| `channel.post` | no plugin here; packs (ADR 0021) | Emit `channel.post.requested`: put the plugin's own text in the chat that started a job. | The kernel. Experimental. Added in `1.0.0-rc.10` (ADR 0021). |
 
-Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. None of the names added with ADR 0016 (`memory.write`, `memory.read`, `fs.export`) is in `DEFAULT_EVENT_CAPABILITIES`. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
+Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The same goes for the fifth, `channel.post` (added in `1.0.0-rc.10`). The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. None of the names added with ADR 0016 (`memory.write`, `memory.read`, `fs.export`) is in `DEFAULT_EVENT_CAPABILITIES`. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
 
-`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested`, which is experimental like its capability. Anyone may subscribe to a gated event.
+`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`), `channel.post.requested` (`channel.post`, experimental, added in `1.0.0-rc.10`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested` and `channel.post.requested`, which are experimental like their capabilities. Anyone may subscribe to a gated event.
 
 ### Untrusted text (ADR 0017)
 
@@ -230,6 +231,16 @@ All **experimental**: one producer and one or two consumers each. The memory plu
 
 channel-telegram posts `monitor.changed` to its allowed chats. Nothing posts `memory.upkeep`, `monitor.stale` or `monitor.loop` yet.
 
+### Posts from a plugin (ADR 0021)
+
+| Event | Payload | Status |
+|---|---|---|
+| `channel.post.requested` (needs `channel.post`) | `{ text }`, and the event must carry the job's id | experimental. Added in `1.0.0-rc.10`. |
+
+The text is treated as model text, whoever wrote it. `channel-telegram` sends it only to the chat that started the job, and only while that chat is in `allowedChatIds`; `channel-cli` prints it for any job. Both name the sender as the kernel stamped it, put the text in the block marked as model text, blank what a card's screen blanks, and add a line when it holds something shaped like a credential. Telegram splits a long text into at most 3 messages, the terminal shows at most 60 lines, and both say when they cut it. A post with no job or no text, or in Telegram with no chat on record, is dropped with a warning that never quotes the text. Nothing answers the event, so a sender cannot tell whether it was shown. "No text" includes text of only spaces and invisible characters.
+
+**A pack gets less than this page says.** The CLI wraps the context of a plugin it loads as a pack (ADR 0021, Decision 5). Its manifest may emit only `worktree.requested`, `worktree.cleanup.requested`, `stage.requested`, `channel.post.requested` and events under its own name. Those four, and `jobs.create`, `setStatus`, `startStage` and `finishStage`, work only on jobs whose repository is in `packRepos`; `repoPath` and `cwd` in the payload must be that repository or in it; `stage.requested` must have `mode: "readonly"`; and an `approve-*` stage is never the pack's to open or close, with `jobs.write` or without. A refused call throws or rejects with `CapabilityDeniedError`, except an `emit` on a job the pack has not seen yet: that one is dropped and logged. Reading is not limited. It is a guard against mistakes: a pack shares the process and could go around it. The conformance suite does not apply it.
+
 ### Internal protocol (not for third parties yet)
 
 `worktree.requested`, `worktree.ready`, `worktree.failed`, `worktree.reset.requested`, `worktree.reset.done`, `worktree.reset.failed`, `worktree.cleanup.requested`, `worktree.cleaned`, `worktree.cleanup.failed`, `commit.requested`, `commit.done`, `commit.failed`, `sync.requested`, `sync.done`, `sync.failed`, `pipeline.failed`. All **experimental**. They are the private conversation between `pipeline-dev` and `github`. The payloads are in the plugins' tests; they are not frozen here. A second pipeline or a second git host would be the point to freeze them.
@@ -240,9 +251,10 @@ channel-telegram posts `monitor.changed` to its allowed chats. Nothing posts `me
 
 - The kernel loads a plugin whose `sdk` is in `SUPPORTED_SDK_MAJORS` (today `0` and `1`) and refuses any other with `SdkVersionMismatchError`.
 - A plugin written for major N keeps working on every release of major N, unchanged, without edits to its manifest.
-- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.9`). The minor and patch numbers are for humans and release notes; plugins never declare them.
+- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.10`). The minor and patch numbers are for humans and release notes; plugins never declare them.
 - A plugin that needs something added in a later minor checks for it at runtime, or says so in its own docs. There is no `sdkMin` field. Add one only if that turns out to hurt.
 - `1.0.0-rc.9` is a minor addition: `ctx.state.list` and `ctx.state.delete` (ADR 0016), both experimental. Adding a method breaks nobody, so no plugin changes. A plugin that must also run on an older kernel checks `typeof ctx.state.list === 'function'` first.
+- `1.0.0-rc.10` is a minor addition: the event `channel.post.requested` and the capability `channel.post` that gates it (ADR 0021), both experimental. A plugin that emitted an event of that name before now needs the capability; none in this repository did.
 
 A **breaking change** (needs major 2) is any of these, for something marked stable:
 
@@ -306,15 +318,15 @@ What it cannot see, so do not read a pass as more than it is:
 - **The capability to effect map is a convention.** `EFFECT_CAPABILITIES` says network is covered by `net.*` or `channel.send:*`, processes by `claude.run`, `git.*`, `gh.*` or `proc.*`, and file writes by `fs.*`, `git.*` or `gh.*`. It checks that a plugin declared something sensible, not that the name means what it says. The kernel still does not enforce those names (section 5).
 - **It is not a security boundary.** A plugin that wants to hide an effect can. The suite catches mistakes.
 
-## 10. Results for the eleven plugins in the repo
+## 10. Results for the twelve plugins in the repo
 
-All eleven pass every rule. Each has a `test/conformance.test.ts` that lists the scenarios it used, and the notes it prints say which declared emits no scenario reached. The only item the suite raised during the port was `gate-promise`, which declares `stage.completed` and `stage.checked` but subscribes to one of them depending on `input`. That is correct for a setting that picks one, so the rule was written against the union of subscriptions over the scenarios, and `gate-promise`'s tests cover both settings.
+All twelve pass every rule. Each has a `test/conformance.test.ts` that lists the scenarios it used, and the notes it prints say which declared emits no scenario reached. The only item the suite raised during the port was `gate-promise`, which declares `stage.completed` and `stage.checked` but subscribes to one of them depending on `input`. That is correct for a setting that picks one, so the rule was written against the union of subscriptions over the scenarios, and `gate-promise`'s tests cover both settings.
 
 ## 11. Not ready to freeze
 
 Said plainly, so v1 is not read as more than it is:
 
-- **Capability enforcement** beyond `approval.grant`, `merge.request`, `revert.request` and `jobs.write`. Everything else is a name checked by the plugin on itself.
+- **Capability enforcement** beyond `approval.grant`, `merge.request`, `revert.request`, `channel.post` and `jobs.write`. Everything else is a name checked by the plugin on itself.
 - **Plugin isolation.** Plugins share the process and the database file. The suite checks behaviour, it does not contain it.
 - **Config.** No schema in the manifest. Validation is per plugin and untested by the kernel.
 - **The pipeline and github conversation** (`worktree.*`, `commit.*`, `sync.*`, `pr.requested`, `checks.*`, `merge.requested`, `deploy.*`, `live.*`, `revert.*`). One producer, one consumer.

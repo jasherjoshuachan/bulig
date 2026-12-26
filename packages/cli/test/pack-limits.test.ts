@@ -2,6 +2,7 @@ import type { Plugin, PluginContext } from '@bulig/plugin-sdk';
 import channelCli from '@bulig/channel-cli';
 import telegram from '@bulig/channel-telegram';
 import monitor from '@bulig/monitor';
+import selfDiagnosis from '@bulig/self-diagnosis';
 import gateway from '@bulig/worker-gateway';
 import { describe, expect, it } from 'vitest';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, openApproval, settle, types } from '../../../plugins/pipeline-dev/test/harness.ts';
@@ -85,7 +86,7 @@ describe('the events of a pack', () => {
   });
   it('EVENT_WORDS has the first word of every event a shipped plugin says or hears, so no pack name can stand for one', () => {
     const words = new Set<string>();
-    for (const p of [...CORE_PLUGINS, gateway, monitor, telegram, channelCli]) for (const t of [...(p.manifest.emits ?? []), ...(p.manifest.subscribes ?? [])]) words.add(t.split('.')[0]!);
+    for (const p of [...CORE_PLUGINS, gateway, monitor, telegram, channelCli, selfDiagnosis]) for (const t of [...(p.manifest.emits ?? []), ...(p.manifest.subscribes ?? [])]) words.add(t.split('.')[0]!);
     expect([...words].filter((x) => x !== '*' && !EVENT_WORDS.includes(x))).toEqual([]);
   });
 
@@ -121,10 +122,25 @@ describe('the events of a pack', () => {
     const stage = good(mine.id)[2]![1];
     for (const mode of ['edit', undefined]) expect(() => w.pack.emit('stage.requested', { ...stage, mode }, mine.id)).toThrow(/not "readonly"/);
     for (const cwd of [OTHER, `${MINE}/../app`, '/ops-evil', '.', undefined]) expect(() => w.pack.emit('stage.requested', { ...stage, cwd }, mine.id), String(cwd)).toThrow(/outside the job's repository/);
-    for (const t of ['worktree.requested', 'worktree.cleanup.requested']) for (const repoPath of [OTHER, undefined]) expect(() => w.pack.emit(t, { repoPath, branch: 'main' }, mine.id)).toThrow(/not the job's repository/);
+    for (const t of ['worktree.requested', 'worktree.cleanup.requested']) for (const repoPath of [OTHER, '~/../../ops', undefined]) expect(() => w.pack.emit(t, { repoPath, branch: 'main' }, mine.id)).toThrow(/not the job's repository/);
     expect(() => w.pack.emit('commit.requested', {}, mine.id)).toThrow(/did not declare/);
     await settle(w.k);
     expect([await types(w.k, mine.id), await types(w.k, dev.id)]).toEqual(before);
+  });
+
+  it('are refused at once on a job it knows, while another call still waits', async () => {
+    const w = await world();
+    const mine = await w.pack.jobs.create({ repo: MINE, title: 't' });
+    const dev = await w.k.jobs.create({ repo: OTHER, title: 'dev' });
+    await w.pack.jobs.get(dev.id);
+    const open = w.pack.jobs.setStatus(mine.id, 'running');
+    expect(() => w.pack.emit('channel.post.requested', { text: 'x' }, dev.id)).toThrow(/packRepos/);
+    expect(() => w.pack.emit('worktree.requested', { repoPath: OTHER, branch: 'b' }, mine.id)).toThrow(/not the job's repository/);
+    w.pack.emit('channel.post.requested', { text: 'after the status' }, mine.id);
+    await open;
+    await settle(w.k);
+    expect((await types(w.k, mine.id)).slice(-2)).toEqual(['job.status', 'channel.post.requested']);
+    expect(w.errors).toEqual([]);
   });
 
   it('keep their order when the job must be looked up first, and a refused one is logged by pack name', async () => {

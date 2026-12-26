@@ -8,7 +8,7 @@ The page is split by how much Bulig is willing to promise:
 - **Experimental**: works today, written down here, and allowed to change in any minor release. Do not build a plugin that cannot survive a change to these.
 - **To remove**: exported today, wrong to keep. Gone or moved before 1.0.0 final.
 
-Eleven plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
+Twelve plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
 
 ## 1. Manifest
 
@@ -92,17 +92,17 @@ There is no other route than the context. A plugin can still import Node APIs, b
 
 | Path | Used by | Status |
 |---|---|---|
-| `ctx.on` | all twelve | stable |
-| `ctx.emit` | all but pipeline-dev, which sends every event with `emitCommitted` | stable |
+| `ctx.on` | all but self-diagnosis | stable |
+| `ctx.emit` | all but pipeline-dev, which sends every event with `emitCommitted`, and self-diagnosis, which sends none | stable |
 | `ctx.emitCommitted` | pipeline-dev, channel-telegram (a deny from the host), worker-gateway | experimental |
 | `ctx.generation`, `Stage.claimGeneration` | pipeline-dev (resume), worker-gateway (fencing) | experimental |
 | `ctx.require` | channel-cli, channel-telegram, github, live-check, monitor (only when a check is an HTTP check), pipeline-dev, worker-claude-code, worker-gateway | stable |
 | `ctx.can` | channel-cli (`approval.grant`), memory (`memory.write`, `fs.export`), pipeline-dev (`memory.read`) | stable |
-| `ctx.jobs.get/list/stages` | channel-telegram, github, gate-promise, live-check, memory, monitor, pipeline-dev, worker-claude-code, worker-gateway | stable |
-| `ctx.jobs.create` | channel-telegram, channel-cli (through its `submit()`) | stable |
+| `ctx.jobs.get/list/stages` | channel-telegram, github, gate-promise, live-check, memory, monitor, pipeline-dev, self-diagnosis (`list` and `stages`), worker-claude-code, worker-gateway | stable |
+| `ctx.jobs.create` | channel-telegram, channel-cli (through its `submit()`), self-diagnosis | stable |
 | `ctx.jobs.setStatus` | pipeline-dev | stable |
 | `ctx.jobs.startStage/finishStage` | pipeline-dev, worker-gateway | experimental |
-| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job) | stable |
+| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job), self-diagnosis (when it last ran) | stable |
 | `ctx.state.list/delete` | memory, monitor, pipeline-dev (`delete` only) | experimental |
 | `ctx.log` | all but channel-cli and live-check | stable |
 | `ctx.config` | all but channel-cli | experimental |

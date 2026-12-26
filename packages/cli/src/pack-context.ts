@@ -25,8 +25,9 @@ export const forbiddenEmits = (name: string, emits: readonly string[]): string[]
  * The context a pack gets, and `settled`, which resolves when everything it asked for so far was passed on or refused.
  *
  * Which repo a job is on can take a read. So emits and job writes go through one chain and reach the kernel in the order the pack made them;
- * the chain waits for the call, not for its work. When nothing waits and the job is known, an emit goes straight through and a refusal is
- * thrown at once. Otherwise a refused `emit` is logged with the pack's name, since its caller is gone. The rest of the calls reject.
+ * the chain waits for the call, not for its work. When nothing waits and the job is known, an emit goes straight through. A refusal on a
+ * known job is thrown at once, waiting or not. On a job that must be looked up, a refused `emit` is logged with the pack's name, since its
+ * caller is gone. The rest of the calls reject.
  */
 export function packContext(name: string, emits: readonly string[], ctx: PluginContext, repos: readonly string[], home: string): { ctx: PluginContext; settled: () => Promise<unknown> } {
   const no = (what: string): never => {
@@ -57,7 +58,7 @@ export function packContext(name: string, emits: readonly string[], ctx: PluginC
   const judge = (type: string, payload: unknown, jobId: string, repo: string): void => {
     assertPackRepo(repo, `emit "${type}" on job ${jobId}`);
     const p = (payload ?? {}) as { repoPath?: unknown; cwd?: unknown };
-    if (type.startsWith('worktree.') && (typeof p.repoPath !== 'string' || repoPath(p.repoPath, home) !== repoPath(repo, home))) no(`emit "${type}" with a repoPath that is not the job's repository`);
+    if (type.startsWith('worktree.') && (typeof p.repoPath !== 'string' || !isAbsolute(p.repoPath) || repoPath(p.repoPath, home) !== repoPath(repo, home))) no(`emit "${type}" with a repoPath that is not the job's repository`);
     if (type === 'stage.requested' && (typeof p.cwd !== 'string' || !isAbsolute(p.cwd) || !within(repoPath(repo, home), resolve(p.cwd)))) no(`run a stage in a folder outside the job's repository`);
   };
 
@@ -86,11 +87,10 @@ export function packContext(name: string, emits: readonly string[], ctx: PluginC
     const c = checked(type, raw, jobId);
     const id = c.jobId;
     const known = id === undefined ? undefined : jobs.get(id);
-    if (waiting === 0 && (id === undefined || known !== undefined)) {
-      if (id !== undefined) judge(type, c.payload, id, known!);
-      return { now: pass(c.payload) };
-    }
-    return { later: inTurn(async () => id !== undefined && judge(type, c.payload, id, await repoOf(id)), () => pass(c.payload)) };
+    if (id !== undefined && known !== undefined) judge(type, c.payload, id, known);
+    const lookUp = id !== undefined && known === undefined;
+    if (waiting === 0 && !lookUp) return { now: pass(c.payload) };
+    return { later: inTurn(async () => lookUp && judge(type, c.payload, id, await repoOf(id)), () => pass(c.payload)) };
   };
 
   return {

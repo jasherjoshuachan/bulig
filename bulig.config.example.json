@@ -60,6 +60,12 @@
         { "type": "error", "name": "failing-stages", "failures": 3, "windowMin": 60, "everyMin": 1 }
       ]
     },
+    "self-diagnosis": {
+      "repo": "~/Projects/bulig",
+      "minJobs": 3,
+      "windowDays": 14,
+      "quietDays": 30
+    },
     "pipeline-dev": {
       "models": { "strong": "opus", "standard": "sonnet" },
       "maxBuildAttempts": 2,

@@ -504,6 +504,22 @@ describe('worktrees are removed when a job ends without merging', () => {
     expect(cleanups(second)).toHaveLength(0);
   });
 
+  it('a draft stops at its PR, asks for no merge, and leaves no worktree behind', async () => {
+    const r = rig();
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k, '[draft] Add multiply');
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect((await r.k.jobs.get(job.id))!.status).toBe('done');
+    expect(r.github.filter((g) => g.type === 'pr.requested')).toHaveLength(1);
+    expect(r.github.filter((g) => g.type === 'merge.requested')).toHaveLength(0);
+    expect((await r.k.jobs.stages(job.id)).some((s) => s.name === 'approve-merge' || s.name === 'merge')).toBe(false);
+    const worktree = r.github.find((g) => g.type === 'worktree.requested')!.payload as { branch: string };
+    expect(cleanups(r)).toEqual([{ type: 'worktree.cleanup.requested', payload: { repoPath: '/repo', branch: worktree.branch } }]);
+  });
+
   it('a merged job is not cleaned up here (the merge already removed its worktree), and a job with no worktree has nothing to remove', async () => {
     const done = rig();
     await done.k.start();

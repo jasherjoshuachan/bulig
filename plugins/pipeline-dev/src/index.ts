@@ -5,7 +5,7 @@ import { renderPrompt } from './prompts.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
-import { clipText } from '@bulig/text';
+import { clipText, isDraftTitle } from '@bulig/text';
 import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
@@ -234,6 +234,9 @@ export default definePlugin({
     };
     const withEvidence = (block: string, text: string) => (block ? `${block}\n\n${text}` : text);
 
+    /** A merge removes the worktree itself. These jobs ended without one: failed, cancelled, or a draft that stopped at its PR (ADR 0019). */
+    const endedUnmerged = (job: Pick<Job, 'status' | 'title'>): boolean => job.status === 'failed' || job.status === 'cancelled' || (job.status === 'done' && isDraftTitle(job.title));
+
     /** Jobs whose worktree cleanup was already asked for, so it is asked for once. */
     const cleanupAsked = new Set<string>();
 
@@ -245,7 +248,7 @@ export default definePlugin({
     async function cleanupIfIdle(jobId: string): Promise<void> {
       if (cleanupAsked.has(jobId)) return;
       const job = await ctx.jobs.get(jobId);
-      if (!job || (job.status !== 'failed' && job.status !== 'cancelled')) return;
+      if (!job || !endedUnmerged(job)) return;
       const stages = await ctx.jobs.stages(jobId);
       // A stage waiting for a person, or for the PR's checks, has no process behind it that writes here, so it does not hold the cleanup up.
       if (stages.some((s) => s.status === 'running' && !idleWhileRunning(s.name))) return;
@@ -666,7 +669,7 @@ export default definePlugin({
         if (cfg.resume === false) return;
         for (const job of await ctx.jobs.list()) {
           if (Array.isArray(cfg.resume) && !cfg.resume.includes(job.id)) continue;
-          if (job.status === 'failed' || job.status === 'cancelled') {
+          if (endedUnmerged(job)) {
             // The job ended while a stage was running and the process died before the stage closed. Close it, and
             // the cleanup that was waiting for it can go ahead.
             await attempt(job.id, async () => {
@@ -770,7 +773,7 @@ export default definePlugin({
     // The job ended. If nothing is running for it, clean up now; otherwise the last stage to close does it.
     ctx.on('job.status', (e) => {
       const to = (e.payload as { to?: string } | null)?.to;
-      if (!e.jobId || (to !== 'failed' && to !== 'cancelled')) return;
+      if (!e.jobId || (to !== 'done' && to !== 'failed' && to !== 'cancelled')) return;
       return guard(e.jobId, () => cleanupIfIdle(e.jobId!));
     });
 

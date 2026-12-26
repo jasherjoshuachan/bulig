@@ -190,3 +190,10 @@ export function parseVerdict(text: string): 'PASS' | 'FAIL' | undefined {
   if (said === 'PASS' && (!/VERDICT:\s*PASS\b/i.test(lines[at]!) || /^[\s*_`#-]*>/.test(line) || saysFail(line))) return undefined;
   return said as 'PASS' | 'FAIL' | undefined;
 }
+
+/**
+ * A job whose title starts with this stops at its pull request: the pipeline builds, tests and reviews it as usual, opens the PR, waits
+ * for its checks, and ends. It never asks for the merge (ADR 0019). The mark can only take power away, so it does not matter who wrote it.
+ */
+export const DRAFT_PREFIX = '[draft]';
+export const isDraftTitle = (title: string): boolean => title.trimStart().toLowerCase().startsWith(DRAFT_PREFIX);

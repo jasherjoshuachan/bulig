@@ -59,6 +59,9 @@ importers:
       '@bulig/secret-scan':
         specifier: workspace:*
         version: link:../secret-scan
+      '@bulig/self-diagnosis':
+        specifier: workspace:*
+        version: link:../../plugins/self-diagnosis
       '@bulig/text':
         specifier: workspace:*
         version: link:../text
@@ -301,6 +304,19 @@ importers:
       '@bulig/memory':
         specifier: workspace:*
         version: link:../memory
+
+  plugins/self-diagnosis:
+    dependencies:
+      '@bulig/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@bulig/text':
+        specifier: workspace:*
+        version: link:../../packages/text
+    devDependencies:
+      '@bulig/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
   plugins/worker-claude-code:
     dependencies:

@@ -92,6 +92,12 @@ export function reviewedAtHead(stages: readonly Stage[]): boolean {
   );
 }
 
+/**
+ * The PR was merged, but not at the approved commit (someone merged it on GitHub). The github plugin reports that as a failed merge, and its
+ * sentence is all the record has.
+ */
+const mergedElsewhere = (s: Stage) => s.name === 'merge' && s.status === 'failed' && /was merged at \S+, not the approved/.test(String(out(s).error ?? ''));
+
 const TERMINAL = new Set<Job['status']>(['done', 'failed', 'cancelled']);
 const share = (n: number, of: number) => `${n} of ${of}`;
 
@@ -117,15 +123,17 @@ export function buildScorecard(input: { jobs: readonly Job[]; stages: ReadonlyMa
   const ended = recent.filter((j) => !isSynthetic(j));
   const all = ended.flatMap(ofJob);
 
-  const merged = ended.filter((j) => ofJob(j).some((s) => s.name === 'merge' && s.status === 'passed'));
-  const reviewed = merged.filter((j) => reviewedAtHead(ofJob(j))).length;
+  const merged = ended.filter((j) => ofJob(j).some((s) => (s.name === 'merge' && s.status === 'passed') || mergedElsewhere(s)));
+  const reviewed = merged.filter((j) => !ofJob(j).some(mergedElsewhere) && reviewedAtHead(ofJob(j))).length;
 
   const prsOf = (j: Job) => new Set(ofJob(j).filter((s) => s.name === 'pr' && s.status === 'passed').map((s) => out(s).number)).size;
   const withPr = ended.filter((j) => prsOf(j) > 0);
   const doubled = withPr.filter((j) => prsOf(j) > 1).length;
 
   // A stage whose worker or kernel died is closed as interrupted and run again. It was picked up when a later try of the same stage exists.
-  const cut = ended.flatMap((j) => ofJob(j).flatMap((s, i, list) => (out(s).interrupted === true ? [list.slice(i + 1).some((x) => x.name === s.name && out(x).interrupted !== true)] : [])));
+  // Jobs still open count here: a stage that was cut off and never picked up is what keeps a job open.
+  const open = jobs.filter((j) => !TERMINAL.has(j.status) && !isSynthetic(j) && ofJob(j).some((s) => out(s).interrupted === true && inside(s.endedAt ?? s.startedAt)));
+  const cut = [...ended, ...open].flatMap((j) => ofJob(j).flatMap((s, i, list) => (out(s).interrupted === true ? [list.slice(i + 1).some((x) => x.name === s.name && out(x).interrupted !== true)] : [])));
   const pickedUp = cut.filter(Boolean).length;
 
   const synthetic = new Set(jobs.filter(isSynthetic).map((j) => j.id));
@@ -133,7 +141,9 @@ export function buildScorecard(input: { jobs: readonly Job[]; stages: ReadonlyMa
   const verdicts = window.map(verdictOf).filter((v) => v !== undefined);
   // A mark may be made long after the warning, so every mark in the log counts, not only the window's.
   const wrong = new Set(events.filter((e) => e.type === WARNING_FALSE).map((e) => asRecord(e.payload).target));
-  const unbacked = verdicts.filter((v) => v.warned && !v.blocked && !wrong.has(v.eventId)).length;
+  const found = verdicts.filter((v) => v.warned && !wrong.has(v.eventId));
+  const stopped = found.filter((v) => v.blocked).length;
+  const unbacked = found.length - stopped;
 
   const kindsOf = (e: BuligEvent) => asRecord(asRecord(e.payload).screen).kinds;
   // Each door records its own hit, so one secret that two doors stopped counts twice.
@@ -161,9 +171,10 @@ export function buildScorecard(input: { jobs: readonly Job[]; stages: ReadonlyMa
     jobs: { ended: ended.length, done: count('done'), failed: count('failed'), cancelled: count('cancelled'), synthetic: recent.length - ended.length },
     rows: [
       judged('reviewed', 'Merged changes that passed review at the exact commit merged', share(reviewed, merged.length), 'all', merged.length - reviewed, merged.length),
-      judged('claims', 'Gate checks that found a claim or promise the record does not back', share(unbacked, verdicts.length), '0', unbacked, verdicts.length),
-      judged('one-pr', 'Jobs that opened more than one pull request', share(doubled, withPr.length), '0', doubled, withPr.length),
+      judged('claims', 'Gate checks that let through a claim or promise the record does not back', share(unbacked, verdicts.length), '0', unbacked, verdicts.length),
+      judged('one-pr', 'Jobs that opened more than one pull request for their change', share(doubled, withPr.length), '0', doubled, withPr.length),
       judged('recovered', 'Stages cut off by a crash or restart that were picked up again', share(pickedUp, cut.length), 'all', cut.length - pickedUp, cut.length),
+      info('stopped', 'Gate checks that stopped a stage for such a claim or promise', share(stopped, verdicts.length), verdicts.length),
       { id: 'canaries', label: 'Times a door stopped a planted secret', value: String(canaries), mark: 'info' },
       info('done', 'Jobs that ended done', share(count('done'), ended.length), ended.length),
       info('first-try', 'Model stages that passed on the first try', share(firstPassed, firsts.length), firsts.length),

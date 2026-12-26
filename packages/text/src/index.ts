@@ -147,6 +147,26 @@ export function quoteLines(text: string, prefix: string, maxLines: number, maxCh
   return { lines: kept, cut: all.length - kept.length };
 }
 
+/**
+ * `text` with every line longer than `n` characters broken into several, at a space when there is one in the second half of the line.
+ * `quoteLines` cuts a long line; this is for text a person has to read whole, such as a draft whose paragraphs are one line each.
+ */
+export function wrapLines(text: string, n: number): string {
+  const out: string[] = [];
+  for (const whole of cleanLines(String(text ?? '')).split('\n')) {
+    let line = whole;
+    while (line.length > n) {
+      const head = clipText(line, n) || line.slice(0, 2);
+      const space = head.lastIndexOf(' ');
+      const at = space > n / 2 ? space : head.length;
+      out.push(line.slice(0, at));
+      line = line.slice(at).trimStart();
+    }
+    if (line || !whole) out.push(line);
+  }
+  return out.join('\n');
+}
+
 /** The word VERDICT on its own, in any case, and one used as a label (a colon after it, Markdown marks between allowed). */
 const VERDICT_WORD = /(?<![\p{L}\p{N}])verdict(?![\p{L}\p{N}])/iu;
 const VERDICT_LABEL = /(?<![\p{L}\p{N}])verdict[ \t*_`]*[:\uff1a]/iu;

@@ -402,6 +402,32 @@ The VPS record already holds rows (the earlier copy in step 8, the synthetic job
 
 To undo: stop the units, remove `channel-telegram` from `enabled`, and start the Mac serve again (`launchctl bootstrap ...`). The Mac's SQLite file is still the copy it was before the move, so going back loses anything done on the VPS since cutover; decide that first. To go back to the old VPS record as well, swap the names back (`bulig` to another name, `bulig_precut` to `bulig`) with the units stopped.
 
+## Packs (ADR 0021)
+
+A pack is a private plugin in a folder of its own. A release does not carry it and does not touch it. It is code that runs in the kernel, so read it before you copy it.
+
+**Put one on the server.** `my-pack` stands for its name.
+
+1. Copy it to a folder next to the live one. No `.git`, no tests with real text, no secrets:
+   ```bash
+   ssh bulig-host 'install -d -o root -g bulig -m 0750 /opt/bulig-packs'
+   rsync -rlz --delete --exclude .git --exclude node_modules ./my-pack/ bulig-host:/opt/bulig-packs/my-pack.new/
+   ```
+2. Give it to root, readable by the kernel's group, and swap it in:
+   ```bash
+   ssh bulig-host 'cd /opt/bulig-packs && chown -R -h root:bulig my-pack.new && find my-pack.new -type d -exec chmod 0750 {} + && find my-pack.new -type f -exec chmod 0640 {} + && rm -rf my-pack.old && { [ ! -e my-pack ] || mv my-pack my-pack.old; } && mv my-pack.new my-pack'
+   ```
+   If the pack imports values from the SDK (not only types), it needs a link: `node_modules/@bulig/plugin-sdk` to `/opt/bulig/current/packages/plugin-sdk`. Make it on the server before the `chown`. The `rsync` above leaves `node_modules` out.
+3. End or cancel any dev job still open on the pack's repository. Once the repository is in `packRepos` the dev pipeline does not touch it again.
+4. In `/etc/bulig/config.json` (root, 0600; keep a copy of the old file) add the name and path to `packs`, the name to `enabled`, its `grants` (`channel.post`, `jobs.write` and no more than it needs), its `pluginConfig`, the repository to `pluginConfig["pipeline-dev"].packRepos` and an alias for it to `pluginConfig["channel-telegram"].repos`.
+5. `systemctl restart bulig`, then `health.sh`. If the kernel does not come up, the journal has a line that starts with `pack "my-pack"` and says what is wrong.
+
+**Why not readable by everyone.** A pack is there because it is private: its prompts and rules are not for the other users on the host, and `bulig-worker`, which runs Claude, is one of them. Only the kernel reads a pack, so only its group may.
+
+**Take one out.** Take the name out of `enabled` and restart. Keep the path under `packs` if you like, but **leave the repository in `packRepos` until its jobs are ended**: without it, the next start resumes them as dev jobs. While no pack is enabled `serve` warns at start that nothing takes those jobs. To go back to the pack's last version, swap `my-pack.old` in and restart.
+
+**Before rolling Bulig back to a release from before packs,** take the pack out of `enabled`. That release does not know the name and refuses to start. It does not know `packRepos` either, so end the pack's jobs first.
+
 ## Rollback
 
 - **A bad release.** `release-remote.sh` already rolls back by itself when the health check fails (links, units). To go back by hand:

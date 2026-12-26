@@ -1,6 +1,6 @@
 # Plugin SDK v1 (release candidate)
 
-This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.9`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
+This is the contract between the kernel and a plugin. `@bulig/plugin-sdk` is version `1.0.0-rc.10`. A manifest that sets `"sdk": "1"` is promising to follow this page, and the kernel promises to keep honouring it.
 
 The page is split by how much Bulig is willing to promise:
 
@@ -130,10 +130,11 @@ A capability is a name. The plugin lists it in `needs`, the config lists it unde
 | `memory.write` | memory | Change memory records: write lessons, add and remove a person's notes, count a recall, drop faded records. Without it memory still answers recalls but changes nothing: each add, remove or lesson is refused with `not-granted`. | Nothing. The memory plugin checks it on itself with `can()`. Experimental. Added with ADR 0016. |
 | `memory.read` | pipeline-dev | Ask memory for notes before the plan (`memory.recall.requested`). Without it pipeline-dev asks nothing and plans with no notes. | Nothing. pipeline-dev checks it on itself with `can()`. The emit is not gated, so any plugin that declares the event can ask. Experimental. Added with ADR 0016. |
 | `fs.export` | memory | Write the readable Markdown files under `exportDir`. | Nothing. Experimental. Added with ADR 0016. |
+| `channel.post` | no plugin here; packs (ADR 0021) | Emit `channel.post.requested`: put the plugin's own text in the chat that started a job. | The kernel. Experimental. Added in `1.0.0-rc.10` (ADR 0021). |
 
-Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. None of the names added with ADR 0016 (`memory.write`, `memory.read`, `fs.export`) is in `DEFAULT_EVENT_CAPABILITIES`. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
+Three of the capabilities the kernel enforces are frozen: `approval.grant`, `merge.request` and `jobs.write`. The fourth, `revert.request` (added in `1.0.0-rc.8`), is enforced by the kernel from the day it ships but stays experimental until the 1.0.0 freeze: its name and the event it gates may still change. The same goes for the fifth, `channel.post` (added in `1.0.0-rc.10`). The other names are conventions with no teeth, so they are experimental: they may be renamed, merged or split once something enforces them. None of the names added with ADR 0016 (`memory.write`, `memory.read`, `fs.export`) is in `DEFAULT_EVENT_CAPABILITIES`. A new capability is a minor change. A plugin must not assume a capability it did not declare is absent from the name space.
 
-`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested`, which is experimental like its capability. Anyone may subscribe to a gated event.
+`DEFAULT_EVENT_CAPABILITIES` lists the gated event types: `approval.granted` and `approval.denied` (`approval.grant`), `cancel.requested` (`approval.grant`), `merge.requested` (`merge.request`), `revert.requested` (`revert.request`, experimental, added in `1.0.0-rc.8`), `channel.post.requested` (`channel.post`, experimental, added in `1.0.0-rc.10`). The config key `eventCapabilities` adds or overrides entries. The map's default entries are stable, except `revert.requested` and `channel.post.requested`, which are experimental like their capabilities. Anyone may subscribe to a gated event.
 
 ### Untrusted text (ADR 0017)
 
@@ -230,6 +231,14 @@ All **experimental**: one producer and one or two consumers each. The memory plu
 
 channel-telegram posts `monitor.changed` to its allowed chats. Nothing posts `memory.upkeep`, `monitor.stale` or `monitor.loop` yet.
 
+### Posts from a plugin (ADR 0021)
+
+| Event | Payload | Status |
+|---|---|---|
+| `channel.post.requested` (needs `channel.post`) | `{ text }`, and the event must carry the job's id | experimental. Added in `1.0.0-rc.10`. |
+
+The text is treated as model text, whoever wrote it. `channel-telegram` sends it only to the chat that started the job, and only while that chat is in `allowedChatIds`; `channel-cli` prints it for any job. Both name the sender as the kernel stamped it, put the text in the block marked as model text, blank what a card's screen blanks, and add a line when it holds something shaped like a credential. Telegram splits a long text into at most 3 messages, the terminal shows at most 60 lines, and both say when they cut it. A post with no job or no text, or in Telegram with no chat on record, is dropped with a warning that never quotes the text. Nothing answers the event, so a sender cannot tell whether it was shown.
+
 ### Internal protocol (not for third parties yet)
 
 `worktree.requested`, `worktree.ready`, `worktree.failed`, `worktree.reset.requested`, `worktree.reset.done`, `worktree.reset.failed`, `worktree.cleanup.requested`, `worktree.cleaned`, `worktree.cleanup.failed`, `commit.requested`, `commit.done`, `commit.failed`, `sync.requested`, `sync.done`, `sync.failed`, `pipeline.failed`. All **experimental**. They are the private conversation between `pipeline-dev` and `github`. The payloads are in the plugins' tests; they are not frozen here. A second pipeline or a second git host would be the point to freeze them.
@@ -240,9 +249,10 @@ channel-telegram posts `monitor.changed` to its allowed chats. Nothing posts `me
 
 - The kernel loads a plugin whose `sdk` is in `SUPPORTED_SDK_MAJORS` (today `0` and `1`) and refuses any other with `SdkVersionMismatchError`.
 - A plugin written for major N keeps working on every release of major N, unchanged, without edits to its manifest.
-- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.9`). The minor and patch numbers are for humans and release notes; plugins never declare them.
+- The package version of `@bulig/plugin-sdk` is full semver (`1.0.0-rc.10`). The minor and patch numbers are for humans and release notes; plugins never declare them.
 - A plugin that needs something added in a later minor checks for it at runtime, or says so in its own docs. There is no `sdkMin` field. Add one only if that turns out to hurt.
 - `1.0.0-rc.9` is a minor addition: `ctx.state.list` and `ctx.state.delete` (ADR 0016), both experimental. Adding a method breaks nobody, so no plugin changes. A plugin that must also run on an older kernel checks `typeof ctx.state.list === 'function'` first.
+- `1.0.0-rc.10` is a minor addition: the event `channel.post.requested` and the capability `channel.post` that gates it (ADR 0021), both experimental. A plugin that emitted an event of that name before now needs the capability; none in this repository did.
 
 A **breaking change** (needs major 2) is any of these, for something marked stable:
 
@@ -314,7 +324,7 @@ All eleven pass every rule. Each has a `test/conformance.test.ts` that lists the
 
 Said plainly, so v1 is not read as more than it is:
 
-- **Capability enforcement** beyond `approval.grant`, `merge.request`, `revert.request` and `jobs.write`. Everything else is a name checked by the plugin on itself.
+- **Capability enforcement** beyond `approval.grant`, `merge.request`, `revert.request`, `channel.post` and `jobs.write`. Everything else is a name checked by the plugin on itself.
 - **Plugin isolation.** Plugins share the process and the database file. The suite checks behaviour, it does not contain it.
 - **Config.** No schema in the manifest. Validation is per plugin and untested by the kernel.
 - **The pipeline and github conversation** (`worktree.*`, `commit.*`, `sync.*`, `pr.requested`, `checks.*`, `merge.requested`, `deploy.*`, `live.*`, `revert.*`). One producer, one consumer.

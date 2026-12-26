@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
-import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, flatLine, quoteLines } from '@bulig/text';
+import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, findSecrets, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
+import { clipText, flatLine, quoteLines, wrapLines } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
 
@@ -34,6 +34,9 @@ export const MODEL_OPEN = 'text from the model, not checked by Bulig (every line
 export const MODEL_CLOSE = 'end of the model text';
 /** The most lines of model text a terminal card shows. What Bulig vouches for comes after them and is never cut. */
 export const MAX_MODEL_LINES = 14;
+/** The most lines of a plugin's own text (ADR 0021). More than a card: the text is what the person asked for, not a summary of it. */
+export const MAX_POST_LINES = 60;
+const POST_EVENT = 'channel.post.requested';
 
 const short = (id?: string) => (id ?? '--------').slice(0, 8);
 const one = (s: unknown, n = 160) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
@@ -129,6 +132,20 @@ export function format(e: BuligEvent): string[] | undefined {
       head.push(`${tag}   deny:    bulig deny ${id} ${p.stageId}`);
       return head;
     }
+    case POST_EVENT: {
+      // A plugin's own text (ADR 0021), in the same marked block as a card's. A long line is broken and not cut: a person copies from here.
+      if (!e.jobId || typeof p.text !== 'string' || !p.text.trim()) return undefined;
+      const text = quoteLines(wrapLines(p.text, 160), `${tag}   | `, MAX_POST_LINES, 160);
+      const kinds = findSecrets(p.text);
+      return [
+        `${tag} message from ${one(e.source, 64)}`,
+        `${tag}   ${MODEL_OPEN}`,
+        ...text.lines,
+        `${tag}   ${MODEL_CLOSE}`,
+        ...(text.cut > 0 ? [`${tag}   Bulig cut the text here: ${text.cut} more lines`] : []),
+        ...(kinds.length ? [`${tag}   SCREEN: the text holds something shaped like a credential (${kinds.join(', ')}); look before you use it`] : []),
+      ];
+    }
     default:
       return undefined;
   }
@@ -175,6 +192,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
         'worktree.ready',
         'worktree.failed',
         'plugin.error',
+        POST_EVENT,
       ],
       emits: ['approval.granted', 'approval.denied', 'output.screened'],
       needs: ['channel.send:terminal', 'approval.grant'],
@@ -256,6 +274,11 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       ]) {
         c.on(pattern, show);
       }
+      c.on(POST_EVENT, (e) => {
+        const text = (e.payload as { text?: unknown } | null)?.text;
+        if (!e.jobId || typeof text !== 'string' || !text.trim()) return void c.log.warn(`channel-cli: dropped a post from ${e.source}: it names no job, or has no text`);
+        show(e);
+      });
     },
   });
 

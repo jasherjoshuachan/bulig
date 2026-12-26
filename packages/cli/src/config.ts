@@ -46,6 +46,7 @@ const ConfigSchema = z.object({
   grants: z.record(z.string(), z.array(z.string())).optional(),
   pluginConfig: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   eventCapabilities: z.record(z.string(), z.string()).optional(),
+  packs: z.record(z.string(), z.string()).optional(),
 });
 
 export interface BuligConfig {
@@ -57,6 +58,8 @@ export interface BuligConfig {
   pluginConfig: Record<string, Record<string, unknown>>;
   /** Extra or changed event-to-capability rules, merged over the kernel defaults. */
   eventCapabilities: Record<string, string>;
+  /** Plugins from outside this repository (ADR 0021): name to absolute folder. Only `serve` loads them, and only those `enabled` lists. */
+  packs?: Record<string, string>;
 }
 
 export class ConfigError extends Error {}
@@ -185,8 +188,14 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
   const c = parsed.data;
   const enabled = c.enabled ?? defaultEnabled(c.pluginConfig ?? {});
   const shipped: readonly string[] = [...BUILTIN_PLUGINS, ...OPT_IN_PLUGINS, ...SERVER_PLUGINS];
-  const unknown = enabled.filter((n) => !shipped.includes(n));
-  if (unknown.length) throw new ConfigError(`Config enables plugins this CLI does not ship: ${unknown.join(', ')}`);
+  const packs = c.packs ?? {};
+  for (const [name, folder] of Object.entries(packs)) {
+    if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(name)) throw new ConfigError(`packs: ${JSON.stringify(name)} is not a plugin name (lower-case words joined with dashes).`);
+    if (shipped.includes(name)) throw new ConfigError(`packs: "${name}" is the name of a plugin that ships with Bulig. Give the pack another name.`);
+    if (!isAbsolute(folder)) throw new ConfigError(`packs: the path of "${name}" must be absolute (start with /), not ${JSON.stringify(folder)}.`);
+  }
+  const unknown = enabled.filter((n) => !shipped.includes(n) && !Object.hasOwn(packs, n));
+  if (unknown.length) throw new ConfigError(`Config enables plugins this CLI does not ship, and "packs" does not name: ${unknown.join(', ')}`);
   // The canaries the unit was given join the list the config writes under worker-claude-code, the one every door is given a copy of.
   const planted = credentialCanaries(env).all;
   let pluginConfig = c.pluginConfig ?? {};
@@ -203,6 +212,7 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
       grants: c.grants ?? {},
       pluginConfig,
       eventCapabilities: c.eventCapabilities ?? {},
+      ...(c.packs && { packs }),
     },
   };
 }

@@ -132,7 +132,7 @@ export async function waitFor(cond: () => boolean | Promise<boolean>, what: stri
   }
 }
 
-/** How long quiet() waits for the kernel. Under the test's own 60 s, so its message is the one that shows. */
+/** How long quiet() waits for the kernel. Under the test's own 60 s, so its message shows unless the test had already used up most of them. */
 const QUIET_MS = 45_000;
 
 const git = (cwd: string, ...args: string[]) => execFileSync(REAL_GIT, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

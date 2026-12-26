@@ -1176,6 +1176,17 @@ describe('merge.requested', () => {
     expect(h.calls().filter((c) => c.args[1] === 'merge')).toHaveLength(1);
   });
 
+  it('a merge gh calls done while the PR still reads open is asked again, and the worktree stays', async () => {
+    const h = await setup({ allowNoChecks: true });
+    const pr = await openPr(h);
+    h.setState({ mergeQueued: true });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    const refused = await h.waitFor('merge.refused');
+    expect((refused.payload as { reason: string }).reason).toMatch(/still reads OPEN/);
+    expect(h.seen.some((e) => e.type === 'pr.merged' || e.type === 'merge.failed')).toBe(false);
+    expect(existsSync(pr.cwd)).toBe(true);
+  });
+
   it('a PR closed without merging fails the merge for good', async () => {
     const h = await setup({ allowNoChecks: true });
     const pr = await openPr(h);

@@ -1092,6 +1092,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           }
           // Asking again is safe: the gate above reads the PR first, and a merge that landed is not made twice.
           if (!after) return refuse(`merged, but could not read back which commit: ${clipText((readBack.stderr || readBack.stdout).trim(), 200)}`);
+          if (after.state !== 'MERGED') return refuse(`gh said the merge went through, but PR #${number} still reads ${after.state}`);
 
           await tidy(cwd, worktree, branch, baseRef);
           ctx.emit('pr.merged', await mergedPayload(cwd, number), event.jobId);

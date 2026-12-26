@@ -44,6 +44,9 @@ const NOT_A_FAULT = [
   /was closed without being merged/,
 ];
 
+/** Bulig's own credential proxy said no. Claude Code reports it as a 401 of the model API, which it is not. */
+const OWN_PROXY = /\brun token refused\b/;
+
 /** Why a failed job failed, or undefined when it says nothing about Bulig: a person's no, a usage limit, a secret a screen stopped. */
 export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const outOf = (s: Stage) => (s.output && typeof s.output === 'object' ? (s.output as Record<string, unknown>) : {});
@@ -52,7 +55,7 @@ export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const out = outOf(s);
   const why = `${text(out.error)}\n${text(out.refused)}\n${text(out.reason)}`;
   const kind = ((): Kind | undefined => {
-    if (NOT_A_FAULT.some((r) => r.test(why))) return undefined;
+    if (!OWN_PROXY.test(why) && NOT_A_FAULT.some((r) => r.test(why))) return undefined;
     if (Array.isArray(out.outOfScope) && out.outOfScope.length) return 'out-of-scope';
     if (out.scopeError) return 'no-scope';
     if ((Array.isArray(out.conflicts) && out.conflicts.length) || /merge conflict/i.test(why)) return 'conflict';

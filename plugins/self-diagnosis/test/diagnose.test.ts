@@ -49,6 +49,8 @@ describe('signatureOf: why a job failed, from a closed list', () => {
     ['the model API down', st('review', { error: 'claude exited with code 1: API Error: 500 Internal server error' }), undefined],
     ['the model API not reachable', st('build', { error: 'claude exited with code 1: API Error: Connection error.' }), undefined],
     ['a login that ran out', st('plan', { error: 'claude exited with code 1: OAuth token has expired. Please run /login' }), undefined],
+    ['a login the model API refused', st('plan', { error: 'claude exited with code 1: Please run /login \u00b7 API Error: 401 authentication_error' }), undefined],
+    ["Bulig's own proxy refusing the run token is a fault", st('build', { error: 'claude exited with code 1: Please run /login \u00b7 API Error: 401 run token refused' }), 'build:error'],
     ['a request the model API refused is a fault', st('build', { error: 'claude exited with code 1: API Error: 400 prompt is too long' }), 'build:error'],
     ['a pull request a person closed, seen at the checks', st('checks', { reason: 'PR #5 was closed without being merged' }), undefined],
     ['a pull request a person closed, seen at the merge', st('merge', { error: 'PR #5 was closed without being merged' }), undefined],

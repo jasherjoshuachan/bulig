@@ -111,8 +111,9 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
     process.exit(1);
   }
   // Merging flips the PR to MERGED, even when gh then fails to tidy up locally.
+  // mergeQueued: gh exits 0 but the PR stays open.
   // handMergedAt: someone merged the PR by hand at this commit just before the call. gh ignores the pin then.
-  if (statePath && (!state.mergeExit || state.mergeAnyway)) save({ ...state, prState: 'MERGED', mergeCalled: true, ...(state.handMergedAt && { headRefOid: state.handMergedAt }) });
+  if (statePath && (!state.mergeExit || state.mergeAnyway)) save({ ...state, prState: state.mergeQueued ? 'OPEN' : 'MERGED', mergeCalled: true, ...(state.handMergedAt && { headRefOid: state.handMergedAt }) });
   if (state.mergeExit) {
     console.error(state.mergeError ?? 'merge failed');
     process.exit(state.mergeExit);

@@ -32,6 +32,16 @@ export const nameOf = (s: Signature): string => `${s.stage}:${s.kind}`;
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 2000) : '');
 
+/** Endings that say nothing about Bulig. Matched anywhere in the text: a commit's error, for one, has "commit failed: " in front. */
+const NOT_A_FAULT = [
+  // A screen that stopped a secret did its work.
+  /refused by the [a-z' ]{1,40} screen\b/,
+  // The Claude account ran out. The wording differs by the limit: session, weekly, monthly spend, credits.
+  /usage limit|rate limit|hit your [\w' -]{0,40}limit|out of (?:extra )?usage|credit balance is too low/i,
+  // A person closed the pull request, which is a no.
+  /was closed without being merged/,
+];
+
 /** Why a failed job failed, or undefined when it says nothing about Bulig: a person's no, a usage limit, a secret a screen stopped. */
 export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const outOf = (s: Stage) => (s.output && typeof s.output === 'object' ? (s.output as Record<string, unknown>) : {});
@@ -40,7 +50,7 @@ export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const out = outOf(s);
   const why = `${text(out.error)}\n${text(out.refused)}\n${text(out.reason)}`;
   const kind = ((): Kind | undefined => {
-    if (/^refused by the /m.test(why) || /usage limit|rate limit|hit your limit/i.test(why)) return undefined;
+    if (NOT_A_FAULT.some((r) => r.test(why))) return undefined;
     if (Array.isArray(out.outOfScope) && out.outOfScope.length) return 'out-of-scope';
     if (out.scopeError) return 'no-scope';
     if ((Array.isArray(out.conflicts) && out.conflicts.length) || /merge conflict/i.test(why)) return 'conflict';

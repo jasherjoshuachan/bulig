@@ -38,7 +38,7 @@ What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the s
 
 - **On when the config has no `enabled` list:** `channel-cli` (a terminal channel), `worker-claude-code`, `gate-evidence` and `gate-promise` (v0.2, both in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)), `github` and `pipeline-dev`.
 - **Off until the config enables them:** `channel-telegram`, `live-check` (v0.5, the Eyes stages after the merge, opt-in per repo, see [Eyes](#eyes-after-the-merge)) and `memory` (v0.4, see [Memory recall](#memory-recall-before-the-plan-opt-in)).
-- **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)) , `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)) and `self-diagnosis` (v1.0, see [Self-diagnosis](#self-diagnosis-opt-in-serve-only)).
+- **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)), `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)) and `self-diagnosis` (v1.0, see [Self-diagnosis](#self-diagnosis-opt-in-serve-only)).
 
 `scorecard` is planned.
 
@@ -300,7 +300,7 @@ Only `serve` loads it, because its checks run for as long as the process lives. 
 
 Once a day the [self-diagnosis plugin](plugins/self-diagnosis/README.md) reads the failed jobs on record, with no model. When at least three in two weeks ended the same way, it makes one job on Bulig's own source to fix that. You get the plan card as for any job, so nothing is built before you say yes. The job is a draft: it ends at an open pull request and never asks for the merge.
 
-**Draft jobs.** Any job whose title starts with `[draft]` works this way: `/dev my-project [draft] Tidy the footer`. It is planned, approved, built, tested and reviewed as usual, waits for the pull request's checks, and ends `done` with the pull request open. Merge it on GitHub if you want it. The reasoning is in [ADR 0019](docs/adr/0019-self-diagnosis-and-draft-jobs.md).
+**Draft jobs.** Any job whose title starts with `[draft]` (the mark must come first) works this way: `/dev my-project [draft] Tidy the footer`. It is planned, approved, built, tested and reviewed as usual, waits for the pull request's checks, and ends `done` with the pull request open. Merge it on GitHub if you want it. The reasoning is in [ADR 0019](docs/adr/0019-self-diagnosis-and-draft-jobs.md).
 
 ## Run it from Telegram
 

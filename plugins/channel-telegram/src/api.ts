@@ -45,6 +45,9 @@ export interface CallOptions {
 
 const MAX_BACKOFF_MS = 30_000;
 
+/** Messages with text. None gets a link preview: it would show a stranger's page next to the marked block, and fetch a URL a model wrote. */
+const TEXT_METHODS = ['sendMessage', 'editMessageText'];
+
 /** Codes that mean "try again": rate limit, a conflicting poller, and server trouble. */
 const retriable = (code: number) => code === 429 || code === 409 || code >= 500;
 
@@ -67,7 +70,7 @@ export class TelegramApi {
         const res = await this.o.fetch(`${this.o.apiBase}/bot${this.o.token}/${method}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(params),
+          body: JSON.stringify(TEXT_METHODS.includes(method) ? { ...params, link_preview_options: { is_disabled: true } } : params),
           signal,
         });
         const body = (await res.json().catch(() => ({}))) as {

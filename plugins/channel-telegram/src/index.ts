@@ -5,8 +5,8 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, parseVerdict } from '@bulig/text';
-import { buildCard, chunkLines } from './card.ts';
+import { clipText, isBlank, parseVerdict } from '@bulig/text';
+import { buildCard, buildPost, chunkLines } from './card.ts';
 
 export { chunkLines };
 import type { Server } from 'node:net';
@@ -182,6 +182,9 @@ const SUBSCRIPTIONS = [
   'revert.failed',
   'pipeline.failed',
 ];
+
+/** A plugin's own text for the chat (ADR 0021). Emitting it needs the capability channel.post; the kernel checks that. */
+const POST_EVENT = 'channel.post.requested';
 
 const short = (id?: string) => (id ?? '--------').slice(0, 8);
 const one = (s: unknown, n = 200) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
@@ -449,7 +452,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -553,9 +556,13 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       // Jobs this plugin is creating right now. Creating a job is async, and the kernel announces the new job before the call
       // returns, so news about it can be ready to send before chatOf is filled in. Sends wait for these first.
       const creating = new Set<Promise<unknown>>();
+      /** The chat that started a job. Undefined when none did, or none is on record. */
+      const originOf = async (jobId: string): Promise<number | undefined> => {
+        if (!chatOf.has(jobId) && creating.size > 0) await Promise.allSettled([...creating]);
+        return chatOf.get(jobId) ?? (await ctx.state.get<number>(`chat:${jobId}`));
+      };
       const targets = async (jobId?: string): Promise<number[]> => {
-        if (jobId && !chatOf.has(jobId) && creating.size > 0) await Promise.allSettled([...creating]);
-        const origin = jobId ? (chatOf.get(jobId) ?? (await ctx.state.get<number>(`chat:${jobId}`))) : undefined;
+        const origin = jobId ? await originOf(jobId) : undefined;
         return origin !== undefined ? [origin] : allowed;
       };
       const say = (chats: number[], text: string, extra: Record<string, unknown> = {}) =>
@@ -604,6 +611,29 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (line) sayJob(e.jobId, line);
         });
       }
+
+      // Subscribed last: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
+      // A plugin's own text (ADR 0021). Unlike other news it never goes to every chat: with no chat on record it is dropped. The whole text
+      // is blanked before it is split, so a held value cannot be cut in two by a message's end, and each message is screened again.
+      ctx.on(POST_EVENT, (e) => {
+        const { jobId, source } = e;
+        const text = (e.payload as { text?: unknown } | null)?.text;
+        if (!jobId || typeof text !== 'string' || isBlank(text)) {
+          ctx.log.warn(`channel-telegram: dropped a post from ${source}: it names no job, or has no text`);
+          return;
+        }
+        later(async () => {
+          const chat_id = await originOf(jobId);
+          // A chat taken off the list since the job began gets nothing either.
+          if (chat_id === undefined || !allowed.includes(chat_id)) {
+            ctx.log.warn(`channel-telegram: dropped a post from ${source} on job ${jobId}: no chat in allowedChatIds started that job`);
+            return;
+          }
+          for (const piece of buildPost({ jobShort: short(jobId), source, text: blankText(text, jobId) }, MAX_TEXT)) {
+            await api.call('sendMessage', { chat_id, text: shown(piece, jobId) });
+          }
+        });
+      });
 
       function askForApproval(e: BuligEvent): void {
         const p = (e.payload ?? {}) as Record<string, unknown>;

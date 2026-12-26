@@ -9,7 +9,8 @@
  *  - the parts Bulig vouches for (the PR, the scope list, the screen line, the checks line), built from the payload's structured fields
  *    and placed after the block, where no model text can come after them or push them out: the block is cut to fit, they are not.
  */
-import { clipText, flatLine, quoteLines } from '@bulig/text';
+import { findSecrets } from '@bulig/secret-scan';
+import { clipText, flatLine, quoteLines, wrapLines } from '@bulig/text';
 
 export const MODEL_OPEN = 'Text written by the model. Bulig has not checked it. Every line of it starts with "| ":';
 export const MODEL_CLOSE = 'End of the model text.';
@@ -87,6 +88,34 @@ export function modelBlock(summary: unknown, budget: number): string {
   if (i < lines.length) out.push(`| [cut: ${lines.length - i} more lines]`);
   out.push(MODEL_CLOSE);
   return out.join('\n');
+}
+
+/** The most messages one post is split into. A longer text is cut, and the last message says so. */
+export const MAX_POST_MESSAGES = 3;
+/** Characters of a post's message kept for the lines around the block: the header, the block's own two lines, and Bulig's two notes. */
+const POST_FRAME = 700;
+
+/**
+ * A plugin's own text (`channel.post.requested`, ADR 0021) as one to MAX_POST_MESSAGES messages. All of it is model text, so each message
+ * has a marked block of its own, made as the card's is. A long line is broken and not cut, since a person copies a draft from here. What
+ * Bulig says itself (that the text was cut, that it holds something shaped like a credential) comes after the last block. On a card the
+ * credential line comes from the worker's screen, through the pipeline; no pipeline stands behind a post, so the look is made here.
+ */
+export function buildPost(p: { jobShort: string; source: string; text: string }, maxText: number): string[] {
+  const read = clipText(p.text, MAX_MODEL_CHARS);
+  const lines = quoteLines(wrapLines(read, 1000), '| ', Number.MAX_SAFE_INTEGER, 1000).lines;
+  const all = chunkLines(lines, maxText - SLACK - POST_FRAME);
+  const blocks = all.slice(0, MAX_POST_MESSAGES);
+  const kinds = findSecrets(read);
+  const notes = [
+    ...(all.length > blocks.length || read.length < p.text.length ? [`Bulig cut the text here: the rest did not fit in ${MAX_POST_MESSAGES} messages.`] : []),
+    ...(kinds.length ? [`SCREEN: the text holds something shaped like a credential (${flatLine(kinds.join(', '), 300)}). Look before you use it.`] : []),
+  ];
+  return blocks.map((block, i) => {
+    const last = i === blocks.length - 1;
+    const part = blocks.length > 1 ? ` (${i + 1}/${blocks.length})` : '';
+    return [`[${p.jobShort}] message from ${flatLine(p.source, 64)}${part}`, '', MODEL_OPEN, block, MODEL_CLOSE, ...(last && notes.length ? ['', ...notes] : [])].join('\n');
+  });
 }
 
 /** Characters kept back from a message for what the last screen can add (a blanked value is marked, not removed). */

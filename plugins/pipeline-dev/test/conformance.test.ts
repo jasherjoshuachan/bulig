@@ -18,6 +18,8 @@ describeConformance('pipeline-dev', {
     { config: { stageResultEvent: 'stage.done' }, reason: 'stageResultEvent is not one of the three events' },
     { config: { recall: 'always' }, reason: 'recall is neither shadow nor inject' },
     { config: { recall: true }, reason: 'recall is not a string' },
+    { config: { experiment: 'no-such-experiment' }, reason: 'experiment names a folder that is not there' },
+    { config: { experiment: '../prompts' }, reason: 'experiment is not a plain name' },
     { config: { eyes: { site: { path: '/tmp/none', checks: [{ url: 'https://example.test/' }] } } }, reason: 'eyes checks with no deploy block' },
     { config: { eyes: { site: { path: '/tmp/none', deploy: { source: 'github', environment: 'P', pollMs: 10 } } } }, reason: 'eyes pollMs under the floor' },
   ],

@@ -271,13 +271,14 @@ describe('capabilities needed to emit an event', () => {
     expect(() => b2.ctx!.emit('demo.free', {}, 'j')).toThrow(/demo\.special/);
   });
 
-  it('the defaults cover approvals, merge requests and revert requests', () => {
+  it('the defaults cover approvals, merge requests, revert requests and posts to the chat', () => {
     expect(DEFAULT_EVENT_CAPABILITIES).toEqual({
       'approval.granted': 'approval.grant',
       'approval.denied': 'approval.grant',
       'merge.requested': 'merge.request',
       'revert.requested': 'revert.request',
       'cancel.requested': 'approval.grant',
+      'channel.post.requested': 'channel.post',
     });
   });
 });

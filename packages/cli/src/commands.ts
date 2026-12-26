@@ -10,7 +10,8 @@ import github from '@bulig/github';
 import liveCheck from '@bulig/live-check';
 import memory from '@bulig/memory';
 import monitor from '@bulig/monitor';
-import pipeline, { parseEyes, repoPath } from '@bulig/pipeline-dev';
+import pipeline, { isPackRepo, parseEyes, parsePackRepos, repoPath } from '@bulig/pipeline-dev';
+import selfDiagnosis from '@bulig/self-diagnosis';
 import type { Job, JobStatus, Plugin, Stage } from '@bulig/plugin-sdk';
 import worker, { readCredential } from '@bulig/worker-claude-code';
 import gateway from '@bulig/worker-gateway';
@@ -19,7 +20,10 @@ import { blankOutput } from '@bulig/secret-scan';
 import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
+import { loadPacks } from './packs.ts';
+import { cmdScorecard } from './scorecard.ts';
 import { cmdWorker } from './worker-cmd.ts';
+import { cmdExperiment } from './experiment.ts';
 import { memoryWiringWarning, recallLines, recallNote } from './recall-view.ts';
 import { monitorWiringWarning } from './monitor-wiring.ts';
 
@@ -44,6 +48,8 @@ export interface Io {
   lease?: { ttlMs: number; heartbeatMs: number };
   /** Replaces the plugin list `serve` loads. Tests use it to put fakes in place of the worker and GitHub. */
   servePlugins?: Plugin[];
+  /** The folders down to this one are not checked when `serve` loads a pack. Tests keep packs under a world-writable temp folder. */
+  trustPackParentsOf?: string;
 }
 
 const USAGE = `bulig: a small kernel for Claude Code agent work
@@ -57,6 +63,8 @@ Usage:
   bulig resume <jobId>
   bulig status [jobId]
   bulig history <jobId>
+  bulig scorecard [--days <n>] [--md | --json]
+  bulig experiment <name> [--json]         (compare the two wordings of a prompt experiment)
   bulig worker --kernel <url> --id <workerId> (--token-env <VAR> | --token-file <path>) [--slots 2] --repo <kernelPath>=<localClone> ...
 
 A job id can be shortened to any unique start of it.
@@ -90,6 +98,10 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
         return await cmdHistory(rest, io);
       case 'gates':
         return await cmdGates(rest, io, { readStore, withKernel, UserError, screenedIo });
+      case 'scorecard':
+        return await cmdScorecard(rest, io, { readStore, UserError });
+      case 'experiment':
+        return await cmdExperiment(rest, io, { readStore, UserError });
       case 'worker':
         return await cmdWorker(rest, io);
       case undefined:
@@ -253,6 +265,24 @@ function assertCliMayAnswer(config: BuligConfig, command: 'approve' | 'deny'): v
   );
 }
 
+/** The folders `packRepos` lists (ADR 0021). */
+function packReposOf(config: BuligConfig, io: Io): string[] {
+  try {
+    return parsePackRepos(config.pluginConfig['pipeline-dev']?.packRepos, io.home);
+  } catch (err) {
+    throw new UserError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Only `serve` loads packs, and the dev pipeline ignores jobs on a pack's repo. So a one-off command on one would wait for ever, or write an
+ * answer nobody reads. Refuse before anything is written.
+ */
+function assertNotPackRepo(config: BuligConfig, io: Io, repo: string, command: string): void {
+  if (!isPackRepo(packReposOf(config, io), repo, io.home)) return;
+  throw new UserError(`bulig ${command} cannot work on ${repo}: a pack owns it (packRepos in the config), and packs run only in "bulig serve". Use the chat serve listens on.`);
+}
+
 async function openSession(
   config: BuligConfig,
   io: Io,
@@ -266,7 +296,7 @@ async function openSession(
   // The gateway belongs to `serve`: a one-shot command must not open the port or hand its stages to anyone.
   const gatewayOn = config.enabled.includes('worker-gateway') && plugins.includes(gateway);
   const pluginConfig = kernelPluginConfig(config, resume, gatewayOn);
-  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor'] : []);
+  assertWiring(plugins, config.enabled, pluginConfig, pluginsFor === terminalPlugins ? ['channel-telegram', 'worker-gateway', 'monitor', 'self-diagnosis', ...Object.keys(config.packs ?? {})] : []);
   assertEyesWiring(config, io.home);
   const memoryWarning = memoryWiringWarning(config);
   if (memoryWarning) io.err(`warn: ${memoryWarning}`);
@@ -366,6 +396,7 @@ async function cmdRun(args: string[], io: Io): Promise<number> {
   const repo = resolve(io.cwd, values.repo);
   if (!existsSync(resolve(repo, '.git'))) throw new UserError(`${repo} is not a git repository`);
   const { config } = loadConfig(io.cwd, io.home, io.env);
+  assertNotPackRepo(config, io, repo, 'run');
   assertOneOffHasWorker(config, 'run');
 
   const session = await openSession(config, io, false);
@@ -385,6 +416,7 @@ async function cmdApprove(args: string[], io: Io): Promise<number> {
   assertCliMayAnswer(config, 'approve');
   assertOneOffHasWorker(config, 'approve');
   const { job, stages } = await lookup(config, io, idArg);
+  assertNotPackRepo(config, io, job.repo, 'approve');
   const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
   if (job.status !== 'awaiting_approval' || !waiting) {
     throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}, not waiting for an approval`);
@@ -414,6 +446,7 @@ async function cmdDeny(args: string[], io: Io): Promise<number> {
   // While serve runs it holds the record, so the deny goes to it through its control socket and serve emits it.
   const viaServe = await askServe(config, io, { action: 'deny', jobId: job.id, stageId: waiting.id });
   if (viaServe !== undefined) return viaServe;
+  assertNotPackRepo(config, io, job.repo, 'deny');
   // Only now: a tap-only config still lets a running serve's chat channel carry a host deny, but not channel-cli.
   assertCliMayAnswer(config, 'deny');
   const session = await openSession(config, io, false, job.id);
@@ -489,6 +522,7 @@ async function cmdResume(args: string[], io: Io): Promise<number> {
   const { config } = loadConfig(io.cwd, io.home, io.env);
   assertOneOffHasWorker(config, 'resume');
   const { job } = await lookup(config, io, idArg);
+  assertNotPackRepo(config, io, job.repo, 'resume');
   if (job.status !== 'running' && job.status !== 'queued') throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}; only running jobs resume`);
   const session = await openSession(config, io, [job.id], job.id);
   try {
@@ -521,6 +555,16 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
   }
   const monitorWarning = monitorWiringWarning(config);
   if (monitorWarning) io.err(`warn: ${monitorWarning}`);
+  // Imported here and nowhere else, before the record is opened: a pack that does not load stops the start with nothing locked.
+  const packRepos = packReposOf(config, io);
+  const packs = await loadPacks(config, { trustParentsOf: io.trustPackParentsOf, repos: packRepos, home: io.home });
+  // Not an error: taking a broken pack out of "enabled" must bring Bulig back, with its repos still kept from the dev pipeline.
+  if (packRepos.length && !packs.length) io.err('warn: pipeline-dev has "packRepos", but no pack is enabled, so nothing takes the jobs on those repositories.');
+  // A typing mistake here is quiet otherwise: the pack is refused its own jobs, and the dev pipeline takes them.
+  if (config.enabled.includes('channel-telegram')) {
+    const chat = Object.values((config.pluginConfig['channel-telegram']?.repos ?? {}) as Record<string, unknown>).map((p) => repoPath(String(p), io.home));
+    for (const r of packRepos) if (!chat.includes(r)) io.err(`warn: pipeline-dev has ${r} in "packRepos", but no alias in channel-telegram's "repos" names that folder, so /dev cannot start a job on it.`);
+  }
   let stop: () => void = () => {};
   const stopped = new Promise<void>((resolve) => (stop = resolve));
   let leaseLost = false;
@@ -529,8 +573,8 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
     io,
     'all',
     undefined,
-    // The monitor goes last: its timers start in register, so every other plugin is already up when its first check reports.
-    (channel) => io.servePlugins ?? [telegram, gateway, channel.plugin, ...CORE_PLUGINS, monitor],
+    // The monitor and self-diagnosis go last: their timers start in register, so every other plugin is already up when one first reports.
+    (channel) => (io.servePlugins ? [...io.servePlugins, ...packs] : [telegram, gateway, channel.plugin, ...CORE_PLUGINS, ...packs, monitor, selfDiagnosis]),
     (reason) => {
       // Lost lease means stop writing at once (ADR 0010). The kernel has already stopped writing. Stop the workers too, and
       // end non-zero so a supervisor restarts serve; the next start resumes from the record.

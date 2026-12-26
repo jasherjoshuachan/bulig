@@ -68,6 +68,7 @@ const EXPECTED: Record<string, Expected> = {
   'plugins/github/src/deploy.ts :: json-parse :: JSON.parse': { n: 1, why: 'what the gh command printed about a deployment' },
   'plugins/github/src/index.ts :: json-parse :: JSON.parse': { n: 6, why: 'what the gh command printed about a PR (state, head commit, URL)' },
   'plugins/github/src/revert.ts :: json-parse :: JSON.parse': { n: 2, why: 'what the gh command printed about a PR' },
+  'plugins/pipeline-dev/src/experiments.ts :: json-parse :: JSON.parse': { n: 1, why: 'experiment.json, a file of this repository that arrives by pull request (ADR 0020), never a model' },
   'plugins/worker-claude-code/src/index.ts :: json-parse :: JSON.parse': {
     n: 5,
     why: 'the Claude command line\'s output envelope (the model\'s reply is taken from it as one string), its settings argument, and package.json and the lockfile, which the build stage can edit: they lead only to the install-file check (ADR 0013) and to facts the evidence gate compares claims with',

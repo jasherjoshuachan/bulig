@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AT_STAND_IN, FENCE_KINDS, MAX_TITLE_CHARS, TITLE_CUT, clipText, fenceData, flatLine, jobTitle, noFileMentions, quoteLines, storableJson, wellFormed } from '../src/index.ts';
+import { AT_STAND_IN, FENCE_KINDS, MAX_TITLE_CHARS, TITLE_CUT, clipText, fenceData, flatLine, jobTitle, noFileMentions, quoteLines, storableJson, wellFormed, wrapLines } from '../src/index.ts';
 
 const robot = '🤖'; // two UTF-16 units
 
@@ -264,5 +264,22 @@ describe('fenceData and @path', () => {
       expect(block, JSON.stringify(c)).not.toContain('@');
       expect(block, JSON.stringify(c)).toContain(`x ${AT_STAND_IN} ~/.netrc`);
     }
+  });
+});
+
+describe('wrapLines', () => {
+  it('breaks a long line at a space and loses no word', () => {
+    const text = 'one two three four five six seven\nshort';
+    const out = wrapLines(text, 12);
+    expect(out.split('\n').every((l) => l.length <= 12)).toBe(true);
+    expect(out.replace(/\n/g, ' ')).toBe('one two three four five six seven short');
+  });
+  it('breaks a line with no space where it must, never inside an emoji, and always moves on', () => {
+    expect(wrapLines('x'.repeat(25), 10)).toBe(`${'x'.repeat(10)}\n${'x'.repeat(10)}\n${'x'.repeat(5)}`);
+    expect(wrapLines(robot.repeat(3), 3)).toBe([robot, robot, robot].join('\n'));
+    expect(wrapLines(robot.repeat(2), 1)).toBe([robot, robot].join('\n'));
+  });
+  it('leaves short lines and empty lines as they are', () => {
+    expect(wrapLines('a\n\nb', 10)).toBe('a\n\nb');
   });
 });

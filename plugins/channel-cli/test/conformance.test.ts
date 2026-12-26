@@ -17,6 +17,7 @@ describeConformance('channel-cli', {
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'awaiting_approval' } },
         { type: 'stage.completed', jobId: J1, payload: { stage: 'plan' } },
         { type: 'pr.opened', jobId: J1, payload: { url: 'https://example.test/pr/1', number: 1, headSha: 'abc' } },
+        { type: 'channel.post.requested', jobId: J1, payload: { text: 'a draft' } },
         // A blanked canary is recorded as output.screened.
         { type: 'stage.failed', jobId: J1, payload: { stage: 'build', error: `saw ${CANARY_MARKER}` } },
       ],

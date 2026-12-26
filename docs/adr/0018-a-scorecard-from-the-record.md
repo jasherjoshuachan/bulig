@@ -17,9 +17,10 @@ It would start from zero on the day it was turned on, and miss whatever happened
 1. **A read-only command, not a plugin.** `bulig scorecard [--days n] [--md | --json]` opens the store as a reader, as `gates status`
    does, and works the whole card out from jobs, stages and events. It keeps nothing of its own, so there is no second record to drift.
    It covers every job already in the log, and it can run while `serve` does.
-2. **Four rows have a bar, the rest inform.** Reviewed at the merged commit (all), gate checks that found an unbacked claim or promise (0), jobs with more than
-   one pull request (0), crashed stages picked up (all). A row with nothing to judge says "no data", never "met".
-3. **A missing fact counts against us.** A merge whose review, verdict or commit is not on record is not a reviewed merge.
+2. **Four rows have a bar, the rest inform.** Reviewed at the merged commit (all), gate checks that let an unbacked claim or promise through (0), jobs with more than
+   one pull request for their change (0; a revert's is not counted), crashed stages picked up (all). A row with nothing to judge says "no data", never "met".
+3. **A missing fact counts against us.** A merge whose review, verdict or commit is not on record is not a reviewed merge, and neither is one made on GitHub at a
+   commit nobody approved. A stage cut off in a job that is still open counts as not picked up until a later try starts.
 4. **Counts, times and costs only.** No title, repository, id or model text is in any form of the card. So `--md` can be published as it
    is. The command prints; it does not publish. Putting the page anywhere is a person's step.
 5. **What the record cannot say is named on the card**: the restore drill and the attack suite are measured elsewhere.
@@ -27,6 +28,7 @@ It would start from zero on the day it was turned on, and miss whatever happened
 
 ## Consequences
 
+- A claim a gate stopped has a row of its own with no bar: stopping it is the gate working.
 - The unbacked-claims row counts the evidence and promise gates' warnings, wrong ones included, until a person marks them
   (`gates mark-false`). While those gates warn too often the row reads worse than the truth. That is the side to be wrong on.
 - The command reads the whole log each time. That is fine at hundreds of jobs. If it gets slow, the fix is a store query, not a cache.

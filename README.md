@@ -222,7 +222,7 @@ pnpm bulig scorecard --days 7        # another window
 pnpm bulig scorecard --md            # the same as a Markdown page (--json for a program)
 ```
 
-It adds up what the record already holds: merged changes that passed review at the exact commit merged, gate checks that found a claim or promise the record does not back, jobs that opened more than one pull request, stages picked up after a crash, and the cost and time per job by week. A row with nothing to judge says `no data`, not `met`. It only reads, so it works while `serve` runs, and it covers jobs from before the command existed. No title, repository, id or model text is on it. Nothing is published: `--md` prints the page and you decide where it goes. The reasoning is in [ADR 0018](docs/adr/0018-a-scorecard-from-the-record.md).
+It adds up what the record already holds: merged changes that passed review at the exact commit merged, gate checks that let through a claim or promise the record does not back, jobs that opened more than one pull request for their change, stages picked up after a crash, and the cost and time per job by week. A row with nothing to judge says `no data`, not `met`. It only reads, so it works while `serve` runs, and it covers jobs from before the command existed. No title, repository, id or model text is on it. Nothing is published: `--md` prints the page and you decide where it goes. The reasoning is in [ADR 0018](docs/adr/0018-a-scorecard-from-the-record.md).
 
 ### Soak counter and the switch to enforce
 

@@ -101,6 +101,20 @@ describe('the scorecard', () => {
     expect(row(c, 'one-pr')).toEqual(['1 of 2', 'missed']);
   });
 
+  it('a merge at a commit nobody approved is a merge that was not reviewed', () => {
+    const other: S[] = [...SHIPPED.slice(0, -1), ['merge', { error: 'PR #8 was merged at 1234567, not the approved 89abcde' }, 'failed']];
+    const closed: S[] = [...SHIPPED.slice(0, -1), ['merge', { error: 'PR #9 was closed without being merged' }, 'failed']];
+    const c = card([[job('a'), SHIPPED], [job('b', { status: 'failed' }), other], [job('c', { status: 'failed' }), closed]]);
+    expect(row(c, 'reviewed')).toEqual(['1 of 2', 'missed']);
+  });
+
+  it('a stage cut off in a job that is still open and was never picked up misses the bar', () => {
+    const cut: S = ['build', { interrupted: true }, 'failed'];
+    const c = card([[job('a'), [cut, ...SHIPPED.slice(2)]], [job('b', { status: 'running' }), [cut]], [job('t', { status: 'running', title: '[synthetic] x' }), [cut]]]);
+    expect(row(c, 'recovered')).toEqual(['1 of 2', 'missed']);
+    expect(c.jobs.ended).toBe(1);
+  });
+
   it('the same PR updated by a second push is one PR', () => {
     const c = card([[job('a'), [...SHIPPED.slice(0, 6), ...SHIPPED.slice(2)]]]);
     expect(row(c, 'one-pr')).toEqual(['0 of 1', 'met']);
@@ -117,7 +131,7 @@ describe('the scorecard', () => {
     expect(row(c, 'first-try')).toEqual(['1 of 2', 'info']);
   });
 
-  it('a warning counts unless a person marked it wrong or the gate stopped the stage; another plugin\'s look-alike does not count', () => {
+  it('a warning counts unless a person marked it wrong, and one the gate stopped is shown apart; another plugin\'s look-alike does not count', () => {
     const warn = () => event('stage.checked', 'gate-evidence', { stage: 'plan', checked: true, unverified: ['a line'] });
     const marked = warn();
     const events = [
@@ -127,7 +141,9 @@ describe('the scorecard', () => {
       event('stage.failed', 'gate-promise', { stage: 'plan', blocked: true, promises: ['x'] }),
       event('stage.checked', 'pipeline-dev', { stage: 'plan', checked: true, unverified: ['x'] }),
     ];
-    expect(row(card([[job('a'), SHIPPED]], events), 'claims')).toEqual(['1 of 3', 'missed']);
+    const c = card([[job('a'), SHIPPED]], events);
+    expect(row(c, 'claims')).toEqual(['1 of 3', 'missed']);
+    expect(row(c, 'stopped')).toEqual(['1 of 3', 'info']);
   });
 
   it('planted secrets are counted by door, and other screen notes are not', () => {

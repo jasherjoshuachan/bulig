@@ -132,6 +132,9 @@ export async function waitFor(cond: () => boolean | Promise<boolean>, what: stri
   }
 }
 
+/** How long quiet() waits for the kernel. Under the test's own 60 s, so its message is the one that shows. */
+const QUIET_MS = 45_000;
+
 const git = (cwd: string, ...args: string[]) => execFileSync(REAL_GIT, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /**
@@ -409,7 +412,10 @@ export async function bootRig(o: RigOptions): Promise<Rig> {
     async quiet() {
       let last = -1;
       for (;;) {
-        await k.bus.idle();
+        // idle() gives up without a word after its own time. On a busy machine that would read the record too early, so say so instead.
+        const since = Date.now();
+        await k.bus.idle(QUIET_MS);
+        if (Date.now() - since >= QUIET_MS) throw new Error(`the kernel was still busy after ${QUIET_MS} ms`);
         await new Promise((r) => setTimeout(r, 150));
         const now = sentCount() + terminal.length + logs.length;
         if (now === last) return;

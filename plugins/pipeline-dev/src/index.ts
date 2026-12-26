@@ -471,7 +471,6 @@ export default definePlugin({
             plan: clip(textOf(stages, 'plan')),
             critique: clip(textOf(stages, 'critique')),
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
-            sha: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).sha ?? ''),
             feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
           });

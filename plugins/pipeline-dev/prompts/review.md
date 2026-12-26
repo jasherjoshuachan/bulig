@@ -13,7 +13,7 @@ The plan it was built from:
 The approved scope. The change may touch only these files:
 {{scope}}
 
-The change is committed. You are reviewing commit {{sha}}, and it is the final version: nothing edits the code after you. Look at it like this:
+The change is committed. What you are reviewing is `HEAD` in this folder, and it is the final version: nothing edits the code after you. Call it `HEAD` in your review and leave its hash out: this folder can be a copy, where the same change has a different hash. Look at it like this:
 
 - `git diff {{base}} HEAD` shows the whole change.
 - `git log --oneline {{base}}..HEAD` lists the commits.

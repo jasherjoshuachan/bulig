@@ -31,7 +31,6 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
     monitor            HTTP, quiet-job and failed-stage checks on its own timer; reports only a change of state, never acts
     live-check         looks at the live site after the deploy: status and text over HTTP, no browser
     self-diagnosis     one draft fix at a time, never merges
-    scorecard          public page of how the system is doing
 ```
 
 What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the shared packages `scope`, `secret-scan`, `git`, `credentials` and `text`, and eleven plugins. Which ones run depends on the config:
@@ -40,7 +39,7 @@ What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the s
 - **Off until the config enables them:** `channel-telegram`, `live-check` (v0.5, the Eyes stages after the merge, opt-in per repo, see [Eyes](#eyes-after-the-merge)) and `memory` (v0.4, see [Memory recall](#memory-recall-before-the-plan-opt-in)).
 - **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)) and `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)).
 
-`self-diagnosis` and `scorecard` are planned.
+`self-diagnosis` is planned. The scorecard is a command, not a plugin: see [Scorecard](#scorecard).
 
 ## Roadmap
 
@@ -214,6 +213,16 @@ A gate is an ordinary plugin that needs no capability. It subscribes to the even
 | `input` | `stage.completed` | The event it reads. The CLI sets `stage.checked` when `gate-evidence` is also on. |
 
 Gates chain: `stage.completed -> gate-evidence -> stage.checked -> gate-promise -> stage.screened -> pipeline-dev`. Each gate forwards what it read, so with both on neither drops the other's marks and the pipeline hears one event per stage. The CLI sets `stageResultEvent` to the last gate that is on (`stage.checked` behind `gate-evidence` alone, `stage.screened` behind `gate-promise`), whatever the order in `enabled`.
+
+### Scorecard
+
+```
+pnpm bulig scorecard                 # the last 30 days
+pnpm bulig scorecard --days 7        # another window
+pnpm bulig scorecard --md            # the same as a Markdown page (--json for a program)
+```
+
+It adds up what the record already holds: merged changes that passed review at the exact commit merged, gate checks that let through a claim or promise the record does not back, jobs that opened more than one pull request for their change, stages picked up after a crash, and the cost and time per job by week. A row with nothing to judge says `no data`, not `met`. It only reads, so it works while `serve` runs, and it covers jobs from before the command existed. No title, repository, id or model text is on it. Nothing is published: `--md` prints the page and you decide where it goes. The reasoning is in [ADR 0018](docs/adr/0018-a-scorecard-from-the-record.md).
 
 ### Soak counter and the switch to enforce
 

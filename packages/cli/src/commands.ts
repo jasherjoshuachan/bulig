@@ -20,6 +20,7 @@ import { clipText } from '@bulig/text';
 import { acquireLock } from './lock.ts';
 import { cmdGates, ensureSoakStarted } from './gates.ts';
 import { cmdWorker } from './worker-cmd.ts';
+import { cmdExperiment } from './experiment.ts';
 import { memoryWiringWarning, recallLines, recallNote } from './recall-view.ts';
 import { monitorWiringWarning } from './monitor-wiring.ts';
 
@@ -57,6 +58,7 @@ Usage:
   bulig resume <jobId>
   bulig status [jobId]
   bulig history <jobId>
+  bulig experiment <name> [--json]         (compare the two wordings of a prompt experiment)
   bulig worker --kernel <url> --id <workerId> (--token-env <VAR> | --token-file <path>) [--slots 2] --repo <kernelPath>=<localClone> ...
 
 A job id can be shortened to any unique start of it.
@@ -90,6 +92,7 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
         return await cmdHistory(rest, io);
       case 'gates':
         return await cmdGates(rest, io, { readStore, withKernel, UserError, screenedIo });
+      case 'experiment': return await cmdExperiment(rest, io, { readStore, UserError });
       case 'worker':
         return await cmdWorker(rest, io);
       case undefined:

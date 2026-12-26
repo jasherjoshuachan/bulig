@@ -286,6 +286,10 @@ The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs a
 
 Read a few weeks of shadow notes in `bulig history` before switching to `inject`: the same warn-then-enforce path the gates took. A job asks memory once and keeps that recall: a restart reuses it, and only asks again if the recall was still pending or could not be saved. Notes go into a prompt only when the recall was made in `inject` mode and the setting is still `inject`, so changing the setting mid-job never crosses modes. A config that grants `memory.read` while memory is off gets a warning at start, because every job would wait the full 5 seconds.
 
+### Prompt experiments (opt-in)
+
+To try another wording for the plan, build or docs stage ([ADR 0020](docs/adr/0020-prompt-experiments.md)), add a folder `plugins/pipeline-dev/experiments/<name>/` by pull request: `experiment.json` (`{ "stage": "plan", "jobsPerArm": 20, "why": "one line" }`) and `prompt.md`, with the same `{{slots}}` as the stage's prompt. Then name it in `pluginConfig["pipeline-dev"].experiment`. Half of the jobs, picked by their id, get each wording. `pnpm bulig experiment <name> [--json]` compares how many went through clean (done, with no model stage tried twice) and answers `not enough jobs yet`, `promote`, `held by a guard` or `keep the current prompt`. It changes nothing and exits 0 only for `promote`.
+
 ### Monitors (opt-in, serve only)
 
 The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. Once a day it also lists jobs stuck for 24 hours and repos that failed the same task three times in a row (point 8); no channel posts those two yet. It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.

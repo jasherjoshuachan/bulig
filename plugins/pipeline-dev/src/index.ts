@@ -2,6 +2,7 @@ import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage
 import { parseScopeBlock } from '@bulig/scope';
 import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
+import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
@@ -11,6 +12,7 @@ import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bul
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
 export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
+export { ARMS, EXPERIMENTS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
 export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRepo, type EyesCheck, type EyesDeploy } from './eyes.ts';
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
@@ -54,6 +56,11 @@ export interface PipelineConfig {
    * stage's prompt inside a data block. Default off. The worker never loads a repository's own Claude Code files either way.
    */
   repoInstructions?: Record<string, unknown>;
+  /**
+   * The name of one prompt experiment to run (ADR 0020), a folder in this plugin's experiments/. Half of the jobs, picked by their id,
+   * get its wording for one stage. Default none. The wording is never in the config: it is what the worker obeys, so it is reviewed as code.
+   */
+  experiment?: string;
 }
 
 const READONLY = new Set<ClaudeStage>(['plan', 'critique', 'review']);
@@ -167,6 +174,9 @@ export default definePlugin({
     const eyes = parseEyes(cfg.eyes);
     if (eyes) ctx.require('revert.request');
     const recallMode = parseRecallMode(cfg.recall);
+    // Read once, so what is sent is what the hash on the request was made from. A bad name or bad files stop the start.
+    const experiment = cfg.experiment === undefined ? undefined : loadExperiment(cfg.experiment);
+    if (experiment) ctx.log.info(`pipeline-dev: experiment ${experiment.name} (version ${experiment.hash}) is on for the ${experiment.stage} stage`);
     const repoInstructions = parseRepoInstructions(cfg.repoInstructions);
     const optedIn = repoInstructions.filter((r) => r.mode === 'data').map((r) => r.alias);
     if (optedIn.length) ctx.log.info(`pipeline-dev: repoInstructions gives the CLAUDE.md of these repos to the model as data: ${optedIn.join(', ')}`);
@@ -463,6 +473,8 @@ export default definePlugin({
             if (read.skipped) ctx.log.warn(`pipeline-dev: job ${job.id}: ${read.skipped}, so the ${name} prompt goes without it`);
             repoFile = read.text;
           }
+          // The arm comes from the job's id (ADR 0020), so a retry, a resume and a restart all land on the same wording.
+          const tried = experiment?.stage === name ? { name: experiment.name, arm: armOf(experiment.name, job.id), hash: experiment.hash } : undefined;
           const prompt = renderPrompt(name, {
             repoFile,
             scope: scopeLines(scope),
@@ -474,7 +486,7 @@ export default definePlugin({
             sha: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).sha ?? ''),
             feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
-          });
+          }, tried && experiment!.prompts[tried.arm]);
           const opened = await ctx.jobs.startStage(job.id, name);
           await announceStage(
             opened,
@@ -487,6 +499,8 @@ export default definePlugin({
               model: STRONG.has(name) ? strong : standard,
               mode: READONLY.has(name) ? 'readonly' : 'edit',
               cwd: String(wt.cwd),
+              // On the record with the request, so results can be told apart by wording. No worker reads it.
+              ...(tried && { experiment: tried }),
             },
             job.id,
           );

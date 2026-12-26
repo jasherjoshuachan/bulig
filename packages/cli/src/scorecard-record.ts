@@ -200,4 +200,5 @@ export function duration(ms: number): string {
 export const NOT_HERE = [
   'Restore from backup: the restore drill in the deploy kit measures it.',
   'Attack suite: `scripts/verify.sh` runs it on every change and fails on one leak or one unauthorized action.',
+  'A pull request someone merged on GitHub at another commit while its checks were still awaited: the record says only that its head moved.',
 ];

@@ -37,7 +37,9 @@ const NOT_A_FAULT = [
   // A screen that stopped a secret did its work.
   /refused by the [a-z' ]{1,40} screen\b/,
   // The Claude account ran out. The wording differs by the limit: session, weekly, monthly spend, credits.
-  /usage limit|rate limit|hit your [\w' -]{0,40}limit|out of (?:extra )?usage|credit balance is too low/i,
+  /usage limit|rate limit|hit your [\w' -]{0,40}limit|\b\d+-hour limit reached|out of (?:extra )?usage|credit balance is too low/i,
+  // The model API was down or not reachable, or the Claude login ran out. Claude Code's own sentences.
+  /\bAPI Error: (?:Repeated )?(?:401|403|429|5\d\d)\b|\bAPI Error: [^\n]{0,60}(?:connection|network|timed out)|overloaded_error|OAuth token has expired|Please run \/login/i,
   // A person closed the pull request, which is a no.
   /was closed without being merged/,
 ];

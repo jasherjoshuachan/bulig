@@ -912,7 +912,9 @@ describe('parseVerdict and prompts', () => {
     expect(parseVerdict('verdict: fail')).toBe('FAIL');
     expect(parseVerdict('no verdict here')).toBeUndefined();
     expect(parseVerdict('it was a VERDICT: PASS in the middle of a line')).toBeUndefined();
-    expect(parseVerdict('## VERDICT:\n\nPASS')).toBe('PASS');
+    // A PASS counts only on the line with its label, the one the evidence gate reads. A FAIL on the next line stays a FAIL.
+    for (const split of ['## VERDICT:\n\nPASS', 'VERDICT:\nPASS', 'VERDICT: \r\n**PASS**']) expect(parseVerdict(split), split).toBeUndefined();
+    expect(parseVerdict('## VERDICT:\n\nFAIL')).toBe('FAIL');
     expect(parseVerdict('VERDICT: PASS (two notes)\r\n')).toBe('PASS');
     expect(parseVerdict('My verdict: it is fine.\nVERDICT: PASS\nThe verdict rests on the run above.')).toBe('PASS');
   });

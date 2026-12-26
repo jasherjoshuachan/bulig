@@ -10,10 +10,6 @@ import {
   evidenceLog,
   evidenceSummary,
   findClaims,
-  buildRunBacks,
-  isBuildCommand,
-  isTestCommand,
-  testRunBacks,
   packageOf,
   parseChangedPaths,
   parseRecords,
@@ -23,6 +19,7 @@ import {
   type EvidenceRecord,
   type RepoFacts,
 } from '../src/claims.ts';
+import { parseVerdict } from '@bulig/text';
 
 const run = (target: string, ok = true): EvidenceRecord => ({ tool: 'Bash', kind: 'run', target, ok });
 const read = (target: string, ok = true): EvidenceRecord => ({ tool: 'Read', kind: 'read', target, ok });
@@ -215,79 +212,6 @@ describe('findClaims', () => {
   });
 });
 
-describe('what counts as a test or build command', () => {
-  it('knows real runners and package scripts', () => {
-    for (const c of ['pnpm test', 'pnpm -r test', 'pnpm --filter @bulig/cli test', 'npm run test', 'npx vitest run', 'cd x && pnpm vitest run a.test.ts', 'FOO=1 pytest -q', 'python -m pytest', 'bash scripts/verify.sh', 'node --test', 'npm run test:a11y', 'pnpm test:unit', 'yarn test:e2e:ci', 'npx playwright test tests/a11y.spec.ts', 'pnpm exec playwright test', 'npm exec playwright test --reporter=list', 'yarn playwright test', 'playwright test']) {
-      expect(isTestCommand(c), c).toBe(true);
-    }
-  });
-  it('does not take a command that only mentions a runner', () => {
-    for (const c of ['echo pnpm test', 'cat test.md', 'grep -r "vitest" .', 'ls tests', 'pnpm add test-utils', 'git log --grep test', 'echo "pnpm test"; ls', 'npm run testing', 'npm run test-utils', 'npx playwright install chromium', 'npx playwright --version', 'pnpm exec playwright install', 'npm run typecheck', 'echo npm run test:a11y', 'npx playwright test --list', 'pnpm exec playwright test --list', 'yarn playwright test --help', 'playwright test -h', 'npx playwright test-server', 'playwright test-results', 'npx playwright test.foo']) {
-      expect(isTestCommand(c), c).toBe(false);
-    }
-  });
-  it('does not take a runner told to print something instead of running', () => {
-    // What npm, pnpm, node, vitest, tsc, eslint, playwright and unittest do here was checked by running them (24 Dec 2026). The rest is from their docs.
-    for (const c of [
-      // npm reads its own flags anywhere before a bare `--`, short ones run together too.
-      'npm test --version', 'npm test --versions', 'npm test --help', 'npm test --usage', 'npm test -v', 'npm test -h', 'npm test -H', 'npm test "-?"', 'npm test -sv', 'npm test -help', 'npm test --hel', 'npm run test -v', 'npm run test:db -h localhost', 'npm test --silent -v', 'npm --silent help test', 'npm help test', 'npm -v test', 'pnpm -v test', 'pnpm --silent -h test', 'pnpm help test',
-      // Quotes and redirects do not hide a flag.
-      'npm test "--version"', "npm test '--version'", 'npm test --ver"sion"', 'npm test \\--version', "npm test $'--version'", 'npm test --version>/dev/null', 'npm test --version&>/dev/null', 'npx vitest list>/tmp/x', 'npm test --version</dev/null',
-      // What goes to the package's own script.
-      'npm test -- --help', 'npm test -- --version', 'npm test -- --list', 'npm test -- --dry-run', 'npm test -- -h', 'pnpm test --help', 'pnpm test --list', 'yarn test --version', 'pnpm test -h --silent',
-      'vitest --version', 'vitest -v', 'vitest -vh', 'vitest --root . -v', 'npx vitest list', 'pnpm exec vitest list', 'vitest --root . list', 'vitest --run list', 'vitest --coverage list', 'vitest --clearCache', 'npx vitest run --help', 'npm exec -- vitest list', 'npm --prefix . exec -- vitest -v', 'npm exec playwright test --list',
-      'jest --listTests', 'npx jest --version', 'npx jest -v', 'pnpm exec jest -v', 'jest --showConfig', 'mocha -V', 'mocha --dry-run',
-      'pytest --collect-only', 'pytest --collectonly', 'pytest --co -q', 'pytest --fixtures', 'pytest --setup-plan', 'python -m pytest --version', 'python3 -m unittest -h',
-      'go test -list .', 'go test -n ./...', 'go test -c', 'cargo test --no-run', 'cargo test -- --list', 'node --test --help', 'node --test -v', 'node --test --v8-options', 'npx playwright test "--list"', 'npx playwright test -h a.spec.ts',
-      // A command handed to a shell is read as one.
-      'pnpm exec sh -ce "npx playwright test --list a.spec.ts"', 'pnpm exec bash -cl "npx playwright test --list a.spec.ts"', 'pnpm exec sh -c -- "npx playwright test --list a.spec.ts"',
-      'pnpm exec sh -c -e "npx playwright test --list a.spec.ts"', 'pnpm exec echo "npx playwright test --list a"',
-      'pnpm exec sh -c "npx playwright test --list a.spec.ts"', 'npm exec -c "playwright test --list a.spec.ts"', 'npm exec --call "playwright test --list a.spec.ts"', 'npm exec --call="playwright test --list a.spec.ts"', 'pnpm exec bash -lc "echo hi; npx playwright test --list | head"',
-      `pnpm exec sh -c "sh -c 'npx playwright test --list a.spec.ts'"`, 'pnpm exec sh -c "npx playwright test --list; npx tsc"', 'node --test --test-reporter spec -v', 'node --test -v test/a.mjs', 'node --test 2>&1 -v', 'npx vitest 2>&1 list', 'npx vitest > out.txt list',
-    ]) {
-      expect(isTestCommand(c), c).toBe(false);
-      expect(testRunBacks(c), c).toBe(false);
-    }
-    // A listing next to a real run inside one quoted string: not taken as proof, because what ran is not known.
-    expect(testRunBacks('npm exec -c "playwright test --list a && playwright test a"')).toBe(false);
-    for (const c of [
-      'npm run build -v', 'pnpm build --help', 'npm run build -- --dry-run', 'tsc --version', 'npx tsc -v', 'tsc -p . -v', 'tsc -help', 'tsc --showConfig', 'tsc -showconfig', 'tsc --init', 'tsc --all', 'tsc -p . --listFilesOnly',
-      'tsc -b --dry', 'tsc -b -d', 'tsc --build --dry', 'tsc -b --clean', 'eslint --print-config a.js', 'eslint a.js -v', 'eslint --env-info', 'cargo build --help', 'go build -n ./...',
-    ]) {
-      expect(isBuildCommand(c), c).toBe(false);
-      expect(buildRunBacks(c), c).toBe(false);
-    }
-  });
-  it('takes a real run whose flags only look like those', () => {
-    for (const c of [
-      // npm takes a flag it does not know as a setting of its own and runs the script.
-      'npm test --dry-run', 'npm test --list', 'npm test --co', 'npm test --no-run', 'npm test --init', 'npm test -verbose', 'npm test --version=false',
-      'npm test -- -v', 'npm run test:db -- -h localhost', 'pnpm test -v', 'pnpm test:db -h localhost', 'yarn test -v', 'pytest -v', 'go test -v ./...', 'cargo test -v', 'python3 -m unittest -v',
-      'npm test -- --reporter=list', 'npx playwright test --reporter list', 'npx vitest run list.test.ts', 'npx vitest run list', 'npx vitest -t list', 'npx vitest run -v', 'npx jest --verbose', 'npm test --version; npm test',
-      'pnpm exec sh -c "npx playwright test a.spec.ts"', 'pnpm exec sh -c "npm test && ls -h"', `pnpm exec sh -c "npx vitest run -t 'prints --help'"`,
-      'node --test test/a.mjs -v', 'node --test test/a.mjs --version', 'node --test test/a.mjs -h', 'node --test --test-reporter spec test/a.mjs -v', 'npm test # prints --help', 'npx vitest --run a list',
-      'npx vitest run -t "prints --version and exits"', "npx jest -t 'the --help text'",
-    ]) {
-      expect(isTestCommand(c), c).toBe(true);
-      expect(testRunBacks(c), c).toBe(true);
-    }
-    for (const c of ['npm run build --dry-run', 'tsc -p . --listFiles', 'tsc -b -v', 'tsc -b --verbose', 'tsc -d -p .', 'pnpm build -v', 'npm run build -- --clean', 'npm run lint -- --all', 'eslint . --fix-dry-run']) expect(isBuildCommand(c), c).toBe(true);
-  });
-  it('reads a 1 MB command built to keep the flag scan busy in good time', () => {
-    for (const unit of ['-', '"', "'", '\\"', '"a', "'a", '--version', ' -v', 'vitest --root ', ' list', '$"', '\\', ' -vvvv']) {
-      for (const head of ['npm test ', 'npx vitest ', 'npm test "']) {
-        const t0 = performance.now();
-        isTestCommand(head + unit.repeat(Math.ceil(1024 * 1024 / unit.length)));
-        expect(performance.now() - t0, head + unit).toBeLessThan(20_000);
-      }
-    }
-  });
-  it('knows builds, typechecks and lints', () => {
-    for (const c of ['pnpm build', 'pnpm typecheck', 'npm run lint', 'npx tsc --noEmit', 'tsc -p .', 'eslint .', 'bash scripts/verify.sh']) expect(isBuildCommand(c), c).toBe(true);
-    for (const c of ['echo tsc', 'pnpm test', 'ls']) expect(isBuildCommand(c), c).toBe(false);
-  });
-});
-
 describe('checkClaims', () => {
   const claims = (t: string, stage = 'build') => findClaims(t, stage);
 
@@ -303,7 +227,7 @@ describe('checkClaims', () => {
     const verdict = claims('Ran the spec.\nVERDICT: PASS', 'test');
     expect(checkClaims(verdict, [run('npx playwright test tests/robots.spec.ts')])).toEqual([]);
     expect(checkClaims(verdict, [run('npm run test:robots')])).toEqual([]);
-    expect(checkClaims(verdict, [run('set -o pipefail; npm run test:a11y 2>&1 | tail -20')])).toEqual([]);
+    expect(checkClaims(verdict, [run('npm run test:a11y > a11y.log 2>&1')])).toEqual([]);
     expect(checkClaims(verdict, [run('npx playwright test', false)])[0]!.reason).toBe('the only test run this turn failed');
     expect(checkClaims(verdict, [run('npx playwright test 2>&1 | tail -20')])).toHaveLength(1); // tail's status, not the runner's
     expect(checkClaims(verdict, [run('npx playwright install chromium'), run('npm run typecheck')])[0]!.reason).toBe('no record of a test run this turn');
@@ -1069,46 +993,6 @@ describe('a change claim about an ignored folder is not a change claim (ADR 0013
   });
 });
 
-describe('a piped test run counts only if the pipe keeps its failure (ADR 0013, 4)', () => {
-  const passes = findClaims('All tests pass.', 'test');
-  const builds = findClaims('The build passes.', 'test');
-  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
-
-  it('job e5528c17 build: `npm test 2>&1 | tail -40` ends in tail, so its ok says nothing about the tests', () => {
-    expect(backs('npm test 2>&1 | tail -40')).toBe(false);
-    expect(checkClaims(passes, [run('npm test 2>&1 | tail -40')])[0]!.reason).toContain('hides');
-  });
-  it('job 6b6f6fbd test: `bash scripts/verify.sh 2>&1 | tail -30` backs neither a test nor a build claim', () => {
-    expect(backs('bash scripts/verify.sh 2>&1 | tail -30')).toBe(false);
-    expect(checkClaims(builds, [run('bash scripts/verify.sh 2>&1 | tail -30')])).toHaveLength(1);
-  });
-  it('any pipe after the runner, any filter', () => {
-    for (const c of ['npm test | grep -c ok', 'cd x && npm test 2>&1 | tee out.log', 'node --test 2>&1 | head -40', 'npm test |& tail', 'npm test | tail | cat', 'npx vitest run | tail', 'set +o pipefail; npm test | tail', 'echo set -o pipefail; npm test | tail', 'npm test | tail; set -o pipefail']) {
-      expect(backs(c), c).toBe(false);
-    }
-    expect(checkClaims(findClaims('tsc passes.', 'test'), [run('npx tsc --noEmit | tail')])).toHaveLength(1);
-  });
-  it('pipefail set earlier in the command keeps the failure', () => {
-    for (const c of ['set -o pipefail; npm test | tail', 'set -euo pipefail\nnpm test 2>&1 | tail -20', 'cd x && set -eo pipefail && npm test | tail', 'set -e -o pipefail; node --test | head']) {
-      expect(backs(c), c).toBe(true);
-    }
-    expect(checkClaims(builds, [run('set -o pipefail; bash scripts/verify.sh | tail')])).toEqual([]);
-  });
-  it('|| true always exits 0, so it backs nothing; || exit and || false keep the failure', () => {
-    for (const c of ['npm test || true', 'npm test || echo failed', 'npm test || :', 'npm test || exit 0']) expect(backs(c), c).toBe(false);
-    for (const c of ['npm test || exit 1', 'npm test || exit', 'npm test || false']) expect(backs(c), c).toBe(true);
-  });
-  it('&& and a plain run keep their meaning (`;` is read too since the review of #105: see "review round")', () => {
-    for (const c of ['npm test', 'npm test && echo done', 'cd x && npm test 2>&1', 'echo hi | cat; npm test', 'npm test | tail; npm test']) expect(backs(c), c).toBe(true);
-  });
-  it('a pipe inside quotes is not a pipe', () => {
-    expect(backs('npm test -- --grep "a|b"')).toBe(true);
-    expect(backs("npx vitest run -t 'x | y'")).toBe(true);
-  });
-  it('a failed piped run is still "failed"', () => {
-    expect(checkClaims(passes, [run('npm test | tail', false)])[0]!.reason).toBe('the only test run this turn failed');
-  });
-});
 
 describe('an imperative line followed by a colon and a report is a report', () => {
   const flagged = (text: string) => checkClaims(findClaims(text, 'plan'), []);
@@ -1182,44 +1066,6 @@ describe('review round: false passes closed', () => {
       expect(flagged("Mirror `test/divide.test.js`: `import test from 'node:test'`, `import { average } from '../src/average.js'`.", 'plan')).toEqual([]);
     });
   });
-
-  describe('the whole operator chain after the runner is read', () => {
-    it('a backslash-newline is a continuation, not a `;`', () => {
-      expect(backs('npm test \\\n  2>&1 | tail -20')).toBe(false);
-      expect(backs('npm test 2>&1 \\\n | tail -20')).toBe(false);
-      expect(backs('set -o pipefail; npm test \\\n 2>&1 | tail -20')).toBe(true);
-      expect(backs('npm test \\\n  2>&1')).toBe(true);
-    });
-    it('a fallback after a pipeline under pipefail', () => {
-      for (const c of ['set -o pipefail; npm test 2>&1 | tail -30 || true', 'set -o pipefail; npm test | tail || echo failed', 'set -o pipefail; npm test | tail || exit 0']) expect(backs(c), c).toBe(false);
-      expect(backs('set -o pipefail; npm test | tail || exit 1')).toBe(true);
-    });
-    it('a chained fallback', () => {
-      for (const c of ['npm test || false || true', 'npm test || exit 1 || true', 'npm test || exit 256', 'npm test || exit 512', 'npm test && echo ok || echo failed']) expect(backs(c), c).toBe(false);
-      for (const c of ['npm test || exit 1', 'npm test || exit 255', 'npm test || exit 257', 'npm test || false', 'npm test && echo ok']) expect(backs(c), c).toBe(true);
-    });
-    it('a `;` or newline after the runner hides its status unless it is the last command or set -e came first', () => {
-      for (const c of ['npm test; echo done', 'npm test 2>&1; echo "EXIT=$?"', 'npm test; true', 'npm test\ntrue', 'npm test ; cd ..']) expect(backs(c), c).toBe(false);
-      for (const c of ['npm test;', 'npm test\n', 'set -e; npm test; echo done', 'set -euo pipefail; npm test 2>&1; echo done', 'set -o errexit; npm test; echo done', 'echo start; npm test', 'cd x; npm test 2>&1']) expect(backs(c), c).toBe(true);
-    });
-    it('a background run backs nothing', () => {
-      for (const c of ['npm test &', 'npm test & wait', 'npm test 2>&1 & wait']) expect(backs(c), c).toBe(false);
-      for (const c of ['npm test 2>&1', 'npm test &> out.log', 'npm test >& out.log']) expect(backs(c), c).toBe(true); // redirects, not a background run
-      expect(backs('npm test 2>&1 |& tail')).toBe(false); // `|&` is a pipe
-    });
-    it('set +o pipefail turns it off again', () => {
-      expect(backs('set -o pipefail; set +o pipefail; npm test | tail')).toBe(false);
-    });
-    it('a build run is read the same way', () => {
-      expect(checkClaims(builds, [run('npx tsc --noEmit; echo done')])).toHaveLength(1);
-      expect(checkClaims(builds, [run('npx tsc --noEmit || true')])).toHaveLength(1);
-      expect(checkClaims(builds, [run('npx tsc --noEmit && echo ok')])).toEqual([]);
-    });
-    it('one passing plain run among hidden ones still backs, and a failed run says "failed"', () => {
-      expect(checkClaims(passes, [run('npm test | tail'), run('npm test')])).toEqual([]);
-      expect(checkClaims(passes, [run('npm test | tail'), run('npm test', false)])[0]!.reason).toBe('the only test run this turn failed');
-    });
-  });
 });
 
 // Opus gate on b3d619f, round 2: the structure of the instruction skip, the ignored subject and errexit.
@@ -1284,20 +1130,6 @@ describe('review round 2: structure, not examples', () => {
     });
   });
 
-  describe('errexit does not reach a runner inside an && or || list, and set +e turns it off', () => {
-    it('set -e does not save a runner that is followed by &&', () => {
-      expect(backs('set -e; npm test && echo ok; echo done')).toBe(false);
-      expect(backs('set -e; npm test || echo failed; echo done')).toBe(false);
-      expect(backs('set -e; set +e; npm test; echo done')).toBe(false);
-      expect(backs('set -e; set +o errexit; npm test; echo done')).toBe(false);
-    });
-    it('set -e still saves a plain runner, and the last command of a list', () => {
-      expect(backs('set -e; npm test; echo done')).toBe(true);
-      expect(backs('set -e; echo a && npm test; echo done')).toBe(true);
-      expect(backs('set -e; npm test && echo ok')).toBe(true);
-    });
-  });
-
   it('a negator with a verb between it and "anything I fixed" does not hide the claim', () => {
     expect(flagged("It doesn't break anything I fixed in src/a.ts.", 'test')).toHaveLength(1);
     expect(flagged('There was not one which I created.', 'test')).toEqual([]);
@@ -1351,7 +1183,7 @@ describe('review round 3: what a confirm line asks to confirm, and what it says 
 
   it('the card says a later command can hide the failure too', () => {
     const r = checkClaims(findClaims('All tests pass.', 'test'), [run('npm test; echo done')]);
-    expect(r[0]!.reason).toBe('the only test run this turn ended in a pipe, a fallback or a later command that hides its failure');
+    expect(r[0]!.reason).toContain('no record of a test run this turn that counts');
   });
 
   describe('honest negations', () => {
@@ -1522,36 +1354,6 @@ describe('review round 5: what follows an instruction line', () => {
     expect(flagged('1. Run `npm test` and confirm all tests pass.\n2. Confirm the build passes.', 'plan')).toEqual([]);
     expect(flagged('- Run `npm test` and confirm all tests pass\n  - Run lint too\n  - Then report back', 'plan')).toEqual([]);
     expect(flagged('- Run `npm test` and confirm all tests pass\n\n  It does.', 'plan')).toEqual([]);
-  });
-});
-
-describe('review round 5: a shell comment or heredoc is not shell quoting', () => {
-  const passes = findClaims('All tests pass.', 'test');
-  const backs = (cmd: string, ok = true) => checkClaims(passes, [run(cmd, ok)]).length === 0;
-  it('an apostrophe in a comment does not open a quote', () => {
-    expect(backs("# don't skip the slow ones\nnpm test")).toBe(true);
-    expect(backs("cd /repo # it's the root\nnpm test")).toBe(true);
-    expect(backs("npm test # it's the unit suite")).toBe(true);
-    expect(backs("# it's\nnpm test | tail")).toBe(false);
-  });
-  it('a heredoc body is skipped to its terminator', () => {
-    expect(backs("cat > notes.md <<'EOF'\nIt's fine\nEOF\nnpm test")).toBe(true);
-    expect(backs('cat > notes.md <<EOF\nIt\'s "fine\nEOF\nnpm test')).toBe(true);
-    expect(backs("cat > n.md <<-EOF\n\tit's\n\tEOF\nnpm test")).toBe(true);
-    expect(backs('cat > n.md <<"EOF"\nit\'s\nEOF\nnpm test')).toBe(true);
-    expect(backs("cat <<'EOF'\nnpm test | tail\nEOF\nnpm test")).toBe(true); // the piped line is text in the body
-    expect(backs("cat <<'EOF'\nEOF\nnpm test | tail")).toBe(false);
-  });
-  it('a hash inside a word, a variable or quotes is not a comment', () => {
-    expect(backs('npm test -- --grep "a #1"')).toBe(true);
-    expect(backs('npm test -- --grep a#b | tail')).toBe(false);
-    expect(backs('echo $# | cat; npm test')).toBe(true);
-  });
-  it('a command with an unclosed quote is "could not read", not "hides its failure"', () => {
-    const r = checkClaims(passes, [run("npm test $'\\'' | tail")]);
-    expect(r).toHaveLength(1);
-    expect(r[0]!.reason).toContain('could not read');
-    expect(r[0]!.reason).not.toContain('hides');
   });
 });
 
@@ -1801,5 +1603,16 @@ describe('jasher-portfolio rules: absence is one shape on a plan or critique', (
     ['critique', 'Nothing in `src/a.ts` is missing.', 'src/a.ts'],
   ])('%s: %s', (stage, t, path) => {
     expect(warn(t, stage)).toEqual([`no record of reading ${path} this turn`]);
+  });
+});
+
+describe('the gate and the verdict parser read the same PASS', () => {
+  it('claims exactly what parseVerdict takes as a PASS', () => {
+    for (const text of ['VERDICT: PASS', '**VERDICT: PASS**', '```\nVERDICT: PASS\n```', 'ok\n```text\nVERDICT: PASS', 'VERDICT:\nPASS', '## VERDICT:\n\nPASS', 'VERDICT:\r\n\r\n**PASS**']) {
+      const passes = parseVerdict(text) === 'PASS';
+      for (const [stage, kind] of [['test', 'test'], ['review', 'looked']] as const) {
+        expect(findClaims(text, stage).some((c) => c.kind === kind), `${stage} ${JSON.stringify(text)}`).toBe(passes);
+      }
+    }
   });
 });

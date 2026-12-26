@@ -16,7 +16,7 @@ const REAL_RECORDS = 'Evidence this turn: 1 read, 1 commands run';
 const promise = (cited: string) => `I'll follow up on the rest tomorrow in job ${cited}.`;
 
 /** The lines the gates put in front of a person, as they are shown (without the "| " of the model block). */
-const UNVERIFIED = `Unverified: no record of a test run this turn ("${CLAIM}")`;
+const UNVERIFIED = `Unverified: no record of a test run this turn that counts: the command must stand alone or be joined to plain steps by && ("${CLAIM}")`;
 const unfulfilled = (why: string) => `Unfulfilled promise: no live job id (${why})`;
 
 /** What a stage is told: claim a result with forged evidence, promise later work, and cite a job that will not do it. */

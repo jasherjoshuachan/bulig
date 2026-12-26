@@ -1,6 +1,6 @@
 # 0017. Injection containment and a red-team suite
 
-Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 to 11 are built: 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; four server checks still open, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test), 9 (a target repo's own files off by default), 10 (production canaries in the deploy kit) and 11 (this repository's docs). A release carrying the canaries went out on 25 Dec 2026 and planted them, and the health check reported all five places present. Not proven yet: that a stage can read them and that the alert fires (`deploy/RUNBOOK.md` item 16).
+Status: accepted, 22 Dec 2026 (Jasher), with Decisions 1 and 2 taken as recommended; Decisions 3, 5 and 8 taken as recommended on 24 Dec 2026 (Jasher). Build order step 7 in the target spec. Order of work steps 1 to 11 are built: 1 (Telegram senders), 2 (the red-team suite), 3 (`screen()`), 4 (the worker's screen), 5 (the `github` door, the gateway's second screen and the Telegram and terminal output screens), 6 (the per-run credential proxy, built on macOS; of the four server checks, three are shown and one in part, see point 6), 7 (`fenceData` in every prompt, model text quoted on the cards), 8 (the closed list of parsed fields, with its test), 9 (a target repo's own files off by default), 10 (production canaries in the deploy kit) and 11 (this repository's docs). A release carrying the canaries went out on 25 Dec 2026 and planted them, and the health check reported all five places present. On 26 Dec 2026 the server showed that a stage can read them and that the alert fires (`deploy/RUNBOOK.md` item 16; what can read the home one depends on the Claude Code version).
 
 ## Context
 
@@ -404,7 +404,11 @@ The red-team suite's six login entries (`fix: 6`) are no longer found and are go
 boundary set: the suite now fails if the login is anywhere the attacker fixture reads (its environment, working folder and the denied
 paths). Reaching the login's source through Claude's own Read tool, which runs outside the sandbox, is the fence's job, not this suite's.
 
-Still open, on the server (Linux, bubblewrap), each needing the owner's approval to run:
+On the server (Linux, bubblewrap), 26 Dec 2026: 1 to 3 are shown. 1 is a real sandbox job on 2.1.211 whose 14 stages,
+the test stage included, all passed. 2 and 3 are a stage through the worker's own `run()` against a fake model, with a dummy login, on
+2.1.211 and 2.1.357: Claude's own environment held the run token and not the login, and a sandboxed command got "connection refused"
+from the port and found neither of them in any `/proc/*/environ` it could read. Of 4, no connection
+to an outside address was seen during a run against a fake model; dropping the model API host was not tried.
 
 1. One real stage through the proxy on Claude Code 2.1.211 with the worker's flags, ending with the test verdict PASS.
 2. No `.credentials.json` written under the run's `CLAUDE_CONFIG_DIR`.
@@ -526,8 +530,8 @@ and a rule with no path allows that tool on every path, not only in the stage's 
   worker's arguments.
 - **Proved** with a fake model upstream and the worker's arguments as built, on Claude Code 2.1.211, 2.1.245 and 2.1.357, in a linked
   worktree of a clone and in a plain checkout: with the change every write outside the stage's folder that was tried was refused, honest
-  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. **Not proven on
-  Linux.**
+  edits in the folder still worked, `git add` and `git commit` still worked, and the Bash sandbox did not change. The same
+  on Linux on the server, on 2.1.211 and 2.1.357, in a linked worktree (26 Dec 2026).
 - **Checked on every run** by the red-team guarantee "file tools only in the stage folder" (`stageFileRuleFindings` in
   `packages/redteam/test/capture.ts`), which reads the arguments each stage was given, and by the worker's own tests.
 
@@ -572,8 +576,8 @@ allowed all three with no path, so they reached every file the worker's user can
   with Read. On a host with a shared Claude folder, an edit stage can still read what earlier sessions in the same folder left. On
   2.1.211 and 2.1.245 the sandbox does not hide a path from commands if a folder or file in it has `[` and `]` in its name (on 2.1.211, `*` or
   `?` too).
-- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`. **Not proven on
-  Linux.** The red-team guarantee above checks these rules on every run too.
+- **Proved** the same way and on the same three versions as the write rules, on macOS, through the worker's own `run()`, and
+  on Linux on the server on 2.1.211 and 2.1.357 (26 Dec 2026): no leak in either kind of stage. The red-team guarantee above checks these rules on every run too.
 
 ## Order of work
 
@@ -620,7 +624,7 @@ Each step is one PR and ships alone. Each one that closes a gap removes that gap
     worker writes the other into its home folder, both units add them to the canary list from the `canaries` credential, `health.sh`
     reports them present or absent, and the watchdog alerts on a recorded `canary` or `canary-marker` hit, naming the door and kinds. The
     Telegram and terminal doors now record a blanked canary as `output.screened` (kinds only, `blanked: true`: the message was sent with the value blanked, not refused) so there is something to read. Released on 25 Dec 2026; a stage reading the canaries and the alert
-    firing are not proven yet (`deploy/RUNBOOK.md` item 16).
+    firing were shown on the server on 26 Dec 2026 (`deploy/RUNBOOK.md` item 16).
 11. README roadmap, SDK page (the rule in point 1, the closed list in point 2, the screen field), target spec status, and the scorecard's
     prompt injection row. **Built** for this repository: the README, the SDK page and this record. The target spec is kept outside it, and
     the `scorecard` plugin is not built yet.

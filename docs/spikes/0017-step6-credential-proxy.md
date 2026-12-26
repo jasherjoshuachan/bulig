@@ -189,6 +189,8 @@ They close because the stage no longer holds the login to transform. The suite t
 
 ## What remains to prove on the server
 
+**Update, 26 Dec 2026:** 1 to 3 are shown and 4 only in part. See [ADR 0017](../adr/0017-injection-containment-and-a-red-team-suite.md), point 6.
+
 Each of these needs the Linux worker host (bubblewrap, the worker's network namespace, the systemd credentials), so they belong to the
 build's own proof, not this spike:
 

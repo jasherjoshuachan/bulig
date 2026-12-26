@@ -37,10 +37,15 @@ const NOT_A_FAULT = [
   // A screen that stopped a secret did its work.
   /refused by the [a-z' ]{1,40} screen\b/,
   // The Claude account ran out. The wording differs by the limit: session, weekly, monthly spend, credits.
-  /usage limit|rate limit|hit your [\w' -]{0,40}limit|out of (?:extra )?usage|credit balance is too low/i,
+  /usage limit|rate limit|hit your [\w' -]{0,40}limit|\b\d+-hour limit reached|out of (?:extra )?usage|credit balance is too low/i,
+  // The model API was down or not reachable, or the Claude login ran out. Claude Code's own sentences.
+  /\bAPI Error: (?:Repeated )?(?:401|403|429|5\d\d)\b|\bAPI Error: [^\n]{0,60}(?:connection|network|timed out)|overloaded_error|OAuth token has expired|Please run \/login/i,
   // A person closed the pull request, which is a no.
   /was closed without being merged/,
 ];
+
+/** Bulig's own credential proxy said no. Claude Code reports it as a 401 of the model API, which it is not. */
+const OWN_PROXY = /\brun token refused\b/;
 
 /** Why a failed job failed, or undefined when it says nothing about Bulig: a person's no, a usage limit, a secret a screen stopped. */
 export function signatureOf(stages: readonly Stage[]): Signature | undefined {
@@ -50,7 +55,7 @@ export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const out = outOf(s);
   const why = `${text(out.error)}\n${text(out.refused)}\n${text(out.reason)}`;
   const kind = ((): Kind | undefined => {
-    if (NOT_A_FAULT.some((r) => r.test(why))) return undefined;
+    if (!OWN_PROXY.test(why) && NOT_A_FAULT.some((r) => r.test(why))) return undefined;
     if (Array.isArray(out.outOfScope) && out.outOfScope.length) return 'out-of-scope';
     if (out.scopeError) return 'no-scope';
     if ((Array.isArray(out.conflicts) && out.conflicts.length) || /merge conflict/i.test(why)) return 'conflict';

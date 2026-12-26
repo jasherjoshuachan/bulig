@@ -1078,15 +1078,21 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           // From a worktree, gh can merge and then fail to switch branches. Trust the PR state, not the exit code.
           // --match-head-commit pins the merge to the approved commit: a push that races the merge makes gh refuse.
           const merge = await runGh(cwd, ['pr', 'merge', n, '--squash', '--delete-branch', '--match-head-commit', headSha]);
-          if (merge.code !== 0) {
-            const state = await runGh(cwd, ['pr', 'view', n, '--json', 'state']);
-            const merged = state.code === 0 && (JSON.parse(state.stdout) as { state: string }).state === 'MERGED';
-            if (!merged) {
-              const why = `gh pr merge failed (exit ${merge.code}): ${clipText((merge.stderr || merge.stdout).trim(), 400)}`;
-              // A conflict stays a conflict until someone changes the branch, so asking again would loop.
-              return PERMANENT_MERGE_FAILURE.test(merge.stderr + merge.stdout) ? giveUp(why) : refuse(why);
-            }
+          // It pins nothing when someone merged the PR by hand a moment earlier: gh then says "already merged" and exits 0. So the
+          // commit that went in is read back whatever the exit code was.
+          const readBack = await again(() => runGh(cwd, ['pr', 'view', n, '--json', 'headRefOid,state']));
+          const after = readBack.code === 0 ? (JSON.parse(readBack.stdout) as { headRefOid: string; state: string }) : undefined;
+          if (after?.state === 'MERGED' && after.headRefOid !== headSha) {
+            return giveUp(`PR #${number} was merged at ${short(after.headRefOid)}, not the approved ${short(headSha)}`);
           }
+          if (merge.code !== 0 && after?.state !== 'MERGED') {
+            const why = `gh pr merge failed (exit ${merge.code}): ${clipText((merge.stderr || merge.stdout).trim(), 400)}`;
+            // A conflict stays a conflict until someone changes the branch, so asking again would loop.
+            return PERMANENT_MERGE_FAILURE.test(merge.stderr + merge.stdout) ? giveUp(why) : refuse(why);
+          }
+          // Asking again is safe: the gate above reads the PR first, and a merge that landed is not made twice.
+          if (!after) return refuse(`merged, but could not read back which commit: ${clipText((readBack.stderr || readBack.stdout).trim(), 200)}`);
+          if (after.state !== 'MERGED') return refuse(`gh said the merge went through, but PR #${number} still reads ${after.state}`);
 
           await tidy(cwd, worktree, branch, baseRef);
           ctx.emit('pr.merged', await mergedPayload(cwd, number), event.jobId);

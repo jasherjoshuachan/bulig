@@ -11,7 +11,12 @@ pass=0
 fail=0
 
 ok() { pass=$((pass + 1)); echo "  ok    $1"; }
-bad() { fail=$((fail + 1)); echo "  FAIL  $1"; }
+# BULIG_TEST_FAILS (set by run.sh): a file every suite adds its failures to, so run.sh can repeat them at the end
+bad() {
+  fail=$((fail + 1))
+  echo "  FAIL  $1"
+  if [ -n "${BULIG_TEST_FAILS:-}" ]; then printf '%s: %s\n' "$(basename "$0")" "$1" | head -c 600 >>"$BULIG_TEST_FAILS"; echo >>"$BULIG_TEST_FAILS"; fi
+}
 expect_ok() {
   local label="$1"
   shift

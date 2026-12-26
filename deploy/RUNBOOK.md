@@ -426,7 +426,14 @@ A pack is a private plugin in a folder of its own. A release does not carry it a
 
 **Why not readable by everyone.** A pack is there because it is private: its prompts and rules are not for the other users on the host, and `bulig-worker`, which runs Claude, is one of them. Only the kernel reads a pack, so only its group may.
 
-**Take one out.** Take the name out of `enabled` and restart. Keep the path under `packs` if you like, but **leave the repository in `packRepos` until its jobs are ended**: without it, the next start resumes them as dev jobs. While no pack is enabled `serve` warns at start that nothing takes those jobs. To go back to the pack's last version, swap `my-pack.old` in and restart.
+**Take one out.** End its jobs while it still runs: with the pack off nothing ends them, and `/cancel` says a job is cancelled while it stays open.
+
+1. Take the chat's alias for its repository out of `channel-telegram`'s `repos` and restart, so no new job starts. Do not `/retry` one of its old jobs either.
+2. Check with `/status` that none of its jobs is open, and `/cancel` the ones that are.
+3. Take the name out of `enabled` and restart. Keep the path under `packs` if you like. `serve` warns at start while no pack takes the jobs of a `packRepos` repository.
+4. Only then take the repository out of `packRepos`: a job still open there is resumed as a dev job at the next start.
+
+If a job is stranded, put the name back in `enabled`, restart, cancel it, and do step 3 again. To go back to the pack's last version, swap `my-pack.old` in and restart.
 
 **Before rolling Bulig back to a release from before packs,** take the pack out of `enabled`. That release does not know the name and refuses to start. It does not know `packRepos` either, so end the pack's jobs first.
 

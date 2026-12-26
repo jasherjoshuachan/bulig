@@ -16,7 +16,7 @@ Finds what keeps failing in Bulig's own record and drafts one fix at a time (ADR
 
 It needs no grant.
 
-Once a day it reads each recent failed job and names its ending as `<stage>:<kind>`, for example `test:rejected`. The kinds are a closed list: `rejected`, `out-of-scope`, `no-scope`, `conflict`, `checks`, `timeout`, `missing-tool`, `error`. A person's no, a usage limit and a secret stopped by a screen are not faults and are not counted. Neither are test jobs (`[synthetic]`), drafts, or a stage cut off by a restart.
+Once a day it reads each recent failed job and names its ending as `<stage>:<kind>`, for example `test:rejected`. The kinds are a closed list: `rejected`, `out-of-scope`, `no-scope`, `conflict`, `checks`, `timeout`, `missing-tool`, `error`. A person's no, a usage limit, a model API that is down, an expired Claude login and a secret stopped by a screen are not faults and are not counted. Neither are test jobs (`[synthetic]`), drafts, or a stage cut off by a restart.
 
 If one ending reaches `minJobs`, it makes a job with a `[draft]` title. It makes none while an earlier one of its own is still open. Say no on the plan card and it does not ask about that ending again for `quietDays`.
 

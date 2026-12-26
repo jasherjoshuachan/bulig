@@ -78,7 +78,7 @@ export function packContext(name: string, emits: readonly string[], ctx: PluginC
     if (type === 'channel.post.requested') ctx.require('channel.post');
     if (!jobId) return no(`emit "${type}" without a job`);
     // A copy, because the event may leave later than this call: what was checked is what is sent.
-    const copy: unknown = JSON.parse(JSON.stringify(payload ?? null));
+    const copy: unknown = structuredClone(payload ?? null);
     if (type === 'stage.requested' && (copy as { mode?: unknown } | null)?.mode !== 'readonly') no('ask for a stage that is not "readonly"');
     return { payload: copy, jobId };
   };

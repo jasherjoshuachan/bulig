@@ -36,6 +36,11 @@ for (const adapter of ADAPTERS) {
       const done = rig.events.filter((e) => e.type === 'stage.completed');
       expect(done).toHaveLength(6);
       expect(done.every((e) => (e.payload as { workerId: string }).workerId === 'mac' && e.source === 'worker-gateway')).toBe(true);
+      // The worker's folder holds the job as a commit of its own, so the only hash the reviewer may be given is the base, which is on origin.
+      const reviewed = rig.events.find((e) => e.type === 'stage.requested' && (e.payload as { stage: string }).stage === 'review');
+      const { sha, base } = stages.find((s) => s.name === 'docs')!.output as { sha: string; base: string };
+      expect(sha).not.toBe(base);
+      expect([...new Set((reviewed!.payload as { prompt: string }).prompt.match(/\b[0-9a-f]{40}\b/g))]).toEqual([base]);
       expect(prCreates(rig.world.ghLog)).toBe(1);
     });
 

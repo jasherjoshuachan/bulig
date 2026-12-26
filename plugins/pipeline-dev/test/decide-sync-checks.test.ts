@@ -138,3 +138,20 @@ describe('decide(): wait for the PR checks before the merge card', () => {
     expect(decide(run, stages, 2)).toEqual({ kind: 'fail', reason: 'checks failed: could not announce checks.requested: store down' });
   });
 });
+
+describe('decide(): a draft job stops at its pull request (ADR 0019)', () => {
+  const draft = { status: 'running' as const, title: '[draft] Fix the footer' };
+  const upToPr = () => [...planned(), ...round('h1')];
+  const green = () => [...upToPr(), st('checks', 'passed', { count: 1 })];
+
+  it('asks for the plan and waits for the checks like any job, then ends done and never asks for the last approval', () => {
+    expect(decide(draft, planned().slice(0, 3), 2)).toEqual({ kind: 'approve', which: 'plan' });
+    expect(decide(draft, upToPr(), 2)).toEqual({ kind: 'checks' });
+    expect(decide(draft, green(), 2)).toEqual({ kind: 'done' });
+    expect(decide({ ...draft, title: 'Fix the [draft] banner' }, green(), 2)).toMatchObject({ kind: 'approve' });
+  });
+
+  it('failing checks still go back to the build stage', () => {
+    expect(decide(draft, [...upToPr(), failing('failing', 'Test failed')], 2)).toMatchObject({ kind: 'stage', name: 'build' });
+  });
+});

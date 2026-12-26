@@ -30,17 +30,16 @@ bulig/ (pnpm workspaces, TypeScript, vitest)
     memory             lessons that fade, per repo
     monitor            HTTP, quiet-job and failed-stage checks on its own timer; reports only a change of state, never acts
     live-check         looks at the live site after the deploy: status and text over HTTP, no browser
-    self-diagnosis     one draft fix at a time, never merges
-    scorecard          public page of how the system is doing
+    self-diagnosis     finds what keeps failing in the record and drafts one fix at a time, never merges
 ```
 
-What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the shared packages `scope`, `secret-scan`, `git`, `credentials` and `text`, and eleven plugins. Which ones run depends on the config:
+What exists today: `packages/core`, `packages/plugin-sdk`, `packages/cli`, the shared packages `scope`, `secret-scan`, `git`, `credentials` and `text`, and twelve plugins. Which ones run depends on the config:
 
 - **On when the config has no `enabled` list:** `channel-cli` (a terminal channel), `worker-claude-code`, `gate-evidence` and `gate-promise` (v0.2, both in warn mode, see [gate-evidence](plugins/gate-evidence/README.md) and [gate-promise](plugins/gate-promise/README.md)), `github` and `pipeline-dev`.
 - **Off until the config enables them:** `channel-telegram`, `live-check` (v0.5, the Eyes stages after the merge, opt-in per repo, see [Eyes](#eyes-after-the-merge)) and `memory` (v0.4, see [Memory recall](#memory-recall-before-the-plan-opt-in)).
-- **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)) and `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)).
+- **Loaded only by `serve`, and off until the config enables them:** `worker-gateway` (workers on other machines, see [its README](plugins/worker-gateway/README.md)), `monitor` (v0.4, see [Monitors](#monitors-opt-in-serve-only)) and `self-diagnosis` (v1.0, see [Self-diagnosis](#self-diagnosis-opt-in-serve-only)).
 
-`self-diagnosis` and `scorecard` are planned.
+The scorecard is a command, not a plugin: see [Scorecard](#scorecard).
 
 ## Roadmap
 
@@ -135,7 +134,7 @@ An install that fails, cannot reach the network or runs past the limit is a warn
 
 `run` and `approve` start the kernel, drive the job until it needs you (`awaiting_approval`) or ends (`done`, `failed`), then exit. Everything is saved in SQLite, so the next command carries on from the stored state. Only one Bulig process may use a database at a time; a lock file next to it enforces that.
 
-The config is searched in the current folder (`bulig.config.json`), then `~/.bulig/config.json`. It holds `enabled` (which plugins run; leave it out and you get `channel-cli`, `worker-claude-code`, `gate-evidence`, `gate-promise`, `github` and `pipeline-dev`; write it and that list is used as written), `grants` (what each plugin may do, see [ADR 0003](docs/adr/0003-capability-manifest.md); a channel needs `approval.grant` to answer approvals (channel-cli prints without it), and `pipeline-dev` needs `merge.request` and `jobs.write`), `eventCapabilities` (optional extra rules for which capability an event type needs), `pluginConfig` (per plugin settings) and `dbPath` (default `~/.bulig/bulig.sqlite`). Set `tokenEnv` on the github plugin to the name of an environment variable that holds a GitHub token, for example `BULIG_GH_TOKEN`, and `authorName` and `authorEmail` to the identity the bot signs its commits with (`scripts/serve-with-keychain.sh` loads the token from the Keychain item `bulig-github-bot`). The token is read from the environment only and is never written to a file. A job that fails, is denied or is cancelled has its worktree and local branch removed (the branch on origin is left alone). Set `keepFailedWorktrees: true` in the `pipeline-dev` config to keep them for a look. Plugins can keep a little state of their own between runs; see [ADR 0004](docs/adr/0004-plugin-state.md). The `worker-claude-code` config takes an optional `baseBranch`: the branch its list of changed files (`changedPaths` on `stage.completed`) is built against, by default origin's default branch, the same as the gateway. If the gateway config also sets `baseBranch`, set the same value in both, or the two lists are built against different bases.
+The config is searched in the current folder (`bulig.config.json`), then `~/.bulig/config.json`. It holds `enabled` (which plugins run; leave it out and you get `channel-cli`, `worker-claude-code`, `gate-evidence`, `gate-promise`, `github` and `pipeline-dev`; write it and that list is used as written), `grants` (what each plugin may do, see [ADR 0003](docs/adr/0003-capability-manifest.md); a channel needs `approval.grant` to answer approvals (channel-cli prints without it), and `pipeline-dev` needs `merge.request` and `jobs.write`), `eventCapabilities` (optional extra rules for which capability an event type needs), `pluginConfig` (per plugin settings) and `dbPath` (default `~/.bulig/bulig.sqlite`). Set `tokenEnv` on the github plugin to the name of an environment variable that holds a GitHub token, for example `BULIG_GH_TOKEN`, and `authorName` and `authorEmail` to the identity the bot signs its commits with (`scripts/serve-with-keychain.sh` loads the token from the Keychain item `bulig-github-bot`). The token is read from the environment only and is never written to a file. A job that fails, is denied or is cancelled, or a draft that stopped at its pull request, has its worktree and local branch removed (the branch on origin is left alone). Set `keepFailedWorktrees: true` in the `pipeline-dev` config to keep them for a look. Plugins can keep a little state of their own between runs; see [ADR 0004](docs/adr/0004-plugin-state.md). The `worker-claude-code` config takes an optional `baseBranch`: the branch its list of changed files (`changedPaths` on `stage.completed`) is built against, by default origin's default branch, the same as the gateway. If the gateway config also sets `baseBranch`, set the same value in both, or the two lists are built against different bases.
 
 `store` picks where the kernel keeps its record. The default, `{ "kind": "sqlite" }`, uses the file at `dbPath`. `{ "kind": "postgres", "urlEnv": "BULIG_DATABASE_URL" }` uses the Postgres database whose connection string is in that environment variable; the string itself never goes in the config file. `bulig status`, `history`, `approve` and `deny` read from the same store. Nothing moves your existing SQLite data across. See [docs/postgres.md](docs/postgres.md) for setup, how to run the Postgres tests, and what is not done yet.
 
@@ -214,6 +213,16 @@ A gate is an ordinary plugin that needs no capability. It subscribes to the even
 | `input` | `stage.completed` | The event it reads. The CLI sets `stage.checked` when `gate-evidence` is also on. |
 
 Gates chain: `stage.completed -> gate-evidence -> stage.checked -> gate-promise -> stage.screened -> pipeline-dev`. Each gate forwards what it read, so with both on neither drops the other's marks and the pipeline hears one event per stage. The CLI sets `stageResultEvent` to the last gate that is on (`stage.checked` behind `gate-evidence` alone, `stage.screened` behind `gate-promise`), whatever the order in `enabled`.
+
+### Scorecard
+
+```
+pnpm bulig scorecard                 # the last 30 days
+pnpm bulig scorecard --days 7        # another window
+pnpm bulig scorecard --md            # the same as a Markdown page (--json for a program)
+```
+
+It adds up what the record already holds: merged changes that passed review at the exact commit merged, gate checks that found a claim or promise the record does not back, jobs that opened more than one pull request, stages picked up after a crash, and the cost and time per job by week. A row with nothing to judge says `no data`, not `met`. It only reads, so it works while `serve` runs, and it covers jobs from before the command existed. No title, repository, id or model text is on it. Nothing is published: `--md` prints the page and you decide where it goes. The reasoning is in [ADR 0018](docs/adr/0018-a-scorecard-from-the-record.md).
 
 ### Soak counter and the switch to enforce
 
@@ -299,6 +308,12 @@ The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and
 | `monitor` | `serve` only | `net.http` for HTTP checks. Telegram to hear about it: without `channel-telegram`, serve warns at start that changes reach only the event log. |
 
 Only `serve` loads it, because its checks run for as long as the process lives. `run`, `approve`, `deny` and `resume` leave it out even when `enabled` lists it: a one-off command would run each check once and keep a change of state that no chat was told about, so the next `serve` would not say it again.
+
+### Self-diagnosis (opt-in, serve only)
+
+Once a day the [self-diagnosis plugin](plugins/self-diagnosis/README.md) reads the failed jobs on record, with no model. When at least three in two weeks ended the same way, it makes one job on Bulig's own source to fix that. You get the plan card as for any job, so nothing is built before you say yes. The job is a draft: it ends at an open pull request and never asks for the merge.
+
+**Draft jobs.** Any job whose title starts with `[draft]` (the mark must come first) works this way: `/dev my-project [draft] Tidy the footer`. It is planned, approved, built, tested and reviewed as usual, waits for the pull request's checks, and ends `done` with the pull request open. Merge it on GitHub if you want it. The reasoning is in [ADR 0019](docs/adr/0019-self-diagnosis-and-draft-jobs.md).
 
 ## Run it from Telegram
 

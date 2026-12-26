@@ -68,7 +68,7 @@ describe('a post on the terminal', () => {
     expect(r.lines.at(-1)).toMatch(/SCREEN: the text holds something shaped like a credential \(.+\); look before you use it$/);
   });
   it('is dropped with a warning when it names no job or has no text', async () => {
-    for (const r of [await run('SECRET DRAFT', false), await run('  '), await run(7)]) {
+    for (const r of [await run('SECRET DRAFT', false), await run('  '), await run('\u200b\u00ad'), await run(7)]) {
       expect(r.lines).toEqual([]);
       expect(r.warnings).toEqual([expect.stringContaining('dropped a post from ops-pack')]);
       expect(r.warnings.join()).not.toContain('SECRET');

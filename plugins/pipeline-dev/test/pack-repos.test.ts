@@ -1,6 +1,7 @@
 import { definePlugin, type PluginContext } from '@bulig/plugin-sdk';
 import { describe, expect, it } from 'vitest';
 import pipeline, { isPackRepo, parsePackRepos } from '../src/index.ts';
+import { withoutPackJobs } from '../src/pack-repos.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, openApproval, settle, types, type Script, type Sent } from './harness.ts';
 
 /** ADR 0021, Decision 3: the dev pipeline leaves every job on a repo in `packRepos` alone. */
@@ -121,5 +122,26 @@ describe('a job on a pack repo', () => {
     }
     await settle(r.k);
     for (const n of [0, 2]) expect(r.worker.filter((w) => w.jobId === devs[n]!.id).map((w) => w.stage)).toContain('build');
+  });
+
+  it('looks a job up twice, and then lets the handler have the event', async () => {
+    const run = async (fails: number, repo: string) => {
+      let left = fails;
+      let handler!: (e: never) => Promise<void>;
+      const ctx = withoutPackJobs(
+        {
+          on: (_: string, h: typeof handler) => void (handler = h),
+          jobs: { get: async (id: string) => (left-- > 0 ? Promise.reject(new Error('the store timed out')) : { id, repo }) },
+        } as unknown as PluginContext,
+        packRepos,
+      );
+      const heard: string[] = [];
+      ctx.on('stage.completed', (e) => void heard.push(e.type));
+      await handler({ type: 'stage.completed', jobId: 'j', payload: {} } as never);
+      return heard.length;
+    };
+    expect(await run(1, '/repo')).toBe(1);
+    expect(await run(1, PACK)).toBe(0);
+    expect(await run(2, '/repo')).toBe(1);
   });
 });

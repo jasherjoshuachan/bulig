@@ -1,12 +1,14 @@
-import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteStore } from '@bulig/core';
+import github from '@bulig/github';
 import pipeline from '@bulig/pipeline-dev';
+import { definePlugin, type Plugin } from '@bulig/plugin-sdk';
 import { createTelegramChannel } from '@bulig/channel-telegram';
 import { FakeTelegram, until } from '../../../plugins/channel-telegram/test/fake-telegram.ts';
 import { loadConfig, runCli, type Io } from '../src/index.ts';
@@ -161,6 +163,16 @@ describe('the check of a pack folder', () => {
     }
   });
 
+  it('steps over a pipe or a socket, which hold no code, but not one in the place of the entry', async () => {
+    const root = temp();
+    const dir = makePack(root);
+    execFileSync('mkfifo', ['-m', '666', join(dir, 'pipe')]);
+    expect(check(root, dir)()).toBe(dir);
+    rmSync(join(dir, 'src', 'index.ts'));
+    execFileSync('mkfifo', [join(dir, 'src', 'index.ts')]);
+    await expect(loadPacks({ packs: { 'ops-pack': dir }, enabled: ['ops-pack'], grants: {} }, { trustParentsOf: root, repos: [], home: root })).rejects.toThrow(/it has no .*index\.ts/);
+  });
+
   it('says so when the folder is missing or is a file', () => {
     const root = temp();
     expect(check(root, join(root, 'gone'))).toThrow(`pack "ops-pack": ${join(root, 'gone')} does not exist.`);
@@ -171,7 +183,7 @@ describe('the check of a pack folder', () => {
 
 describe('loading a pack', () => {
   const at = (root: string, dir: string, over: { enabled?: string[]; grants?: Record<string, string[]> } = {}) =>
-    loadPacks({ packs: { 'ops-pack': dir }, enabled: over.enabled ?? ['ops-pack'], grants: over.grants ?? {} }, { trustParentsOf: root });
+    loadPacks({ packs: { 'ops-pack': dir }, enabled: over.enabled ?? ['ops-pack'], grants: over.grants ?? {} }, { trustParentsOf: root, repos: ['/ops'], home: root });
 
   it('does not look at a pack that is not enabled', async () => {
     expect(await at('/', '/nowhere', { enabled: ['channel-cli'] })).toEqual([]);
@@ -198,6 +210,15 @@ describe('loading a pack', () => {
       await expect(at(root, dir, { grants: { 'ops-pack': ['channel.post', cap] } })).rejects.toThrow(`pack "ops-pack": the config grants it ${cap}.`);
     }
     expect((globalThis as { packRan?: boolean }).packRan).toBeUndefined();
+  });
+  it('refuses a manifest that emits an event with somebody else\'s grants behind it, and a name that starts Bulig\'s own events', async () => {
+    const root = temp();
+    const emits = (t: string) => SOURCE('ops-pack').replace('emits: [Way.Out]', `emits: [Way.Out, 'ops-pack.note', '${t}']`);
+    for (const t of ['commit.requested', 'pr.requested', 'pipeline.failed', 'approval.requested']) {
+      const dir = makePack(join(root, t), 'ops-pack', emits(t));
+      await expect(at(root, dir)).rejects.toThrow(`pack "ops-pack": its manifest emits ${t}. A pack may emit worktree.requested, worktree.cleanup.requested, stage.requested, channel.post.requested, and events under its own name (ops-pack.*).`);
+    }
+    await expect(loadPacks({ packs: { pipeline: '/x' }, enabled: ['pipeline'], grants: {} }, { repos: [], home: root })).rejects.toThrow(/^pack "pipeline": Bulig's own events start with "pipeline\."/);
   });
   it('puts the name in front of what register throws', async () => {
     const root = temp();
@@ -277,6 +298,63 @@ describe('serve with a pack', () => {
     const done = runCli(['serve'], w.io);
     await until(() => w.out.some((l) => l.includes('serving')), 'serve to start');
     expect(w.err).toEqual([expect.stringMatching(/^warn: .*packRepos.*no pack is enabled/)]);
+    w.stop();
+    expect(await done).toBe(0);
+  });
+
+  it('warns when no Telegram alias names a folder in packRepos', async () => {
+    const w = await world();
+    const file = join(w.root, 'bulig.config.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.pluginConfig['pipeline-dev'].packRepos.push('/ops-typo');
+    writeFileSync(file, JSON.stringify(config));
+    const done = runCli(['serve'], w.io);
+    await until(() => w.out.some((l) => l.includes('serving')), 'serve to start');
+    expect(w.err).toEqual([expect.stringMatching(/^warn: .*\/ops-typo in "packRepos", but no alias in channel-telegram's "repos"/)]);
+    w.stop();
+    expect(await done).toBe(0);
+  });
+
+  it('runs the example pack: a worktree, one read-only stage, the post, and the worktree gone again', async () => {
+    const w = await world();
+    const git = (...a: string[]) => execFileSync('git', ['-C', w.ops, ...a], { encoding: 'utf8' });
+    rmSync(join(w.ops, '.git'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(w.ops, 'README.md'), 'Write short.\n');
+    git('add', '.');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'first');
+    const dir = join(w.root, 'example-pack');
+    cpSync(fileURLToPath(new URL('./fixtures/example-pack', import.meta.url)), dir, { recursive: true });
+    // A checkout may be group-writable, and a pack may not.
+    execFileSync('chmod', ['-R', 'go-w', dir]);
+    const file = join(w.root, 'bulig.config.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    config.packs = { 'example-pack': dir };
+    config.enabled = ['channel-telegram', 'pipeline-dev', 'github', 'worker-claude-code', 'example-pack'];
+    config.grants['example-pack'] = ['channel.post', 'jobs.write'];
+    config.grants.github = ['git.push', 'gh.pr'];
+    config.pluginConfig['example-pack'] = { repo: w.ops };
+    writeFileSync(file, JSON.stringify(config));
+    const asked: Record<string, unknown>[] = [];
+    const worker: Plugin = definePlugin({
+      manifest: { name: 'worker-claude-code', version: '0.1.0', sdk: '1', description: 'w', subscribes: ['stage.requested'], emits: ['stage.completed'] },
+      register: (ctx) =>
+        ctx.on('stage.requested', (e) => {
+          const p = e.payload as { stage: string; cwd: string };
+          asked.push({ ...p, readme: readFileSync(join(p.cwd, 'README.md'), 'utf8') });
+          ctx.emit('stage.completed', { stage: p.stage, ok: true, result: 'Hello Ana.' }, e.jobId);
+        }),
+    });
+    w.io.servePlugins!.push(github, worker);
+    const done = runCli(['serve'], w.io);
+    await until(() => w.out.some((l) => l.includes('serving')) || w.err.length > 0, 'serve to start');
+    expect(w.err).toEqual([]);
+    w.fake.say(50, '/dev ops Write to Ana', 7);
+    await until(() => w.fake.texts(50).some((t) => t.endsWith('job done') || t.includes('failed')), 'the end of the job', 10_000);
+    expect(w.err).toEqual([]);
+    expect(w.fake.texts(50).filter((t) => t.includes('message from example-pack')).join()).toContain('| Hello Ana.');
+    expect(asked).toEqual([expect.objectContaining({ stage: 'draft', mode: 'readonly', readme: 'Write short.\n' })]);
+    await until(() => git('worktree', 'list').trim().split('\n').length === 1 && git('branch', '--list', 'example/*') === '', 'the cleanup', 10_000);
     w.stop();
     expect(await done).toBe(0);
   });

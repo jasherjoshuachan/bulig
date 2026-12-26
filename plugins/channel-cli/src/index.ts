@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, findSecrets, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, flatLine, quoteLines, wrapLines } from '@bulig/text';
+import { clipText, flatLine, isBlank, quoteLines, wrapLines } from '@bulig/text';
 
 export type ApprovalKind = 'plan' | 'merge' | 'revert';
 
@@ -134,7 +134,7 @@ export function format(e: BuligEvent): string[] | undefined {
     }
     case POST_EVENT: {
       // A plugin's own text (ADR 0021), in the same marked block as a card's. A long line is broken and not cut: a person copies from here.
-      if (!e.jobId || typeof p.text !== 'string' || !p.text.trim()) return undefined;
+      if (!e.jobId || typeof p.text !== 'string' || isBlank(p.text)) return undefined;
       const text = quoteLines(wrapLines(p.text, 160), `${tag}   | `, MAX_POST_LINES, 160);
       const kinds = findSecrets(p.text);
       return [
@@ -276,7 +276,7 @@ export function createCliChannel(opts: CliChannelOptions = {}): CliChannel {
       }
       c.on(POST_EVENT, (e) => {
         const text = (e.payload as { text?: unknown } | null)?.text;
-        if (!e.jobId || typeof text !== 'string' || !text.trim()) return void c.log.warn(`channel-cli: dropped a post from ${e.source}: it names no job, or has no text`);
+        if (!e.jobId || typeof text !== 'string' || isBlank(text)) return void c.log.warn(`channel-cli: dropped a post from ${e.source}: it names no job, or has no text`);
         show(e);
       });
     },

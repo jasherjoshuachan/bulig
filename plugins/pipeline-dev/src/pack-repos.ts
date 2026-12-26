@@ -36,7 +36,9 @@ export function withoutPackJobs(ctx: PluginContext, repos: readonly string[]): P
   const isPackJob = async (id: string): Promise<boolean> => {
     const was = known.get(id);
     if (was !== undefined) return was;
-    const job = await ctx.jobs.get(id);
+    // A job nobody could look up goes to the handler, as every event did before there were packs. Held back here, a dev job would wait for
+    // ever with nothing said; and a handler reads jobs through this same context, which still hides a pack's.
+    const job = await ctx.jobs.get(id).catch(() => ctx.jobs.get(id)).catch(() => undefined);
     return job ? note(job) : false;
   };
   const isPackEvent = async (e: BuligEvent): Promise<boolean> => {

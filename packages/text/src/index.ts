@@ -61,6 +61,9 @@ const CONTROL_KEEP_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u0084\u0086-\u009
  */
 export const flatLine = (s: string, n: number): string => clipText(s, n).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
 
+/** Is there anything to see in `text`? False when it is only spaces, line breaks and the invisible characters `flatLine` takes out. */
+export const isBlank = (text: string): boolean => text.replace(CONTROL, '').trim() === '';
+
 /** The longest a job title may be, in characters (ADR 0017 point 3). */
 export const MAX_TITLE_CHARS = 200;
 

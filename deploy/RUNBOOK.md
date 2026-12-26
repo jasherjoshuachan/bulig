@@ -404,7 +404,9 @@ To undo: stop the units, remove `channel-telegram` from `enabled`, and start the
 
 ## Packs (ADR 0021)
 
-A pack is a private plugin in a folder of its own. A release does not carry it and does not touch it. It is code that runs in the kernel, so read it before you copy it.
+A pack is a private plugin in a folder of its own. A release does not carry it and does not touch it. It is code that runs in the kernel, so read it before you copy it. What the config and the loader refuse a pack stops a mistake, not a pack that means harm.
+
+`bulig.config.json` in the current folder is a config source too, and a config can name a pack: never run `bulig serve` inside a clone you do not trust.
 
 **Put one on the server.** `my-pack` stands for its name.
 

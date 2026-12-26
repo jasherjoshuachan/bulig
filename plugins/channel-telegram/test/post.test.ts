@@ -2,8 +2,9 @@ import { definePlugin, type Job, type PluginContext } from '@bulig/plugin-sdk';
 import { BLANK } from '@bulig/secret-scan';
 import { describe, expect, it } from 'vitest';
 import { buildPost, MAX_POST_MESSAGES, MODEL_CLOSE, MODEL_OPEN } from '../src/card.ts';
+import { createTelegramChannel } from '../src/index.ts';
 import { until } from './fake-telegram.ts';
-import { boot, CHAT, ME, startFake, tempDir } from './harness.ts';
+import { boot, CHAT, ME, startFake, tempDir, TOKEN_ENV } from './harness.ts';
 
 /** ADR 0021, Decision 4: a pack's own text goes to the chat that started its job, as model text, screened as a card is. */
 const OTHER = 777;
@@ -54,7 +55,9 @@ describe('a post, with the grant', () => {
     w.post({ text: 'SECRET DRAFT' });
     w.post({ text: '  ' }, job.id);
     w.post(null, job.id);
-    await until(() => w.b.warnings.filter((x) => x.includes('dropped a post')).length === 4, 'the warnings');
+    w.post({ text: ' \u200b\u00ad\n\u2800' }, job.id);
+    await until(() => w.b.warnings.filter((x) => x.includes('dropped a post')).length === 5, 'the warnings');
+    expect(w.b.warnings.filter((x) => x.includes('or has no text'))).toHaveLength(4);
     expect([...w.posts(CHAT), ...w.posts(OTHER)]).toEqual([]);
     expect(w.b.warnings.join('\n')).not.toContain('SECRET DRAFT');
   });
@@ -78,6 +81,34 @@ describe('a post, with the grant', () => {
     again.post({ text: 'still here' }, job.id);
     await until(() => again.posts(OTHER).length > 0, 'the post');
     expect(again.posts(CHAT)).toEqual([]);
+  });
+});
+
+describe('the wire', () => {
+  it('turns link previews off on every message with text, a card and its edit included', async () => {
+    const w = await granted();
+    const job = await w.start(CHAT);
+    w.post({ text: 'see https://example.test/x' }, job.id);
+    const card = await w.b.d.waitForApproval('plan', { summary: 'see https://example.test/y' });
+    await until(() => w.fake.of('sendMessage').some((c) => c.params.reply_markup), 'the card');
+    w.fake.press(CHAT, 1, 'card', `ap:${card.id}:plan:${card.ref}`);
+    await until(() => w.fake.of('editMessageText').length > 0, 'the edit');
+    await until(() => w.posts(CHAT).length > 0, 'the post');
+    const sent = [...w.fake.of('sendMessage'), ...w.fake.of('editMessageText')];
+    expect(sent.every((c) => (c.params.link_preview_options as { is_disabled?: boolean } | undefined)?.is_disabled === true)).toBe(true);
+  });
+
+  it('is subscribed last, so no other handler\'s number (part of the event ids) moves', async () => {
+    const fake = await startFake();
+    const patterns: string[] = [];
+    const plugin = createTelegramChannel();
+    await plugin.register({
+      on: (p: string) => void patterns.push(p), emit() {}, require() {}, can: () => true, log: { debug() {}, info() {}, warn() {}, error() {} },
+      state: { get: async () => undefined, set: async () => {}, list: async () => [], delete: async () => false }, jobs: { list: async () => [] },
+      config: { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0, resendCardsEverySec: 0 },
+    } as unknown as PluginContext);
+    await plugin.stop?.();
+    expect(patterns.indexOf('channel.post.requested')).toBe(patterns.length - 1);
   });
 });
 

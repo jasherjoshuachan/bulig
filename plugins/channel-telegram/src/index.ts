@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, parseVerdict } from '@bulig/text';
+import { clipText, isBlank, parseVerdict } from '@bulig/text';
 import { buildCard, buildPost, chunkLines } from './card.ts';
 
 export { chunkLines };
@@ -603,12 +603,22 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         else ctx.log.warn('channel-telegram: a monitor.changed event did not have the shape the monitor gives it, so it was not posted');
       });
 
+      for (const pattern of SUBSCRIPTIONS) {
+        ctx.on(pattern, (e) => {
+          if (e.type === 'kernel.started') return queueResend();
+          if (e.type === 'approval.requested') return askForApproval(e);
+          const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
+          if (line) sayJob(e.jobId, line);
+        });
+      }
+
+      // Subscribed last: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
       // A plugin's own text (ADR 0021). Unlike other news it never goes to every chat: with no chat on record it is dropped. The whole text
       // is blanked before it is split, so a held value cannot be cut in two by a message's end, and each message is screened again.
       ctx.on(POST_EVENT, (e) => {
         const { jobId, source } = e;
         const text = (e.payload as { text?: unknown } | null)?.text;
-        if (!jobId || typeof text !== 'string' || !text.trim()) {
+        if (!jobId || typeof text !== 'string' || isBlank(text)) {
           ctx.log.warn(`channel-telegram: dropped a post from ${source}: it names no job, or has no text`);
           return;
         }
@@ -624,15 +634,6 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           }
         });
       });
-
-      for (const pattern of SUBSCRIPTIONS) {
-        ctx.on(pattern, (e) => {
-          if (e.type === 'kernel.started') return queueResend();
-          if (e.type === 'approval.requested') return askForApproval(e);
-          const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
-          if (line) sayJob(e.jobId, line);
-        });
-      }
 
       function askForApproval(e: BuligEvent): void {
         const p = (e.payload ?? {}) as Record<string, unknown>;

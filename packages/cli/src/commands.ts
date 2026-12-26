@@ -547,9 +547,15 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
   const monitorWarning = monitorWiringWarning(config);
   if (monitorWarning) io.err(`warn: ${monitorWarning}`);
   // Imported here and nowhere else, before the record is opened: a pack that does not load stops the start with nothing locked.
-  const packs = await loadPacks(config, { trustParentsOf: io.trustPackParentsOf });
+  const packRepos = packReposOf(config, io);
+  const packs = await loadPacks(config, { trustParentsOf: io.trustPackParentsOf, repos: packRepos, home: io.home });
   // Not an error: taking a broken pack out of "enabled" must bring Bulig back, with its repos still kept from the dev pipeline.
-  if (packReposOf(config, io).length && !packs.length) io.err('warn: pipeline-dev has "packRepos", but no pack is enabled, so nothing takes the jobs on those repositories.');
+  if (packRepos.length && !packs.length) io.err('warn: pipeline-dev has "packRepos", but no pack is enabled, so nothing takes the jobs on those repositories.');
+  // A typing mistake here is quiet otherwise: the pack is refused its own jobs, and the dev pipeline takes them.
+  if (config.enabled.includes('channel-telegram')) {
+    const chat = Object.values((config.pluginConfig['channel-telegram']?.repos ?? {}) as Record<string, unknown>).map((p) => repoPath(String(p), io.home));
+    for (const r of packRepos) if (!chat.includes(r)) io.err(`warn: pipeline-dev has ${r} in "packRepos", but no alias in channel-telegram's "repos" names that folder, so /dev cannot start a job on it.`);
+  }
   let stop: () => void = () => {};
   const stopped = new Promise<void>((resolve) => (stop = resolve));
   let leaseLost = false;

@@ -361,7 +361,7 @@ describe('nothing changes the code after the independent review', () => {
     expect(r.github.filter((g) => g.type === 'commit.requested')).toHaveLength(3);
   });
 
-  it('the reviewer is told which commit it is judging, and the PR is opened only for that commit', async () => {
+  it('the reviewer is told to judge HEAD against the base, and the PR is opened only for the commit that was HEAD', async () => {
     const r = rig();
     await r.k.start();
     await settle(r.k);
@@ -371,8 +371,9 @@ describe('nothing changes the code after the independent review', () => {
     await settle(r.k);
     const review = r.worker.find((s) => s.stage === 'review')!;
     // build, test and docs each commit; review judges the last one, which is also the only one the PR may use.
-    expect(review.prompt).toContain('c0ffee3');
-    expect(review.prompt).toContain('ba5e000');
+    // The prompt leaves its hash out: a remote worker holds the same change under another one.
+    expect(review.prompt).toContain('git diff ba5e000 HEAD');
+    expect(review.prompt).not.toContain('c0ffee');
     const pr = r.github.find((g) => g.type === 'pr.requested')!;
     expect(pr.payload).toMatchObject({ expectSha: 'c0ffee3' });
   });
@@ -386,8 +387,7 @@ describe('nothing changes the code after the independent review', () => {
     r.human.grant(job.id, 'plan');
     await settle(r.k);
     const reviews = r.worker.filter((s) => s.stage === 'review');
-    expect(reviews[0]!.prompt).toContain('c0ffee3');
-    expect(reviews[1]!.prompt).toContain('c0ffee6');
+    expect(reviews).toHaveLength(2);
     expect(r.github.filter((g) => g.type === 'commit.requested')).toHaveLength(6);
     expect(r.github.find((g) => g.type === 'pr.requested')!.payload).toMatchObject({ expectSha: 'c0ffee6' });
   });

@@ -333,4 +333,4 @@ Said plainly, so v1 is not read as more than it is:
 - **Stage names and `Stage.output`.** The `approve-` prefix carries a permission. That needs a real field.
 - **The memory and monitor events** (`memory.*`, `monitor.*`). One producer each, and a payload shape nobody outside this repo has used.
 - **`provides`.** Declared, never read.
-- **Third-party use.** Nobody outside this repo has written a plugin against it. The first one will find things this page missed. Hence a release candidate, not a final.
+- **Third-party use.** One plugin outside this repository is written against it: the first pack (ADR 0021), in a private repository of its own, and it passes the conformance suite. Its author is the SDK's own, and it has not run on a server yet, so it is weak evidence. A plugin by someone else will find things this page missed. Hence a release candidate, not a final.

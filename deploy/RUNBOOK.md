@@ -437,6 +437,16 @@ If a job is stranded, put the name back in `enabled`, restart, cancel it, and do
 
 **Before rolling Bulig back to a release from before packs,** take the pack out of `enabled`. That release does not know the name and refuses to start. It does not know `packRepos` either, so end the pack's jobs first.
 
+## A repository that uses pnpm
+
+A stage cannot run Corepack's `pnpm`, and a package with a native build (`better-sqlite3`, which Bulig itself uses) cannot build there: the stage's home is read-only, and it cannot reach the hosts that serve prebuilt binaries and node headers. So a job on such a repository, Bulig included, fails at the install until the worker has its own `pnpm`:
+
+1. Install the version the repository pins into a root-owned folder, for example `/opt/bulig-tools/pnpm-<version>`, with `npm install --ignore-scripts pnpm@<version>`.
+2. Put a small script named `pnpm` in its `bin/`. It sets `npm_config_nodedir=/usr` (the headers from the system's node package, so `/usr/include/node/node.h` must exist). When `npm_config_cache` is set it also points `npm_config_store_dir`, `npm_config_cache_dir` and `npm_config_state_dir` at folders inside it. Then it starts the real pnpm with node. The worker gives each run an npm cache folder of its own, which the stage can write and which goes with the run; pnpm's defaults are in the home folder, where the install stops with `EACCES`.
+3. Put that `bin/` first on `bulig-worker.service`'s `PATH` with a drop-in, then `systemctl daemon-reload`, restart the worker and run `health.sh`.
+
+Test it as the worker's user, in a scratch copy of the repository, before you add an alias for it. **Shown on 27 Dec 2026** on Bulig's own repository: install, typecheck and the tests ran as the worker, and two tests failed for reasons in the tests themselves. No job had run on it yet.
+
 ## Rollback
 
 - **A bad release.** `release-remote.sh` already rolls back by itself when the health check fails (links, units). To go back by hand:

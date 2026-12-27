@@ -441,11 +441,19 @@ If a job is stranded, put the name back in `enabled`, restart, cancel it, and do
 
 A stage cannot run Corepack's `pnpm`, and a package with a native build (`better-sqlite3`, which Bulig itself uses) cannot build there: the stage's home is read-only, and it cannot reach the hosts that serve prebuilt binaries and node headers. So a job on such a repository, Bulig included, fails at the install until the worker has its own `pnpm`:
 
-1. Install the version the repository pins into a root-owned folder, for example `/opt/bulig-tools/pnpm-<version>`, with `npm install --ignore-scripts pnpm@<version>`.
-2. Put a small script named `pnpm` in its `bin/`. It sets `npm_config_nodedir=/usr` (the headers from the system's node package, so `/usr/include/node/node.h` must exist). When `npm_config_cache` is set it also points `npm_config_store_dir`, `npm_config_cache_dir` and `npm_config_state_dir` at folders inside it. Then it starts the real pnpm with node. The worker gives each run an npm cache folder of its own, which the stage can write and which goes with the run; pnpm's defaults are in the home folder, where the install stops with `EACCES`.
-3. Put that `bin/` first on `bulig-worker.service`'s `PATH` with a drop-in, then `systemctl daemon-reload`, restart the worker and run `health.sh`.
+1. A native package is then built from source, so the host needs `python3`, `make`, `g++` and node's headers (`/usr/include/node/node.h`) in system folders.
+2. Install the version the repository pins into a root-owned folder of its own: `npm install --prefix /opt/bulig-tools/pnpm-<version> --ignore-scripts pnpm@<version>`.
+3. Put a small script named `pnpm` in that folder's `bin/`. It sets `npm_config_nodedir=/usr`, where the headers are. When `npm_config_cache` is set it also points `npm_config_store_dir`, `npm_config_cache_dir` and `npm_config_state_dir` at folders inside it. Then it starts the real pnpm with node. The worker gives each run an npm cache folder of its own, which the stage can write and which goes with the run; pnpm's defaults are in the home folder, where the install stops with `EACCES`.
+4. Put that `bin/` first on `bulig-worker.service`'s `PATH` with a drop-in, then `systemctl daemon-reload`, restart the worker and run `health.sh`. It reads `PATH` from the unit file and not from drop-ins, so check the new entry with `systemctl show bulig-worker -p Environment`.
 
-Test it as the worker's user, in a scratch copy of the repository, before you add an alias for it. **Shown on 27 Dec 2026** on Bulig's own repository: install, typecheck and the tests ran as the worker, and two tests failed for reasons in the tests themselves. No job had run on it yet.
+Test it before you add an alias for the repository, in a scratch copy, with `bulig-cli.sh --as worker --exec`. That command has the worker's user and IP filter but not a stage's limits, so without the next settings the test can pass while a job fails. In the test's own shell set:
+
+- `PATH` with the new `bin/` first (the command sets a `PATH` of its own, without the drop-in);
+- `HOME` to a folder that cannot be written;
+- `npm_config_cache` to an empty folder that can;
+- `npm_config_disturl`, and for `better-sqlite3` also `npm_config_better_sqlite3_binary_host`, to an address where nothing listens, so headers and prebuilt binaries cannot be downloaded.
+
+Only a real job proves the sandbox itself. **Shown on 27 Dec 2026** with those settings on Bulig's own repository: install, typecheck and the tests ran, and two tests failed for reasons in the tests themselves. No job had run on it yet.
 
 ## Rollback
 

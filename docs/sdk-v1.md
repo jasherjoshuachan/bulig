@@ -8,7 +8,7 @@ The page is split by how much Bulig is willing to promise:
 - **Experimental**: works today, written down here, and allowed to change in any minor release. Do not build a plugin that cannot survive a change to these.
 - **To remove**: exported today, wrong to keep. Gone or moved before 1.0.0 final.
 
-Twelve plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
+Twelve plugins use this surface, but for most events there is one producer and one consumer, and only one plugin has been written outside this repo, by the same author. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
 
 ## 1. Manifest
 

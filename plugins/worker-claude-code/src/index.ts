@@ -4,7 +4,7 @@ import { chmod, cp, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText, noFileMentions } from '@bulig/text';
 import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
@@ -523,6 +523,9 @@ export interface EvidenceRecord {
 }
 
 const MAX_RECORDS = 300;
+/** How many of a timed-out run's slowest calls, and of its last ones, go to the worker's log. */
+const TIMELINE_SLOWEST = 8;
+const TIMELINE_LAST = 5;
 const MAX_TARGET = 300;
 const MAX_DIFF_PATHS = 200;
 /** Most diff paths kept from a whole run, so the records stay small however many diffs Claude prints. */
@@ -667,6 +670,8 @@ export function evidenceFrom(lines: readonly unknown[], secrets: readonly string
 /** The same pairing, one message at a time, so a stream can be read as it arrives. Holds at most MAX_RECORDS records. */
 class EvidenceCollector {
   readonly records: EvidenceRecord[] = [];
+  /** When each record's call was seen, and when its result was, by `performance.now()`. Kept beside the records, so what is sent does not change. */
+  private readonly times = new Map<EvidenceRecord, { from: number; to?: number }>();
   private readonly open = new Map<string, EvidenceRecord>();
   private diffBudget = MAX_DIFF_PATHS_RUN;
 
@@ -679,9 +684,32 @@ class EvidenceCollector {
       const rec = this.open.get(id);
       if (rec) {
         rec.ok = !failed;
-        this.open.delete(id);
+        this.settle(id, rec);
       }
     }
+  }
+
+  private settle(id: string, rec: EvidenceRecord): void {
+    this.open.delete(id);
+    const t = this.times.get(rec);
+    if (t) t.to = performance.now();
+  }
+
+  /**
+   * One line per call for a person to read after a timeout: the slowest ones, the last ones and any that never ended, oldest first, each
+   * with its start and length in seconds. `from` and `now` are the run's start and end. Credentials are blanked.
+   */
+  timeline(from: number, now: number): string[] {
+    const calls = this.records.map((rec, i) => {
+      const t = this.times.get(rec)!;
+      return { rec, i, start: t.from - from, took: (t.to ?? now) - t.from, ended: t.to !== undefined };
+    });
+    const slow = [...calls].sort((a, b) => b.took - a.took).slice(0, TIMELINE_SLOWEST);
+    const shown = new Set([...slow, ...calls.slice(-TIMELINE_LAST), ...calls.filter((c) => !c.ended).slice(-TIMELINE_LAST)]);
+    const sec = (ms: number) => Math.max(0, Math.round(ms / 1000));
+    return [...shown]
+      .sort((a, b) => a.i - b.i)
+      .map(({ rec, start, took, ended }) => `at ${sec(start)}s, ${sec(took)}s, ${!ended ? 'NOT ENDED' : rec.ok ? 'ok' : 'failed'}: ${rec.tool} ${blankTokens(blankSecrets(rec.target, this.secrets))}`.trimEnd());
   }
 
   add(line: unknown): void {
@@ -695,6 +723,7 @@ class EvidenceCollector {
         const rec = recordOf(block.name, block.input);
         this.open.set(block.id, rec);
         this.records.push(rec);
+        this.times.set(rec, { from: performance.now() });
       } else if (msg.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
         const rec = this.open.get(block.tool_use_id);
         if (rec) {
@@ -709,7 +738,7 @@ class EvidenceCollector {
             const out = failureOut(resultText(block.content), this.secrets);
             if (out) rec.out = out;
           }
-          this.open.delete(block.tool_use_id);
+          this.settle(block.tool_use_id, rec);
         }
       }
     }
@@ -953,6 +982,8 @@ export class OutputParser {
   private single: Record<string, unknown> | undefined;
   private head = '';
   private readonly evidence: EvidenceCollector;
+  private readonly startedAt = performance.now();
+  private lastAt = this.startedAt;
   private readonly skim = new LineSkim();
 
   /** `secrets`: values to blank from a failed command's output, for a run the values of secretValuesOf(its env). */
@@ -961,6 +992,7 @@ export class OutputParser {
   }
 
   write(chunk: Buffer): void {
+    this.lastAt = performance.now();
     if (this.head.length < HEAD_CHARS) this.head += clipText(chunk.toString('utf8', 0, HEAD_CHARS * 4), HEAD_CHARS - this.head.length);
     let pos = 0;
     while (pos < chunk.length) {
@@ -1015,6 +1047,14 @@ export class OutputParser {
       this.resultLen = text.length;
       this.track();
     }
+  }
+
+  /** What a run that was stopped had been doing, for the worker's log: a summary line, then the calls (see EvidenceCollector.timeline). */
+  timeline(): string[] {
+    const now = performance.now();
+    const n = this.evidence.records.length;
+    const sec = (ms: number) => Math.round(ms / 1000);
+    return [`${n} tool call${n === 1 ? '' : 's'}, last output ${sec(now - this.lastAt)}s before the end`, ...this.evidence.timeline(this.startedAt, now)];
   }
 
   finish(): RunResult {
@@ -1231,6 +1271,7 @@ function runChild(
     const parser = new OutputParser([...new Set([...secretValuesOf(built), ...secretValuesOf(env)])]);
     let stderr = '';
     let timedOut = false;
+    let trace: string[] = [];
     let settled = false;
     // The run always resolves, whatever the bookkeeping or the cleanup does: `settled` is set first, so a run whose resolve was
     // skipped would hang for good. And nothing may escape: this runs in the child's 'close' listener, where a throw (or a rejection)
@@ -1264,6 +1305,7 @@ function runChild(
     };
     const timer = setTimeout(() => {
       timedOut = true;
+      trace = parser.timeline(); // before the kill, which ends every open call
       signalGroup(child, 'SIGTERM');
       setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_GRACE_MS).unref();
     }, timeoutMs);
@@ -1274,7 +1316,16 @@ function runChild(
     });
     child.on('error', (err) => done({ ok: false, result: '', error: `could not start ${bin}: ${err.message}` }));
     child.on('close', (code) => {
-      if (timedOut) return done({ ok: false, result: '', error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
+      if (timedOut) {
+        // To this host's log only, never in the error: the commands are the model's words, and the error is shown in chat as Bulig's own.
+        try {
+          const limit = Math.round(timeoutMs / 1000);
+          for (const line of trace) warn(`worker-claude-code: ${basename(cwd)} timed out after ${limit}s: ${line}`);
+        } catch {
+          // a logger that throws must not keep the run from ending
+        }
+        return done({ ok: false, result: '', error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
+      }
       const parsed = parser.finish();
       if (code !== 0) {
         const why = clipText(stderr.trim(), 300) || parsed.error || 'no output';
@@ -1352,6 +1403,16 @@ export interface InstallOutcome {
 /** The stage's prompt with the install's one-line result added at the end, so the stage is told what is true and not what was hoped. */
 export function withInstallNote(prompt: string, outcome: InstallOutcome): string {
   return `${prompt.replace(/\s+$/, '')}\n\nNote from Bulig: ${outcome.note}\n`;
+}
+
+/**
+ * Tells a stage how long it has. On 28 Dec 2026 a build ran into the limit on a plan that asked for repeated runs under load: neither
+ * the plan nor the build had been told there was one, and a stage that is stopped loses all it did.
+ */
+export function withTimeNote(prompt: string, timeoutMs: number): string {
+  const min = Math.round(timeoutMs / 60_000);
+  const limit = min >= 1 ? `${min} minute${min === 1 ? '' : 's'}` : `${Math.round(timeoutMs / 1000)} seconds`;
+  return `${prompt.replace(/\s+$/, '')}\n\nTime limit from Bulig: this stage is stopped after ${limit}, and then everything it did is lost. Each stage of the job has the same limit. Do the task and its main check first. Do extra proof (repeated runs, runs under load, undoing the change to see a test fail) only if it fits well inside the limit, even if a plan asks for it, and say what you left out. If you are writing a plan, ask for no more than fits.\n`;
 }
 
 const NOT_INSTALLED = (why: string) => `Bulig did not install packages (${why}). node_modules may be missing or out of date. If you need packages, install them yourself.`;
@@ -2001,7 +2062,7 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
           // The environment as built holds the real login; run() hands it to this run's credential proxy and gives the child runToken.
           const childEnv = buildClaudeEnv(process.env, cfg.passEnv);
           const runToken = newRunToken();
-          const out = await run(bin, buildArgs(stageReq, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, childEnv, children, (child) => {
+          const out = await run(bin, buildArgs({ ...stageReq, prompt: withTimeNote(stageReq.prompt, timeoutMs) }, cfg.extraArgs, cfg.allowDomains), req.cwd, timeoutMs, childEnv, children, (child) => {
             spawned = child;
             if (!jobId) return () => {};
             const set = byJob.get(jobId) ?? new Set<ChildProcess>();

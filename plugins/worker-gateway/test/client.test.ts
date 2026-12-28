@@ -171,6 +171,24 @@ describe('the worker, against a kernel that is just a script', () => {
     }
   });
 
+  it('tells the stage its limit once, from timeoutMs or the default', async () => {
+    for (const [timeoutMs, said] of [[undefined, '20 minutes'], [120_000, '2 minutes']] as const) {
+      const w = makeWorld();
+      const k = fakeKernel(assignment(w));
+      const logFile = join(w.root, 'args.json');
+      const claudeBin = join(w.root, 'claude');
+      writeFileSync(claudeBin, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv));\nconsole.log(JSON.stringify({ type: 'result', result: 'ok' }));\n`, { mode: 0o755 });
+      const worker = startRemoteWorker({ kernelUrl: 'http://127.0.0.1:1', workerId: 'mac', token: 'mac-token-0123456789abcdef', slots: 1, repos: { [w.repo]: w.clone }, workdir: w.workdir, claudeBin, retryMs: 50, fetch: k.fetchImpl, timeoutMs });
+      try {
+        await waitFor(() => k.results.length === 1, 30_000, 'the result');
+      } finally {
+        await worker.stop();
+      }
+      const args = JSON.parse(readFileSync(logFile, 'utf8')) as string[];
+      expect(args[args.indexOf('-p') + 1]!.match(/Time limit from Bulig: this stage is stopped after [^,]+/g)).toEqual([`Time limit from Bulig: this stage is stopped after ${said}`]);
+    }
+  });
+
   describe('packages are installed before the stage (ADR 0013)', () => {
     /** A repo that has a package.json, a lockfile and an ignored node_modules, and a PATH whose `npm` only writes a marker and makes node_modules. */
     function installWorld(npmBody: string) {

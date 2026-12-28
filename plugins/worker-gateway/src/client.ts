@@ -19,6 +19,7 @@ import {
   stageStart,
   terminate,
   withInstallNote,
+  withTimeNote,
   type ScreenFn,
   type StageRequest,
   type StageStart,
@@ -294,14 +295,15 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
         },
       });
       if (aborted) return;
-      const stageReq: StageRequest = { ...req, prompt: withInstallNote(req.prompt, installed) };
+      const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const stageReq: StageRequest = { ...req, prompt: withTimeNote(withInstallNote(req.prompt, installed), timeoutMs) };
       // Where an edit stage starts, read before it runs, so its commits and changes are screened against a commit it could not move.
       const start = a.request.mode === 'edit' ? await stageStart(pin) : undefined;
       const out = await run(
         opts.claudeBin ?? 'claude',
         buildArgs(stageReq, opts.extraArgs, opts.allowDomains),
         dir,
-        opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        timeoutMs,
         claudeEnv(),
         children,
         (child) => {

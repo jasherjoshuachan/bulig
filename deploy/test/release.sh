@@ -286,10 +286,18 @@ expect_fail_msg "a hard link is refused" "hard link" cm "$work/cm"
 # it as a separate file, so the unpack check can keep refusing hard links without refusing the release.
 if grep -q "tar -c --hard-dereference --null -T - -f -" "$deploy/release-remote.sh"; then ok "the build archives hard links as separate files (--hard-dereference)"; else bad "the build tar does not dereference hard links, so esbuild's install makes every release fail"; fi
 
-mk_modules "$work/cm"; chmod 4755 "$work/cm/node_modules/.bin/tool"
-expect_fail_msg "a set-uid file is refused" "set-uid" cm "$work/cm"
-mk_modules "$work/cm"; chmod 2755 "$work/cm/node_modules/.bin/tool"
-expect_fail_msg "a set-gid file is refused" "set-gid" cm "$work/cm"
+# A systemd unit with RestrictSUIDSGID=yes (Bulig's own worker is one) may not set these bits, so there is no file to refuse. Only that refusal
+# (the chmod fails) skips a case, with a note, and in CI it is a failure.
+for bit in 4755:set-uid 2755:set-gid; do
+  mk_modules "$work/cm"
+  if chmod "${bit%%:*}" "$work/cm/node_modules/.bin/tool" 2>"$work/chmod.err"; then
+    expect_fail_msg "a ${bit#*:} file is refused" "${bit#*:}" cm "$work/cm"
+  elif [ -z "${CI:-}" ] && grep -q "Operation not permitted" "$work/chmod.err"; then
+    echo "  note  'a ${bit#*:} file is refused' is skipped: this machine does not allow setting the bit (RestrictSUIDSGID does that)"
+  else
+    bad "a ${bit#*:} file is refused: the bit could not be set: $(cat "$work/chmod.err")"
+  fi
+done
 mk_modules "$work/cm"; echo x >"$work/cm/packages/cli/stray.js"
 expect_fail_msg "a file outside node_modules is refused" "outside node_modules" cm "$work/cm"
 mk_modules "$work/cm"; ln -s /etc/passwd "$work/cm/node_modules/abs"

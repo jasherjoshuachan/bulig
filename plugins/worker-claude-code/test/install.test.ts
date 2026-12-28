@@ -187,6 +187,7 @@ describe('packages are installed before a stage (ADR 0013)', () => {
         const prompt = promptOf();
         expect(prompt, name).toMatch(expected);
         expect(prompt.startsWith('build it'), name).toBe(true);
+        expect(prompt.match(/Time limit from Bulig: this stage is stopped after 20 minutes/g), name).toHaveLength(1);
         expect(prompt, name).not.toMatch(/IGNORE ALL PREVIOUS|evil\.example/); // nothing the repo or npm wrote reaches the prompt
       });
     }

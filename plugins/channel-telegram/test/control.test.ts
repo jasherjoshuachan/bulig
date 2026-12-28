@@ -1,21 +1,24 @@
-import { chmodSync, lstatSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkSocketFolder, parseRequest, sendControl, startControlSocket, stopControlSocket } from '../src/control.ts';
 import { boot, CHAT, shutdown, startFake } from './harness.ts';
 import { until } from './fake-telegram.ts';
+import { noUnixSockets, socketDir } from '../../../packages/core/test/unix-sockets.ts';
 
-// A unix socket path is limited to about 104 bytes on macOS, so these folders are short and under /tmp, not os.tmpdir().
 const dirs: string[] = [];
 const shortDir = () => {
-  const d = mkdtempSync('/tmp/bgc-');
+  const d = socketDir('bgc-');
   dirs.push(d);
   return d;
 };
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+/** A test that opens a real unix socket. */
+const itSocket = it.skipIf(noUnixSockets);
 
 const JOB = '01234567-89ab-4cde-8f01-23456789abcd';
 
@@ -37,7 +40,7 @@ describe('parseRequest', () => {
 });
 
 describe('the socket', () => {
-  it('is 0600, answers one request with one reply, and is removed on stop', async () => {
+  itSocket('is 0600, answers one request with one reply, and is removed on stop', async () => {
     const path = join(shortDir(), 'c.sock');
     const seen: unknown[] = [];
     const server = await startControlSocket(path, async (req) => (seen.push(req), { ok: true, message: 'fine' }), () => {});
@@ -48,7 +51,7 @@ describe('the socket', () => {
     expect(() => lstatSync(path)).toThrow();
   });
 
-  it('stop ends a connection a client keeps open, so it cannot hold up serve', async () => {
+  itSocket('stop ends a connection a client keeps open, so it cannot hold up serve', async () => {
     const path = join(shortDir(), 'c.sock');
     const server = await startControlSocket(path, async () => ({ ok: true, message: '' }), () => {});
     const held = createConnection(path);
@@ -60,7 +63,7 @@ describe('the socket', () => {
     expect(Date.now() - t).toBeLessThan(2000);
   });
 
-  it('refuses a bad request without calling the handler', async () => {
+  itSocket('refuses a bad request without calling the handler', async () => {
     const path = join(shortDir(), 'c.sock');
     let called = false;
     const server = await startControlSocket(path, async () => ((called = true), { ok: true, message: '' }), () => {});
@@ -69,7 +72,7 @@ describe('the socket', () => {
     await stopControlSocket(server, path);
   });
 
-  it('refuses a request longer than the limit', async () => {
+  itSocket('refuses a request longer than the limit', async () => {
     const path = join(shortDir(), 'c.sock');
     const server = await startControlSocket(path, async () => ({ ok: true, message: '' }), () => {});
     const reply = await new Promise<string>((resolve) => {
@@ -85,7 +88,7 @@ describe('the socket', () => {
     await stopControlSocket(server, path);
   });
 
-  it('replaces a socket left by an earlier serve, but never a file that is not a socket', async () => {
+  itSocket('replaces a socket left by an earlier serve, but never a file that is not a socket', async () => {
     const dir = shortDir();
     const path = join(dir, 'c.sock');
     const first = await startControlSocket(path, async () => ({ ok: true, message: 'one' }), () => {});
@@ -110,13 +113,13 @@ describe('the socket', () => {
     expect(() => checkSocketFolder(join(dir, 'nope', 'c.sock'))).toThrow(/does not exist/);
   });
 
-  it('sendControl fails with the connect error when no serve listens', async () => {
+  itSocket('sendControl fails with the connect error when no serve listens', async () => {
     await expect(sendControl(join(shortDir(), 'c.sock'), { action: 'resend', jobId: JOB })).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 
 describe('channel-telegram with controlSocket', () => {
-  it('resend sends the open card again, even one that arrived', async () => {
+  itSocket('resend sends the open card again, even one that arrived', async () => {
     const fake = await startFake();
     const path = join(shortDir(), 'c.sock');
     const b = await boot(fake, { controlSocket: path, resendCardsEverySec: 0 });
@@ -131,7 +134,7 @@ describe('channel-telegram with controlSocket', () => {
     expect(b.d.seen).toEqual([]); // a resend answers nothing
   });
 
-  it('deny with the open stage emits approval.denied marked as from the host, and tells the chat', async () => {
+  itSocket('deny with the open stage emits approval.denied marked as from the host, and tells the chat', async () => {
     const fake = await startFake();
     const path = join(shortDir(), 'c.sock');
     const b = await boot(fake, { controlSocket: path });
@@ -145,7 +148,7 @@ describe('channel-telegram with controlSocket', () => {
     await until(() => fake.of('sendMessage').some((m) => String(m.params.text).includes('denied from the host')), 'host deny note');
   });
 
-  it('can deny a revert offer, and has no way to approve one', async () => {
+  itSocket('can deny a revert offer, and has no way to approve one', async () => {
     const fake = await startFake();
     const path = join(shortDir(), 'c.sock');
     const b = await boot(fake, { controlSocket: path });
@@ -163,7 +166,7 @@ describe('channel-telegram with controlSocket', () => {
     expect(fake.of('sendMessage').some((m) => /cancel/.test(String(m.params.text)))).toBe(false);
   });
 
-  it('refuses a deny for another stage, and anything for a job not waiting', async () => {
+  itSocket('refuses a deny for another stage, and anything for a job not waiting', async () => {
     const fake = await startFake();
     const path = join(shortDir(), 'c.sock');
     const b = await boot(fake, { controlSocket: path });
@@ -179,7 +182,7 @@ describe('channel-telegram with controlSocket', () => {
     expect(b.d.seen).toEqual([]);
   });
 
-  it('has no socket when controlSocket is not set, and removes it on stop', async () => {
+  itSocket('has no socket when controlSocket is not set, and removes it on stop', async () => {
     const fake = await startFake();
     const dir = shortDir();
     const path = join(dir, 'c.sock');

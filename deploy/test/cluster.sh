@@ -39,6 +39,11 @@ cat >"$stubs/ss" <<'STUB'
 #!/usr/bin/env bash
 exit 0
 STUB
+# setup-cluster.sh refuses while a Bulig user has processes (setup.sh tests that). Here the answer is no, also on a machine that runs Bulig.
+cat >"$stubs/pgrep" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
 cat >"$stubs/setpriv" <<'STUB'
 #!/usr/bin/env bash
 shift 3

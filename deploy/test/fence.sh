@@ -160,6 +160,22 @@ got="$(props 'cli_fence_props kernel; printf "%s\n" "${FENCE_CLI[@]}"')"
 want="-p RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 -p IPAddressDeny=$DENY -p IPAddressAllow=$KALLOW -p InaccessiblePaths=$INACC -p BindReadOnlyPaths=$RES -p LimitCORE=0 "
 if [ "$got" = "$want" ]; then ok "cli kernel: keeps AF_UNIX (Postgres), allows the gateway addresses only (no Tailscale peer), in the host's network namespace"; else bad "cli kernel props: $got"; fi
 
+# Most of what follows needs unix sockets, which Claude Code's sandbox on Linux refuses, so there the rest is skipped, with a note. Only that
+# refusal (EPERM) skips it, and in CI it is a failure.
+if python3 -I - "$work/s" <<'PY'
+import socket, sys
+try:
+    socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+except PermissionError as e:
+    sys.exit(0 if e.errno == 1 else 1)
+sys.exit(1)
+PY
+then
+  if [ -n "${CI:-}" ]; then bad "unix sockets are refused here, and in CI the probe and fence-check tests must run"; fi
+  echo "  note  the rest of this suite (probe list, extra probes, fence-check) is skipped: this machine refuses unix sockets (a sandbox does that)"
+  finish
+  exit
+fi
 echo "the probe logic"
 python3 -I "$deploy/test/fixture-server.py" "$work" >"$work/fixture.out" 2>&1 &
 fixture_pid=$!

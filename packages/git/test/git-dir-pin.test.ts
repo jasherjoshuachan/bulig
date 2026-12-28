@@ -585,6 +585,8 @@ describe('every config key this git knows', () => {
     'diff.<driver>.binary', 'diff.<driver>.wordRegex', 'diff.<driver>.xfuncname', 'index.sparse', 'init.defaultBranch', 'merge.<driver>.name',
     'merge.<driver>.recursive', 'remote.<name>.fetch', 'remote.<name>.mirror', 'remote.<name>.prune', 'remote.<name>.push', 'remote.<name>.pushurl',
     'remote.<name>.tagOpt', 'remote.<name>.url',
+    // Some git versions (2.43 is one) list these by name. The code lets both through on purpose.
+    'extensions.objectFormat', 'extensions.worktreeConfig',
   ]);
 
   it('git lists its keys, hooks among them when it runs config hooks', () => {

@@ -2285,7 +2285,11 @@ describe('deploy.requested (source github)', () => {
   it('keeps waiting when the live deploy does not contain ours, and times out at the deadline', async () => {
     const h = await setup();
     h.setState({ log: join(h.root, 'gh.log'), deployments: [dep(4, OLDER, 'success')], compare: { [`${OURS}...${OLDER}`]: 'behind' } });
+    const pass = freezeClock(); // the deadline cannot pass until this test moves time on
     ask(h, { deadline: Date.now() + 300 });
+    await until(() => reads(h) > 2); // one look is two reads, so it has started to look again
+    expect(h.seen.some((e) => e.type === 'deploy.failed')).toBe(false);
+    pass(300);
     const failed = await h.waitFor('deploy.failed');
     expect(failed.payload).toEqual({ kind: 'timeout', reason: expect.stringMatching(/does not contain/) });
     expect(reads(h)).toBeGreaterThan(2);

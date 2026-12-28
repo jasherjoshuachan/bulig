@@ -8,7 +8,7 @@ The page is split by how much Bulig is willing to promise:
 - **Experimental**: works today, written down here, and allowed to change in any minor release. Do not build a plugin that cannot survive a change to these.
 - **To remove**: exported today, wrong to keep. Gone or moved before 1.0.0 final.
 
-Twelve plugins use this surface, but for most events there is one producer and one consumer, and nobody outside this repo has written a plugin. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
+Twelve plugins use this surface, but for most events there is one producer and one consumer, and only one plugin has been written outside this repo, by the same author. The roadmap's rule of three is not met for those, so a lot of the event traffic is marked experimental on purpose. Freezing something nobody has had to change yet is how you freeze a mistake.
 
 ## 1. Manifest
 
@@ -333,4 +333,4 @@ Said plainly, so v1 is not read as more than it is:
 - **Stage names and `Stage.output`.** The `approve-` prefix carries a permission. That needs a real field.
 - **The memory and monitor events** (`memory.*`, `monitor.*`). One producer each, and a payload shape nobody outside this repo has used.
 - **`provides`.** Declared, never read.
-- **Third-party use.** Nobody outside this repo has written a plugin against it. The first one will find things this page missed. Hence a release candidate, not a final.
+- **Third-party use.** One plugin outside this repository is written against it: the first pack (ADR 0021), in a private repository of its own, and it passes the conformance suite. Its author is the SDK's own, and it has not run on a server yet, so it is weak evidence. A plugin by someone else will find things this page missed. Hence a release candidate, not a final.

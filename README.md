@@ -50,8 +50,8 @@ The scorecard is a command, not a plugin: see [Scorecard](#scorecard).
 | v0.3 SDK v1 | freeze the plugin SDK: manifest, permissions, conformance tests (release candidate: see [docs/sdk-v1.md](docs/sdk-v1.md)) |
 | v0.4 Memory | shipped after v0.5 ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)): memory plugin with daily upkeep, recall before the plan in pipeline-dev (shadow by default), monitor plugin with a daily stale-job and failure-loop report, a watchdog in the deploy kit. It did change others: `ctx.state` gained `list` and `delete`, the worker's token blanker moved to `@bulig/secret-scan`, and channel-telegram gained `/remember`, `/forget` and monitor posts |
 | v0.5 Eyes | live check after deploy, revert offer (merged, opt-in per repo, [ADR 0015](docs/adr/0015-look-at-the-live-site-and-offer-a-revert.md)) |
-| v0.6 Ops pack | private pack on the same SDK |
-| v1.0 Growth | self-diagnosis, scorecard, prompt experiments with a promotion gate |
+| v0.6 Ops pack | merged: private packs loaded from a folder outside this repository, on the same SDK ([ADR 0021](docs/adr/0021-packs-from-outside-the-repository.md)). The first one, for ops drafts, lives in a private repository of its own |
+| v1.0 Growth | merged: scorecard ([ADR 0018](docs/adr/0018-a-scorecard-from-the-record.md)), self-diagnosis ([ADR 0019](docs/adr/0019-self-diagnosis-and-draft-jobs.md)), prompt experiments with a promotion gate ([ADR 0020](docs/adr/0020-prompt-experiments.md)) |
 | v2 Crew | multi-machine workers (merged early, [ADR 0011](docs/adr/0011-the-kernel-on-the-server-workers-over-tailscale.md)), multi-tenant config |
 
 Prompt injection containment has no version row and is merged ([ADR 0017](docs/adr/0017-injection-containment-and-a-red-team-suite.md)): screens at the worker, gateway, GitHub and channel doors, a per-run credential proxy for the Claude login, untrusted text marked as data, a target repo's own Claude files off by default, production canaries in the deploy kit, and a red-team suite that `scripts/verify.sh` requires. Parts of it are not proven on a Linux server yet; the ADR says which.

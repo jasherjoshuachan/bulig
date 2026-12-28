@@ -55,6 +55,42 @@ describe('OutputParser.timeline', () => {
     expect(line).not.toContain('\n');
   });
 
+  it('blanks a secret that the length limit would cut in half', () => {
+    const secret = ['horse', 'battery', 'staple'].join('-'); // made up, and put together here so a secret scan has nothing to find
+    const long = '0123456789abcdef'.repeat(3).slice(0, 36);
+    for (const hidden of [secret, long]) {
+      for (let pad = 270; pad <= 300; pad++) {
+        const p = new OutputParser([secret]);
+        feed(p, use('a', 'Bash', { command: `${'x '.repeat(pad / 2)}${pad % 2 ? 'y' : ''} ${hidden}` }));
+        expect(p.timeline()[1], `${hidden} after ${pad}`).not.toContain(hidden.slice(0, 6));
+      }
+    }
+  });
+
+  it('blanks a secret with a line break in it, as it is and flattened', () => {
+    const p = new OutputParser(['pw  two\nline-secret']);
+    feed(p, use('a', 'Bash', { command: 'a pw  two\nline-secret' }), use('b', 'Bash', { command: 'b pw two line-secret' }));
+    expect(p.timeline().join('|')).not.toMatch(/two|line-secret/);
+  });
+
+  it('still finds the stuck call after more calls than the evidence keeps', () => {
+    const p = new OutputParser();
+    for (let i = 0; i < 350; i++) feed(p, use(`c${i}`, 'Read', { file_path: `f${i}` }), result(`c${i}`));
+    feed(p, use('open', 'Bash', { command: 'stuck' }));
+    const lines = p.timeline();
+    expect(lines[0]).toMatch(/^351 tool calls, /);
+    expect(lines.at(-1)).toMatch(/NOT ENDED: Bash stuck$/);
+    expect(lines.at(-2)).toMatch(/ok: Read f349$/);
+    feed(p, { type: 'result', result: 'done' });
+    expect(p.finish().evidence).toHaveLength(300);
+  });
+
+  it('marks a command that went to the background', () => {
+    const p = new OutputParser();
+    feed(p, use('a', 'Bash', { command: 'pnpm test' }), { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'Command running in background with ID: b1', is_error: false }] } });
+    expect(p.timeline()[1]).toMatch(/ok: Bash pnpm test &$/);
+  });
+
   it('shows a call that never ended and the last ones, but not every call of a long run', () => {
     const p = new OutputParser();
     feed(p, use('open', 'Bash', { command: 'stuck' }));
@@ -87,5 +123,6 @@ describe('withTimeNote', () => {
   it('says a short limit in seconds, and one minute without an s', () => {
     expect(withTimeNote('x', 5000)).toContain('after 5 seconds,');
     expect(withTimeNote('x', 60_000)).toContain('after 1 minute,');
+    expect(withTimeNote('x', 90_500)).toContain('after 90 seconds,'); // never more than there is
   });
 });

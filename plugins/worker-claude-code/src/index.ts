@@ -523,9 +523,11 @@ export interface EvidenceRecord {
 }
 
 const MAX_RECORDS = 300;
-/** How many of a timed-out run's slowest calls, and of its last ones, go to the worker's log. */
+/** How many of a timed-out run's slowest calls, of its last ones and of those that never ended go to the worker's log. */
 const TIMELINE_SLOWEST = 8;
 const TIMELINE_LAST = 5;
+/** Most calls without a result that are followed at once, so the log's memory stays bounded. */
+const TIMELINE_OPEN = 200;
 const MAX_TARGET = 300;
 const MAX_DIFF_PATHS = 200;
 /** Most diff paths kept from a whole run, so the records stay small however many diffs Claude prints. */
@@ -602,6 +604,9 @@ const resultText = (content: unknown): string =>
 
 const OUT_HEAD = 80;
 const flatOut = (s: string): string => s.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+/** `text` on one line with credentials blanked: `secrets` by their exact text, before and after flattening, and anything shaped like a token. */
+const blankFlat = (text: string, secrets: readonly string[]): string =>
+  blankTokens(blankSecrets(flatOut(blankSecrets(text, secrets)), secrets.map(flatOut)));
 
 /**
  * The values in a Claude child's environment that are secrets it was handed: the Claude login variables and everything `passEnv`
@@ -623,8 +628,7 @@ export function secretValuesOf(env: NodeJS.ProcessEnv): string[] {
  * never splits a character: the start goes through clipText, and the end starts after half a surrogate pair, not on it.
  */
 export function failureOut(output: string, secrets: readonly string[] = []): string {
-  const flatSecrets = secrets.map(flatOut);
-  const t = blankTokens(blankSecrets(flatOut(blankSecrets(output, secrets)), flatSecrets));
+  const t = blankFlat(output, secrets);
   if (t.length <= MAX_TARGET) return t;
   const head = clipText(t, OUT_HEAD);
   let from = t.length - (MAX_TARGET - head.length - 3);
@@ -632,6 +636,60 @@ export function failureOut(output: string, secrets: readonly string[] = []): str
   if (c >= 0xdc00 && c <= 0xdfff) from++;
   return `${head} … ${t.slice(from)}`;
 }
+
+/** One tool call of a run, for the log of a run that timed out. `label` is ready to print. */
+interface TimedCall {
+  n: number;
+  label: string;
+  from: number;
+  to?: number;
+  ok?: boolean;
+}
+
+/**
+ * When each tool call of a run started and ended, for a person to read after a timeout. Kept apart from the evidence records: those stop
+ * at MAX_RECORDS and are cut before anything is blanked, and a stuck call is often the last of many. Holds a bounded number of calls.
+ */
+class CallTimes {
+  count = 0;
+  private readonly open = new Map<string, TimedCall>();
+  private last: TimedCall[] = [];
+  private slowest: TimedCall[] = [];
+
+  constructor(private readonly secrets: readonly string[]) {}
+
+  start(id: string, tool: string, input: unknown): void {
+    const i = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+    const raw = [i.command, i.pattern, i.file_path, i.notebook_path].find((v) => typeof v === 'string') as string | undefined;
+    // Blanked whole and cut after, or half a secret could be left at the cut.
+    const target = clipText(blankFlat(raw ?? '', this.secrets), MAX_TARGET);
+    const call: TimedCall = { n: ++this.count, label: `${clipText(flatOut(tool), 60)} ${target}`.trimEnd(), from: performance.now() };
+    if (this.open.size < TIMELINE_OPEN) this.open.set(id, call);
+    this.last = [...this.last, call].slice(-TIMELINE_LAST);
+  }
+
+  /** `background`: the call was answered because its command went to the background, so the command may still be running. */
+  end(id: string, ok: boolean, background = false): void {
+    const call = this.open.get(id);
+    if (!call) return;
+    this.open.delete(id);
+    call.to = performance.now();
+    call.ok = ok;
+    if (background) call.label = inBackground(call.label);
+    this.slowest = [...this.slowest, call].sort((a, b) => took(b) - took(a)).slice(0, TIMELINE_SLOWEST);
+  }
+
+  /** One line per call: the slowest ones, the last ones and the first and last few that never ended, oldest first, with start and length. */
+  lines(from: number, now: number): string[] {
+    const open = [...this.open.values()];
+    const shown = new Set([...this.slowest, ...this.last, ...open.slice(0, TIMELINE_LAST), ...open.slice(-TIMELINE_LAST)]);
+    const sec = (ms: number) => Math.max(0, Math.round(ms / 1000));
+    return [...shown]
+      .sort((a, b) => a.n - b.n)
+      .map((c) => `at ${sec(c.from - from)}s, ${sec((c.to ?? now) - c.from)}s, ${c.to === undefined ? 'NOT ENDED' : c.ok ? 'ok' : 'failed'}: ${c.label}`);
+  }
+}
+const took = (c: TimedCall): number => (c.to ?? c.from) - c.from;
 
 const DIFF_HEADER = /^diff --git (a\/.+ b\/.+)$/gm;
 
@@ -670,46 +728,25 @@ export function evidenceFrom(lines: readonly unknown[], secrets: readonly string
 /** The same pairing, one message at a time, so a stream can be read as it arrives. Holds at most MAX_RECORDS records. */
 class EvidenceCollector {
   readonly records: EvidenceRecord[] = [];
-  /** When each record's call was seen, and when its result was, by `performance.now()`. Kept beside the records, so what is sent does not change. */
-  private readonly times = new Map<EvidenceRecord, { from: number; to?: number }>();
+  readonly calls: CallTimes;
   private readonly open = new Map<string, EvidenceRecord>();
   private diffBudget = MAX_DIFF_PATHS_RUN;
 
   /** `secrets`: the values blanked from a failed command's output wherever they show (see failureOut). */
-  constructor(private readonly secrets: readonly string[] = []) {}
+  constructor(private readonly secrets: readonly string[] = []) {
+    this.calls = new CallTimes(secrets);
+  }
 
   /** Settle calls from a line that was too long to parse: `failed` is true if the line said any of its results was an error. */
   settleSkipped(ids: Iterable<string>, failed: boolean): void {
     for (const id of ids) {
+      this.calls.end(id, !failed);
       const rec = this.open.get(id);
       if (rec) {
         rec.ok = !failed;
-        this.settle(id, rec);
+        this.open.delete(id);
       }
     }
-  }
-
-  private settle(id: string, rec: EvidenceRecord): void {
-    this.open.delete(id);
-    const t = this.times.get(rec);
-    if (t) t.to = performance.now();
-  }
-
-  /**
-   * One line per call for a person to read after a timeout: the slowest ones, the last ones and any that never ended, oldest first, each
-   * with its start and length in seconds. `from` and `now` are the run's start and end. Credentials are blanked.
-   */
-  timeline(from: number, now: number): string[] {
-    const calls = this.records.map((rec, i) => {
-      const t = this.times.get(rec)!;
-      return { rec, i, start: t.from - from, took: (t.to ?? now) - t.from, ended: t.to !== undefined };
-    });
-    const slow = [...calls].sort((a, b) => b.took - a.took).slice(0, TIMELINE_SLOWEST);
-    const shown = new Set([...slow, ...calls.slice(-TIMELINE_LAST), ...calls.filter((c) => !c.ended).slice(-TIMELINE_LAST)]);
-    const sec = (ms: number) => Math.max(0, Math.round(ms / 1000));
-    return [...shown]
-      .sort((a, b) => a.i - b.i)
-      .map(({ rec, start, took, ended }) => `at ${sec(start)}s, ${sec(took)}s, ${!ended ? 'NOT ENDED' : rec.ok ? 'ok' : 'failed'}: ${rec.tool} ${blankTokens(blankSecrets(rec.target, this.secrets))}`.trimEnd());
   }
 
   add(line: unknown): void {
@@ -719,12 +756,13 @@ class EvidenceCollector {
     for (const block of content as Record<string, unknown>[]) {
       if (typeof block !== 'object' || block === null) continue;
       if (msg.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        this.calls.start(block.id, block.name, block.input);
         if (this.records.length >= MAX_RECORDS) continue;
         const rec = recordOf(block.name, block.input);
         this.open.set(block.id, rec);
         this.records.push(rec);
-        this.times.set(rec, { from: performance.now() });
       } else if (msg.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+        this.calls.end(block.tool_use_id, block.is_error !== true, block.is_error !== true && wentToBackground(msg, resultText(block.content)));
         const rec = this.open.get(block.tool_use_id);
         if (rec) {
           rec.ok = block.is_error !== true;
@@ -738,7 +776,7 @@ class EvidenceCollector {
             const out = failureOut(resultText(block.content), this.secrets);
             if (out) rec.out = out;
           }
-          this.settle(block.tool_use_id, rec);
+          this.open.delete(block.tool_use_id);
         }
       }
     }
@@ -1049,12 +1087,12 @@ export class OutputParser {
     }
   }
 
-  /** What a run that was stopped had been doing, for the worker's log: a summary line, then the calls (see EvidenceCollector.timeline). */
+  /** What a run that was stopped had been doing, for the worker's log: a summary line, then the calls (see CallTimes). */
   timeline(): string[] {
     const now = performance.now();
-    const n = this.evidence.records.length;
+    const n = this.evidence.calls.count;
     const sec = (ms: number) => Math.round(ms / 1000);
-    return [`${n} tool call${n === 1 ? '' : 's'}, last output ${sec(now - this.lastAt)}s before the end`, ...this.evidence.timeline(this.startedAt, now)];
+    return [`${n} tool call${n === 1 ? '' : 's'}, last output ${sec(now - this.lastAt)}s before the end`, ...this.evidence.calls.lines(this.startedAt, now)];
   }
 
   finish(): RunResult {
@@ -1305,7 +1343,11 @@ function runChild(
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      trace = parser.timeline(); // before the kill, which ends every open call
+      try {
+        trace = parser.timeline(); // before the kill, which ends every open call
+      } catch {
+        // the log is a help, the kill below is the limit
+      }
       signalGroup(child, 'SIGTERM');
       setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_GRACE_MS).unref();
     }, timeoutMs);
@@ -1407,12 +1449,13 @@ export function withInstallNote(prompt: string, outcome: InstallOutcome): string
 
 /**
  * Tells a stage how long it has. On 28 Dec 2026 a build ran into the limit on a plan that asked for repeated runs under load: neither
- * the plan nor the build had been told there was one, and a stage that is stopped loses all it did.
+ * the plan nor the build had been told there was one, and the work of a stage that is stopped is not used.
  */
 export function withTimeNote(prompt: string, timeoutMs: number): string {
-  const min = Math.round(timeoutMs / 60_000);
-  const limit = min >= 1 ? `${min} minute${min === 1 ? '' : 's'}` : `${Math.round(timeoutMs / 1000)} seconds`;
-  return `${prompt.replace(/\s+$/, '')}\n\nTime limit from Bulig: this stage is stopped after ${limit}, and then everything it did is lost. Each stage of the job has the same limit. Do the task and its main check first. Do extra proof (repeated runs, runs under load, undoing the change to see a test fail) only if it fits well inside the limit, even if a plan asks for it, and say what you left out. If you are writing a plan, ask for no more than fits.\n`;
+  const min = timeoutMs / 60_000;
+  // Never more than there is: a limit that is no whole number of minutes is given in seconds, rounded down.
+  const limit = Number.isInteger(min) && min > 0 ? `${min} minute${min === 1 ? '' : 's'}` : `${Math.floor(timeoutMs / 1000)} seconds`;
+  return `${prompt.replace(/\s+$/, '')}\n\nTime limit from Bulig: this stage is stopped after ${limit}, and then its work is not used. The other stages of the job have a limit like it. Do the task and its main check first. Do extra proof (repeated runs, runs under load, undoing the change to see a test fail) only if it fits well inside the limit, even if a plan asks for it, and say what you left out. If you are writing a plan, ask for no more than fits.\n`;
 }
 
 const NOT_INSTALLED = (why: string) => `Bulig did not install packages (${why}). node_modules may be missing or out of date. If you need packages, install them yourself.`;

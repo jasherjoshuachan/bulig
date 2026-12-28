@@ -13,10 +13,12 @@ export const noUnixSockets = process.env.BULIG_TEST_NO_UNIX_SOCKETS === '1';
 /** Vitest global setup: try one socket. Only EPERM skips the socket tests, it is said once per run, and in CI it is a failure. */
 export default async function setup(): Promise<void> {
   delete process.env.BULIG_TEST_NO_UNIX_SOCKETS; // only the try below may set it
-  const dir = socketDir('bgp-');
+  let dir: string | undefined;
   const server = createServer();
   try {
-    await new Promise<void>((ok, no) => server.once('error', no).listen(join(dir, 's'), ok));
+    dir = socketDir('bgp-');
+    const path = join(dir, 's');
+    await new Promise<void>((ok, no) => server.once('error', no).listen(path, ok));
     await new Promise<void>((ok) => server.close(() => ok()));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
@@ -24,6 +26,6 @@ export default async function setup(): Promise<void> {
     process.env.BULIG_TEST_NO_UNIX_SOCKETS = '1';
     console.warn('[bulig] control socket tests skipped: this machine refuses unix sockets (a sandbox does that)');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }

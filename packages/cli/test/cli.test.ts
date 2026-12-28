@@ -9,6 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresStore, SqliteStore } from '@bulig/core';
 import { describePg, queryRows, usePgServer, type PgDatabase } from '../../core/test/pg-throwaway.ts';
 import { slowStore } from '../../core/test/slow-store.ts';
+import { noUnixSockets, socketDir } from '../../core/test/unix-sockets.ts';
 import { acquireLock, loadConfig, runCli, type Io } from '../src/index.ts';
 import { startControlSocket, stopControlSocket, type ControlRequest } from '../../../plugins/channel-telegram/src/control.ts';
 
@@ -117,9 +118,10 @@ describe('with gate-evidence enabled', () => {
 });
 
 describe('the control socket of a running serve (issue #104)', () => {
-  // A unix socket path is limited to about 104 bytes on macOS, so the socket folder is short and under /tmp.
+  /** A test that opens a real unix socket. */
+  const itSocket = it.skipIf(noUnixSockets);
   const sockDir = () => {
-    const d = mkdtempSync('/tmp/bgs-');
+    const d = socketDir('bgs-');
     dirs.push(d);
     return d;
   };
@@ -130,7 +132,7 @@ describe('the control socket of a running serve (issue #104)', () => {
     return w;
   };
 
-  it('deny and resend go to serve through its socket when one listens', async () => {
+  itSocket('deny and resend go to serve through its socket when one listens', async () => {
     const path = join(sockDir(), 'c.sock');
     const w = withSocket(path);
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');
@@ -151,7 +153,7 @@ describe('the control socket of a running serve (issue #104)', () => {
     }
   });
 
-  it('a refusal from serve is an error, and the CLI checks the stage before it asks', async () => {
+  itSocket('a refusal from serve is an error, and the CLI checks the stage before it asks', async () => {
     const path = join(sockDir(), 'c.sock');
     const w = withSocket(path);
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');
@@ -167,7 +169,7 @@ describe('the control socket of a running serve (issue #104)', () => {
     }
   });
 
-  it('a socket file with no serve behind it is passed over: deny runs here, resend says it needs serve', async () => {
+  itSocket('a socket file with no serve behind it is passed over: deny runs here, resend says it needs serve', async () => {
     const path = join(sockDir(), 'c.sock');
     const w = withSocket(path);
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');
@@ -179,7 +181,7 @@ describe('the control socket of a running serve (issue #104)', () => {
     expect(deny.out).toContain('is cancelled');
   });
 
-  it('with approvals tap-only, a deny still goes through a running serve, and is refused without one', async () => {
+  itSocket('with approvals tap-only, a deny still goes through a running serve, and is refused without one', async () => {
     const path = join(sockDir(), 'c.sock');
     const w = withSocket(path);
     const run = await w.run('run', '--repo', w.repo, '--title', 'T');

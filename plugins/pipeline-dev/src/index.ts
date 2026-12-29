@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { parseScopeBlock } from '@bulig/scope';
-import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
+import { CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
@@ -23,6 +23,12 @@ export interface PipelineConfig {
   models?: { strong?: string; standard?: string };
   /** Most times the build stage may run for one job. Default 2. */
   maxBuildAttempts?: number;
+  /**
+   * The short route: a plan whose scope names at most this many files, each one exactly (no glob), goes to the person without the
+   * separate plan check (the critique stage). The card says so. The tests and the independent review always run. Default 0: every
+   * plan is checked.
+   */
+  skipCritiqueUpTo?: number;
   /** Branch name prefix. Default "bulig". */
   branchPrefix?: string;
   /** Which unfinished jobs to pick up when the kernel starts: all of them, none, or a list of job ids. Default all. */
@@ -170,6 +176,8 @@ export default definePlugin({
     const strong = cfg.models?.strong ?? 'opus';
     const standard = cfg.models?.standard ?? 'sonnet';
     const maxBuilds = cfg.maxBuildAttempts ?? 2;
+    const skipCritiqueUpTo = cfg.skipCritiqueUpTo ?? 0;
+    if (!Number.isInteger(skipCritiqueUpTo) || skipCritiqueUpTo < 0) throw new Error(`pipeline-dev: skipCritiqueUpTo must be a whole number, 0 or more, not ${JSON.stringify(skipCritiqueUpTo)}`);
     const prefix = cfg.branchPrefix ?? 'bulig';
     const scopeMode = cfg.scopeMode ?? 'enforce';
     if (scopeMode !== 'enforce' && scopeMode !== 'warn') throw new Error(`pipeline-dev: scopeMode must be "enforce" or "warn", not ${JSON.stringify(scopeMode)}`);
@@ -442,7 +450,7 @@ export default definePlugin({
     async function advance(jobId: string): Promise<void> {
       const job = await ctx.jobs.get(jobId);
       if (!job) return;
-      const action = decide(job, await stagesOf(jobId), maxBuilds);
+      const action = decide(job, await stagesOf(jobId), maxBuilds, skipCritiqueUpTo);
       await perform(job, action);
     }
 
@@ -493,7 +501,7 @@ export default definePlugin({
             title: job.title,
             issue: job.body || '(no extra details were given)',
             plan: clip(textOf(stages, 'plan')),
-            critique: clip(textOf(stages, 'critique')),
+            critique: lastOf(stages, 'critique') ? clip(textOf(stages, 'critique')) : '(no notes: this small plan went to the person without a separate check)',
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
             feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
@@ -524,8 +532,9 @@ export default definePlugin({
           if (action.which === 'plan') {
             // `summary` is all model text (the plan, the critique, the evidence lines made from what they said). `facts` is Bulig's own: built
             // from stored fields, never from model text. The channels put the summary in a marked block and the facts after it (ADR 0017 point 4).
-            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}\n\nCRITIQUE\n${textOf(stages, 'critique')}`);
-            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: screenFacts(stages, ['plan', 'critique']) }, job.id);
+            const checked = lastOf(stages, 'critique') !== undefined;
+            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}${checked ? `\n\nCRITIQUE\n${textOf(stages, 'critique')}` : ''}`);
+            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screenFacts(stages, ['plan', 'critique'])] }, job.id);
             await markAsked(job.id, asked.id);
           } else if (action.which === 'revert') {
             // The url is the merged PR and headSha the merge commit: the card names what would be reverted.

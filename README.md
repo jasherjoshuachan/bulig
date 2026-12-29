@@ -285,6 +285,10 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
+### The short route for small plans
+
+Every plan is checked by a second session (the critique) before the plan card goes out. Set `skipCritiqueUpTo` on `pipeline-dev` to a number of files and a plan whose `SCOPE:` block names at most that many, each one exactly, skips that check and goes straight to you ([ADR 0022](docs/adr/0022-a-short-route-for-small-plans.md)). A plan with a glob or a folder is never small. The card says the plan was not checked by a second session. The tests, the independent review, the scope guard and both approvals always run. Default `0`: every plan is checked.
+
 ### Base sync and checks before the merge card
 
 CI runs on the PR merged with its base, not on the branch alone, and the base can move while a job runs. So two steps run without Claude ([ADR 0014](docs/adr/0014-sync-the-base-and-wait-for-checks.md)):

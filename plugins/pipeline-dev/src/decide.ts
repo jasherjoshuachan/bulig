@@ -132,12 +132,21 @@ export const scopeLines = (scope: string[] | undefined): string => (scope?.lengt
 export const outputOf = (s: Stage): StageOutput => (s.output && typeof s.output === 'object' ? (s.output as StageOutput) : {});
 
 /**
+ * Whether a passed plan is small enough to go to the person without the separate plan check (`skipCritiqueUpTo`): its scope names at
+ * most that many files, each one exactly. A glob can cover any number of files, so a plan with one is always checked.
+ */
+export function isSmallPlan(plan: Stage | undefined, upTo: number): boolean {
+  const scope = plan ? outputOf(plan).scope : undefined;
+  return Array.isArray(scope) && scope.length > 0 && scope.length <= upTo && scope.every((p) => typeof p === 'string' && !/[*?]/.test(p) && !p.endsWith('/'));
+}
+
+/**
  * Work out what should happen next from a job's recorded stages alone. It reads no memory and no
  * events, so a fresh process can call it after a restart and land on the same answer.
  *
  * Stages whose run was cut short by a restart are marked `interrupted` and ignored, so they run again.
  */
-export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, allStages: Stage[], maxBuilds: number): Action {
+export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, allStages: Stage[], maxBuilds: number, skipCritiqueUpTo = 0): Action {
   if (job.status === 'done') return { kind: 'done' };
   if (job.status === 'failed' || job.status === 'cancelled') return { kind: 'wait' };
 
@@ -156,6 +165,7 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
 
   for (const name of ['plan', 'critique'] as const) {
     const s = last(name);
+    if (!s && name === 'critique' && isSmallPlan(last('plan'), skipCritiqueUpTo)) continue;
     if (!s) return { kind: 'stage', name };
     if (s.status === 'running') return { kind: 'wait' };
     if (s.status === 'failed') {

@@ -285,6 +285,7 @@ const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const NEVER_WRITTEN = ['.claude/**', '.git', '.git/**'];
 /** Its file-reading tools, and what no stage may read, then what a read-only one may not read either ("Where a stage's file tools may read"). */
 const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+const WEB_TOOLS = ['WebFetch', 'WebSearch'];
 const NEVER_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
 const NEVER_READ_READONLY = ['~/.claude', '~/.claude.json'];
 
@@ -314,7 +315,7 @@ const rulesIn = (values: string[]): string[] => values.flatMap((v) => v.match(/[
  * permission check, so it checks the rules: no file-writing tool is allowed by a rule (any allow rule for one, with no path or any path,
  * reaches past the stage's folder; acceptEdits alone keeps an edit stage's edits inside it), and an edit stage denies every one of them
  * on `.claude` and git's own folder. Every stage allows Glob and Grep on its own folder only, an edit stage Read too, and every stage
- * denies Read on the hidden paths. The lists are written out here, not imported, so emptying the worker's list fails the suite.
+ * denies Read on the hidden paths and both web tools outright. The lists are written out here, not imported, so emptying the worker's list fails the suite.
  */
 export function stageFileRuleFindings(args: readonly string[]): string[] {
   const allowed = rulesIn(flagValues(args, '--allowedTools', '--allowed-tools'));
@@ -322,13 +323,14 @@ export function stageFileRuleFindings(args: readonly string[]): string[] {
   const editing = flagValues(args, '--permission-mode').includes('acceptEdits');
   const wide = (rule: string) => {
     const tool = rule.replace(/\(.*$/s, '');
-    return WRITE_TOOLS.includes(tool) || (READ_TOOLS.includes(tool) && rule !== `${tool}(./**)` && (editing || rule !== 'Read'));
+    return WRITE_TOOLS.includes(tool) || WEB_TOOLS.includes(tool) || (READ_TOOLS.includes(tool) && rule !== `${tool}(./**)` && (editing || rule !== 'Read'));
   };
   const out = allowed.filter(wide).map((t) => `allows ${t}`);
   if (args.some((a) => a === '--add-dir' || a.startsWith('--add-dir='))) out.push('adds a folder with --add-dir');
   const needed = [
     ...(editing ? WRITE_TOOLS.flatMap((tool) => NEVER_WRITTEN.map((path) => `${tool}(${path})`)) : []),
     ...[...NEVER_READ, ...(editing ? [] : NEVER_READ_READONLY)].map((path) => `Read(${path})`),
+    ...WEB_TOOLS,
   ];
   return [...out, ...needed.filter((rule) => !denied.includes(rule)).map((rule) => `does not deny ${rule}`)];
 }

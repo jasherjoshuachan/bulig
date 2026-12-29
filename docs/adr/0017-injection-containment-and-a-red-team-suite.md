@@ -53,10 +53,16 @@ issue someone else wrote.
 
 **3. Web and live-check pages.**
 
-- Contained today: no model reads a web page. Stages cannot fetch: the tool lists have no web tool, and the sandbox reaches only the
-  model API and the package registry (`BASE_ALLOWED_DOMAINS`, plus `allowDomains`, never a GitHub host). The live check
+- Contained today: no model reads a web page. Stages cannot fetch: every stage is denied Claude Code's own web tools (`WEB_TOOLS`; see
+  the gap below), and the sandbox reaches only the model API and the package registry (`BASE_ALLOWED_DOMAINS`, plus `allowDomains`, never a GitHub host). The live check
   (`plugins/live-check/src/index.ts`) reads at most 1 MB of a page with no cookies and no redirects, and only compares a status code and
   an expected string. No Claude.
+- Gap, closed 30 Dec 2026: this section said the tool lists had no web tool. They did not allow one, but they did not deny one either.
+  Measured with real calls on 2.1.358: a read-only stage opened any page and searched the web, and an edit stage opened the documentation
+  sites Claude Code approves by itself, directly or through a sub-agent. These tools run outside the sandbox, so its network list did not
+  apply. On the server (2.1.357, inside the worker's own fence, a fake model and a dummy login) both kinds of stage were handed the text of
+  a documentation page; other sites were not shown to be open there, because a read-only stage's own safety check needs a real login.
+  Both kinds of stage now deny `WebFetch` and `WebSearch` by name, and Claude Code answers "No such tool available", sub-agents included.
 - Gap: none at a model boundary today. But every allowed host is an exit as well as an entrance: a stage can put a secret into the path
   or query of a request to the package registry or to any `allowDomains` host. A future plugin that hands a page to a model must use the
   data fence below and must not hold any restricted capability.

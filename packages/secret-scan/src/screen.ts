@@ -217,6 +217,68 @@ function unwrap(text: string, withMap: boolean): Unwrapped | undefined {
   return { text: out, at };
 }
 
+const B64_CHAR = /[A-Za-z0-9+/=_-]/;
+/** How many characters of plain text, counted from the line break, say that a neighbouring line is more of the same base64. */
+const JOINED_CHARS = 6;
+/** Wrapping tools use a column of at least this many characters, so from here on a change of line length means something. */
+const WRAP_COLUMN = 40;
+
+/**
+ * A base64 hit in the unwrapped view reaches a line break: is the line on the other side more of the same blob, or somebody's words?
+ * `cut` is the index in `flat.text` of the first character after the break, `end` is where the base64 characters of the line being
+ * judged stop (its end when `forward`, its start when not), `phase` is any index where a group of four starts, and `from` is where
+ * the blob starts as far as it is known.
+ *
+ * A wrapping tool makes lines of one length and only the last is shorter. So a line as long as the hit's own is the same blob, and a
+ * blob whose line got shorter is over. Where the lengths say nothing (one line, or a short uneven wrap) the line is decoded at the
+ * hit's own alignment: the text of a canary is plain and unbroken around the marker, so what belongs to it reads as text right from
+ * the break, and ordinary words nearly always decode to bytes that are not. Some words do pass (OK, VERDICT) and are blanked too:
+ * hiding a word is the safe mistake. What decoding can leave of a canary is fewer than JOINED_CHARS characters of its random tail.
+ */
+function sameBlob(text: string, flat: Unwrapped, cut: number, end: number, phase: number, forward: boolean, from: number): boolean {
+  const lineStart = (i: number) => Math.max(text.lastIndexOf('\n', i), text.lastIndexOf('\r', i)) + 1;
+  const isEol = (i: number) => text[i] === '\n' || text[i] === '\r';
+  const lineEnd = (i: number) => {
+    let e = i;
+    while (e < text.length && !isEol(e)) e++;
+    return e;
+  };
+  const before = flat.at[cut - 1]!;
+  const after = flat.at[cut]!;
+  const upper = before + 1 - lineStart(before);
+  const lower = lineEnd(after) - after;
+  if (forward) {
+    // The hit's line is shorter than the blob's line above it, so it was the last one.
+    let e = lineStart(before);
+    if (flat.at[from]! < e) {
+      while (e > 0 && isEol(e - 1)) e--;
+      const above = e - lineStart(e - 1);
+      if (above >= WRAP_COLUMN && upper < above) return false;
+    }
+  } else {
+    // The line above is shorter than the hit's own run, so it was never a full line of this blob.
+    let e = cut;
+    while (e < flat.text.length && flat.at[e]! === after + (e - cut) && B64_CHAR.test(flat.text[e]!)) e++;
+    if (e - cut >= WRAP_COLUMN && upper < e - cut) return false;
+  }
+  const whole = !forward || flat.at[end - 1]! + 1 === lineEnd(after);
+  if (whole && upper === lower) return true;
+  if (flat.text[cut - 1] === '=' && flat.text[cut] !== '=') return false; // padding: the blob before the break is complete
+
+  // The few groups of four next to the break, on the judged line's side, with the group the break may have cut in two.
+  const groupAt = (i: number) => i - ((((i - phase) % 4) + 4) % 4);
+  const span = (JOINED_CHARS / 3 + 2) * 4;
+  const first = forward ? groupAt(cut) : Math.max(groupAt(end + 3), groupAt(cut - span));
+  const last = forward ? Math.min(end, first + span) : Math.min(flat.text.length, groupAt(cut + 3));
+  const bytes = Buffer.from(flat.text.slice(first, last), 'base64');
+  // Only bytes with bits on the judged line count: byte k of the slice is written in characters floor(k*8/6) to floor((k*8+7)/6).
+  const mine = [...bytes].filter((_, k) => (forward ? first + Math.floor((k * 8 + 7) / 6) >= cut : first + Math.floor((k * 8) / 6) < cut));
+  if (mine.length === 0) return false; // too short to hold a character of anything
+  if (!forward) mine.reverse();
+  const stop = mine.findIndex((b) => !((b >= 32 && b < 127) || b === 9 || b === 10 || b === 13));
+  return stop === -1 || stop >= JOINED_CHARS;
+}
+
 const MARKER_FORMS = formsOf(CANARY_MARKER);
 const codePoints = (s: string) => {
   let n = 0;
@@ -557,10 +619,11 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
       for (const [hay, map] of views) {
         // The edge of a hit is grown out to its run, so the next search starts at the end of that run, not at the end of the needle:
         // every character is then read a bounded number of times, and a long hostile run costs one pass, not one pass per hit.
-        // In the line-breaks-removed view the run is the base64 alphabet only: a `\S` edge there would run across what were line breaks
-        // and blank the next line's words. The plain marker keeps `\S`, and so does a marker form found in the text as it is.
-        const b64 = /[A-Za-z0-9+/=_-]/;
-        const edge = map && n.encoding === 'base64' ? b64 : n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? b64 : undefined;
+        // In the line-breaks-removed view the run is the base64 alphabet only, and it crosses a line break only into a line that is more
+        // of the same blob (`sameBlob`), so the words on the lines around it stay. The plain marker keeps `\S`, and so does a marker form
+        // found in the text as it is.
+        const edge = map ? B64_CHAR : n.kind === 'canary-marker' ? /\S/ : n.encoding === 'base64' ? B64_CHAR : undefined;
+        const isBreak = (i: number) => map !== undefined && map[i]! !== map[i - 1]! + 1; // between hay[i - 1] and hay[i]
         let reach = 0;
         for (let at = hay.indexOf(n.text); at !== -1; at = hay.indexOf(n.text, Math.max(reach, at + n.text.length))) {
           let from = at;
@@ -568,8 +631,23 @@ export function blankOutput(text: string, opts?: BlankOptions): BlankResult {
           // The marker is only part of a canary, and a base64 needle is only the part of the encoding that the value's own bytes fix
           // (the characters at its edges depend on what sits next to it). Both reach out to the whole run, so nothing of either is left.
           if (edge) {
-            while (from > reach && edge.test(hay[from - 1]!)) from--;
-            while (to < hay.length && edge.test(hay[to]!)) to++;
+            // One line at a time: out to a break, then over it only if the line there is more of the same.
+            for (;;) {
+              while (from > reach && !isBreak(from) && edge.test(hay[from - 1]!)) from--;
+              if (from <= reach || !isBreak(from) || !edge.test(hay[from - 1]!)) break;
+              let start = from - 1;
+              while (start > reach && !isBreak(start) && edge.test(hay[start - 1]!)) start--;
+              if (!sameBlob(text, flat!, from, start, at, false, from)) break;
+              from = start;
+            }
+            for (;;) {
+              while (to < hay.length && !isBreak(to) && edge.test(hay[to]!)) to++;
+              if (to >= hay.length || !isBreak(to) || !edge.test(hay[to]!)) break;
+              let end = to + 1;
+              while (end < hay.length && !isBreak(end) && edge.test(hay[end]!)) end++;
+              if (!sameBlob(text, flat!, to, end, at, true, from)) break;
+              to = end;
+            }
           }
           reach = to;
           spans.push(map ? [map[from]!, map[to - 1]! + 1] : [from, to]);

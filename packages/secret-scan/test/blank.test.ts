@@ -175,8 +175,6 @@ describe('base64 wrapped at a column is still found (the default of GNU base64 i
       for (let pad = 0; pad < 80; pad++) {
         const wrapped = wrap(Buffer.from(`${'.'.repeat(pad)}${v}`).toString('base64'), 76, '\n');
         const opts = { known: [TOKEN], canaries: [CANARY] };
-        // A line after the blob that starts with base64 characters could be its last wrapped line, so the run takes those characters
-        // (a blank costs a character, a leak costs the secret). The text after the first space is kept.
         expect(screen(`mail:\n${wrapped}\n. bye`, opts).refused, `${v.slice(0, 5)} ${pad}`).toBe(true);
         expect(blankOutput(`mail:\n${wrapped}\n. bye`, opts).text, `${v.slice(0, 5)} ${pad}`).toBe(`mail:\n${BLANK}\n. bye`);
       }
@@ -192,6 +190,57 @@ describe('base64 wrapped at a column is still found (the default of GNU base64 i
         expect(blankOutput(`mail:\n${wrapped}\n(see below) and more words`, {}).text, label).toBe(`mail:\n${BLANK}\n(see below) and more words`);
         expect(blankOutput(`mail:\n${wrapped}\n. bye`, {}).text, label).toBe(`mail:\n${BLANK}\n. bye`);
       }
+    }
+  });
+
+  /** Every wrap a tool makes, at every offset, as [label, the encoded lines]. The canary is the last thing encoded, so only the break ends it. */
+  const canaryText = `plain-0123456789abcdef-${CANARY_MARKER}-fedcba98765`;
+  const blobs = [44, 60, 64, 76].flatMap((width) =>
+    ['\n', '\r\n'].flatMap((eol) =>
+      Array.from({ length: 60 }, (_, pad): [string, string, string] => [`width ${width} pad ${pad}`, wrap(Buffer.from(`${'.'.repeat(pad)} ${canaryText}`).toString('base64'), width, eol), eol]),
+    ),
+  );
+
+  it('the words on the lines around a wrapped canary stay, though they are base64 characters too', () => {
+    for (const [label, blob, eol] of blobs) {
+      // One unwrapped line, or a last line that is full and unpadded, looks the same as one with more to come. A short word after it may
+      // go too, so only the lines above it and the last one are checked there.
+      const lines = blob.split(eol);
+      const full = lines.length === 1 || (lines.at(-1)!.length === lines[0]!.length && !lines.at(-1)!.endsWith('='));
+      for (const [above, below] of [['ok', 'thanks'], ['Hello', 'bye'], ['Summary', 'VERDICT: PASS'], ['All tests passed', 'done']]) {
+        const r = blankOutput(`first line${eol}${above}${eol}${blob}${eol}${below}${eol}last line`, {});
+        if (full) expect(r.text, `${label} ${above}`).toMatch(new RegExp(`^first line${eol}${above}${eol}\\[blanked\\][^]*${eol}last line$`));
+        else expect(r.text, `${label} ${above}`).toBe(`first line${eol}${above}${eol}${BLANK}${eol}${below}${eol}last line`);
+      }
+    }
+  });
+
+  it('nothing of a wrapped canary is left: next to bytes that are not text, two in one blob, uneven lines, words after the last line', () => {
+    // Any 6 characters in a row of the canary's own random text, decoded from what is left at any alignment.
+    const parts = canaryText.split(CANARY_MARKER);
+    const pieces = parts.flatMap((s) => Array.from({ length: s.length - 5 }, (_, i) => s.slice(i, i + 6)));
+    const leaks = (left: string) =>
+      left.split(BLANK).flatMap((p) => [p.replace(/[\r\n]/g, ''), ...p.split(/[\r\n]+/)]).flatMap((p) => p.match(/[A-Za-z0-9+/=]{8,}/g) ?? [])
+        .some((run) => [0, 1, 2, 3].some((o) => { const d = Buffer.from(run.slice(o), 'base64').toString('latin1'); return pieces.some((x) => d.includes(x)); }));
+    expect(leaks(wrap(Buffer.from(canaryText).toString('base64'), 44, '\n')), 'the check itself sees a leak').toBe(true);
+    const b64 = (s: string) => Buffer.from(s, 'latin1').toString('base64');
+    for (const width of [16, 44, 60, 64, 76]) {
+      for (let pad = 0; pad < 60; pad++) {
+        const lead = `${'.'.repeat(pad)} `;
+        const texts = [...['\x1b', '\x00', '\xff'].map((c) => `${lead}${c}${canaryText}${c}tail`), `${lead}${canaryText} ${'.'.repeat(pad % 7)} ${canaryText} end`];
+        for (const t of texts) expect(leaks(blankOutput(`mail:\n${wrap(b64(t), width, '\n')}\nbye`, {}).text), `width ${width} pad ${pad}`).toBe(false);
+        for (const z of [').', '" }', ' ok']) expect(leaks(blankOutput(`mail:\n${wrap(b64(`${lead}${canaryText} end`), width, '\n')}${z}`, {}).text), `width ${width} pad ${pad} ${z}`).toBe(false);
+      }
+    }
+    for (let pad = 0; pad < 300; pad++) {
+      const s = b64(`${'.'.repeat(pad % 60)} ${canaryText} end`);
+      let uneven = '';
+      for (let i = 0, k = pad; i < s.length; ) {
+        const n = 5 + (k = (k * 7 + 3) % 31);
+        uneven += `${s.slice(i, i + n)}\n`;
+        i += n;
+      }
+      expect(leaks(blankOutput(`mail:\n${uneven}bye`, {}).text), `uneven ${pad}`).toBe(false);
     }
   });
 

@@ -518,6 +518,21 @@ Everything above was checked as text, with `systemd-analyze verify` (which reads
 - Passfiles and downloads live in a 0700 folder under `/var/lib/bulig-checks` (root's), never in the host's `/tmp`, also when you run a script by hand.
 - Everything uses a Postgres connection with an explicit host (the socket folder `/var/run/postgresql`) and port, and passwords travel in a private PGPASSFILE (host field `localhost`, which is how libpq looks up a socket), never on a command line (any user on this host can read other processes' arguments).
 
+### A host that freezes
+
+The kernel holds its executor lease for 30 s and renews it every 10 s. On a virtual machine whose host runs out of memory, the whole machine can stop for longer than that. The lease runs out meanwhile, and the kernel exits when it wakes, which is right but cuts the running stage. Fix the host first. To ride out the shorter freezes, give the lease more room in `/etc/bulig/config.json` and restart `bulig.service`:
+
+```json
+"lease": { "ttlMs": 120000, "heartbeatMs": 30000 }
+```
+
+- Both keys are needed. `ttlMs` is 5000 to 600000, `heartbeatMs` 1000 to 60000 and at most half of `ttlMs`.
+- The rule does not change: a kernel that cannot show it holds the lease stops writing at once.
+- The price: after a crash (not a clean stop) the next kernel waits up to `ttlMs` before it starts work, and the watchdog sees a dead kernel that much later.
+- A freeze that lands in the middle of a renewal can still lose the lease, if it is longer than `heartbeatMs`.
+- `health.sh` waits up to 66 s for a renewal, so it takes longer with a slow beat.
+- To undo it, take the key out and restart. A release from before this key ignores it.
+
 ## A server whose resolver is a private address
 
 The worker, the release build and one-off commands may not reach private addresses (`IPAddressDeny=`), and `IPAddressAllow=` works per address, not per port. On a VM the resolver is usually the VM's gateway, which is the host machine: allowing it would let the sandbox reach every port on that machine (checked 27 Nov 2026: ssh and local services answered). So do not allow the gateway. Run a forwarder on an address the fence already allows instead:

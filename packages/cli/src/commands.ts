@@ -44,7 +44,7 @@ export interface Io {
   openStore?(dbPath: string): Store;
   /** The longest `drive` waits for the handlers of already-logged events to return before it trusts a resting status. Default 30000. */
   settleMs?: number;
-  /** Lease timings for the kernel, in ms. Tests use it to lose the lease in under a second. Default: the kernel's own (30 s lease, renewed every 10 s). */
+  /** Lease timings for the kernel, in ms. Tests use it to lose the lease in under a second. Default: the config's `lease`, else the kernel's own (30 s, renewed every 10 s). */
   lease?: { ttlMs: number; heartbeatMs: number };
   /** Replaces the plugin list `serve` loads. Tests use it to put fakes in place of the worker and GitHub. */
   servePlugins?: Plugin[];
@@ -305,6 +305,7 @@ async function openSession(
   mkdirSync(dirname(config.dbPath), { recursive: true });
   const release = acquireLock(config.dbPath);
   let kernel: Kernel;
+  const lease = io.lease ?? config.lease;
   try {
     // The kernel's Postgres store is the writer: it holds the writer lock on the database while it is open (see PostgresStoreOptions).
     const store = io.openStore ? io.openStore(config.dbPath) : postgresUrl ? new PostgresStore(postgresUrl, { mode: 'writer' }) : undefined;
@@ -316,7 +317,7 @@ async function openSession(
       grants: config.grants,
       eventCapabilities: config.eventCapabilities,
       pluginConfig,
-      ...(io.lease && { leaseTtlMs: io.lease.ttlMs, leaseHeartbeatMs: io.lease.heartbeatMs }),
+      ...(lease && { leaseTtlMs: lease.ttlMs, leaseHeartbeatMs: lease.heartbeatMs }),
       ...(onLeaseLost && { onLeaseLost }),
       logger: {
         debug() {},

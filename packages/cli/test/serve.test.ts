@@ -225,6 +225,28 @@ describe('bulig serve', () => {
     expect(existsSync(`${w.dbPath}.lock`)).toBe(false);
   });
 
+  it("asks the store for the config's lease, and for the usual 30 s when the config has none", async () => {
+    for (const [lease, want] of [[{ ttlMs: 120_000, heartbeatMs: 30_000 }, 120_000], [undefined, 30_000]] as const) {
+      const w = await world();
+      if (lease) {
+        const file = join(w.cwd, 'bulig.config.json');
+        writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), lease }));
+      }
+      const asked: number[] = [];
+      const openStore = (dbPath: string) => {
+        const store = new SqliteStore(dbPath);
+        const acquire = store.acquireLease.bind(store);
+        store.acquireLease = (h, t) => (asked.push(t), acquire(h, t));
+        return store;
+      };
+      const s = serve(w, [createTelegramChannel(), fakeWorker(), fakeGithub(), pipeline], { openStore });
+      await until(() => s.out.some((l) => l.includes('serving')), 'serve to start');
+      s.stop();
+      expect(await s.done).toBe(0);
+      expect(asked).toEqual([want]);
+    }
+  });
+
   it('also exits non-zero when a task finds the lease gone before the heartbeat does', async () => {
     const w = await world();
     let stopped = 0;

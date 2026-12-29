@@ -40,6 +40,15 @@ const StoreSchema = z.discriminatedUnion('kind', [
 ]);
 export type StoreConfig = z.infer<typeof StoreSchema>;
 
+/**
+ * How long the executor lease lasts after a renewal, and how often it is renewed (ADR 0010). A longer lease rides out a host that stops
+ * running for a while; the price is a longer wait after a crash, because the next kernel must let the old lease run out. Both or neither,
+ * so nobody has to know the other's default. deploy/health.sh watches for a renewal for a little over the longest beat allowed here.
+ */
+const LeaseSchema = z
+  .strictObject({ ttlMs: z.int().min(5_000).max(600_000), heartbeatMs: z.int().min(1_000).max(60_000) })
+  .refine((l) => l.heartbeatMs * 2 <= l.ttlMs, 'heartbeatMs must be at most half of ttlMs, so one missed beat does not lose the lease');
+
 const ConfigSchema = z.object({
   store: StoreSchema.optional(),
   dbPath: z.string().optional(),
@@ -48,6 +57,7 @@ const ConfigSchema = z.object({
   pluginConfig: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   eventCapabilities: z.record(z.string(), z.string()).optional(),
   packs: z.record(z.string(), z.string()).optional(),
+  lease: LeaseSchema.optional(),
 });
 
 export interface BuligConfig {
@@ -61,6 +71,8 @@ export interface BuligConfig {
   eventCapabilities: Record<string, string>;
   /** Plugins from outside this repository (ADR 0021): name to absolute folder. Only `serve` loads them, and only those `enabled` lists. */
   packs?: Record<string, string>;
+  /** The executor lease's length and beat, in ms. Left out: the kernel's own, 30 s renewed every 10 s. */
+  lease?: { ttlMs: number; heartbeatMs: number };
 }
 
 export class ConfigError extends Error {}
@@ -214,6 +226,7 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
       pluginConfig,
       eventCapabilities: c.eventCapabilities ?? {},
       ...(c.packs && { packs }),
+      ...(c.lease && { lease: c.lease }),
     },
   };
 }

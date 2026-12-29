@@ -285,6 +285,10 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
+### When a job runs out of build attempts
+
+With `handOverUnfinished` on `pipeline-dev`, a job whose tests or review still fail after `maxBuildAttempts` does not throw its work away: the last commit is pushed and a draft PR titled `[not ready] ...` opens, with what is still wrong at the top ([ADR 0023](docs/adr/0023-hand-over-unfinished-work.md)). The job still ends failed, the message carries the link, and Bulig never merges it. A private repository on a free GitHub plan has no draft PRs, so there it opens as a normal PR with the same title. Files outside the approved scope are never handed over. Default `false`; the example configs turn it on.
+
 ### Base sync and checks before the merge card
 
 CI runs on the PR merged with its base, not on the branch alone, and the base can move while a job runs. So two steps run without Claude ([ADR 0014](docs/adr/0014-sync-the-base-and-wait-for-checks.md)):

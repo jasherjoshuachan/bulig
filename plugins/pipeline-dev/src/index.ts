@@ -29,6 +29,11 @@ export interface PipelineConfig {
   resume?: 'all' | false | string[];
   /** Keep the worktree and branch of a job that failed or was cancelled, for a look. Default false: they are removed. */
   keepFailedWorktrees?: boolean;
+  /**
+   * When the tests or the review still fail and the build attempts are spent, push the work and open a draft PR titled "[not ready]" that
+   * lists what is wrong (ADR 0023). The job still ends failed, and nothing here can merge it. Default false: the work is thrown away.
+   */
+  handOverUnfinished?: boolean;
   /** Globs that are always allowed to change, whatever the plan says (for example a test runner's results file). Default none. */
   scopeAlwaysAllow?: string[];
   /** "enforce" refuses a commit with files outside the approved scope. "warn" commits them and lists them in the PR. Default "enforce". */
@@ -442,7 +447,7 @@ export default definePlugin({
     async function advance(jobId: string): Promise<void> {
       const job = await ctx.jobs.get(jobId);
       if (!job) return;
-      const action = decide(job, await stagesOf(jobId), maxBuilds);
+      const action = decide(job, await stagesOf(jobId), maxBuilds, cfg.handOverUnfinished === true);
       await perform(job, action);
     }
 
@@ -458,7 +463,7 @@ export default definePlugin({
           if (job.status !== 'cancelled') await ctx.jobs.setStatus(job.id, 'cancelled');
           return;
         case 'fail':
-          return await fail(job.id, action.reason, { ...(action.outOfScope && { outOfScope: action.outOfScope }), ...(action.checks?.length && { checks: action.checks }) });
+          return await fail(job.id, action.reason, { ...(action.outOfScope && { outOfScope: action.outOfScope }), ...(action.checks?.length && { checks: action.checks }), ...(action.unfinished && { unfinished: action.unfinished }) });
         case 'worktree': {
           const opened = await ctx.jobs.startStage(job.id, 'worktree');
           const branch = `${prefix}/${slug(job.title)}-${job.id.slice(0, 8)}`;
@@ -579,6 +584,27 @@ export default definePlugin({
           ].join('\n\n');
           // expectSha is the commit the reviewer saw. The github plugin opens the PR only if HEAD is exactly that.
           await announceStage(opened, 'pr.requested', { cwd: String(wt.cwd), branch: String(wt.branch), title: job.title, body, expectSha: String(reviewed.sha) }, job.id);
+          return;
+        }
+        case 'handover': {
+          const wt = outputOf(lastOf(stages, 'worktree')!);
+          // The last commit an edit stage or a sync made: what the failing stage judged. The github plugin sends that commit or nothing.
+          const sha = [...stages].reverse().map((s) => outputOf(s).sha).find((x) => typeof x === 'string' && x !== '');
+          const opened = await ctx.jobs.startStage(job.id, 'handover');
+          if (!sha) {
+            await finish(opened, 'failed', { reason: 'no commit is on record' });
+            return await advance(job.id);
+          }
+          const body = [
+            `> **Not ready to merge.** Bulig stopped: ${action.reason}. This is the work as it was then, for a person to finish or close.`,
+            `## What is still wrong\n\nFrom the ${action.from} stage:\n\n${clip(textOf(stages, action.from), 6000)}`,
+            job.body ? `## Task\n\n${job.body}` : `## Task\n\n${job.title}`,
+            `## Plan\n\n${clip(textOf(stages, 'plan'), 3000)}`,
+            `## Approved scope\n\n${scopeLines(scopeOf(stages))}`,
+            ...evidenceSection(stages),
+            `Opened by Bulig, job ${job.id}.`,
+          ].join('\n\n');
+          await announceStage(opened, 'pr.requested', { cwd: String(wt.cwd), branch: String(wt.branch), title: `[not ready] ${job.title}`, body, expectSha: sha, draft: true }, job.id);
           return;
         }
         case 'sync': {
@@ -1008,7 +1034,7 @@ export default definePlugin({
 
     ctx.on('pr.opened', (e) => {
       return guard(e.jobId, async () => {
-        const s = e.jobId && await runningStage(e.jobId, 'pr');
+        const s = e.jobId && (await runningStage(e.jobId, 'pr') ?? await runningStage(e.jobId, 'handover'));
         if (!e.jobId || !s) return;
         const p = e.payload as { url: string; number: number; headSha: string; screen?: unknown };
         // The github door's note: shape-only hits in the branch, title or body that went out. It shows on the merge card.
@@ -1020,10 +1046,12 @@ export default definePlugin({
 
     ctx.on('pr.failed', (e) => {
       return guard(e.jobId, async () => {
-        const s = e.jobId && await runningStage(e.jobId, 'pr');
+        const s = e.jobId && (await runningStage(e.jobId, 'pr') ?? await runningStage(e.jobId, 'handover'));
         if (!e.jobId || !s) return;
         const error = (e.payload as { error?: string }).error ?? 'unknown';
         await finish(s, 'failed', { error });
+        // A hand-over that did not work changes nothing: the job fails for the reason it already had.
+        if (s.name === 'handover') return await advance(e.jobId);
         await fail(e.jobId, `pr failed: ${error}`);
       });
     });

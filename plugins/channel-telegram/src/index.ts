@@ -419,7 +419,8 @@ export function progressLine(e: BuligEvent): string | undefined {
       if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
       const files = bullets(p.outOfScope, MAX_FILE_LINES);
       // Checks that kept failing on the PR come with their links too.
-      return `${tag} job failed: ${one(p.reason, 300)}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
+      const unfinished = typeof p.unfinished === 'string' && p.unfinished ? `\nThe work so far, NOT ready to merge: ${one(p.unfinished)}` : '';
+      return `${tag} job failed: ${one(p.reason, 300)}${unfinished}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
     }
     case 'job.status':
       return ['done', 'failed', 'cancelled'].includes(String(p.to)) ? `${tag} job ${String(p.to)}` : undefined;

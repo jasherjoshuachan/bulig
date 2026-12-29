@@ -96,7 +96,8 @@ export function format(e: BuligEvent): string[] | undefined {
     }
     case 'pipeline.failed': {
       const files = Array.isArray(p.outOfScope) ? p.outOfScope.slice(0, 20).map((f) => `${tag}   outside the approved scope: ${one(f, 160)}`) : [];
-      return [line(`job failed: ${one(p.reason, 300)}`), ...files].flat();
+      const unfinished = typeof p.unfinished === 'string' && p.unfinished ? [`${tag}   the work so far, NOT ready to merge: ${one(p.unfinished)}`] : [];
+      return [line(`job failed: ${one(p.reason, 300)}`), ...unfinished, ...files].flat();
     }
     case 'plugin.error':
       return line(`plugin error in ${one(p.plugin)} on ${one(p.eventType)}: ${one(p.message, 300)}`);

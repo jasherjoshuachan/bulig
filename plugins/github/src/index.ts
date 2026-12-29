@@ -758,7 +758,9 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           await runGit(pin, ['branch', '--set-upstream-to', `origin/${branch}`, branch]); // for people who use the folder; the push does not depend on it
           const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
           if (cfg.baseBranch) create.push('--base', cfg.baseBranch);
-          const made = await again(() => runGh(pin, create));
+          let made = await again(() => runGh(pin, (event.payload as { draft?: unknown }).draft === true ? [...create, '--draft'] : create));
+          // Draft PRs need a paid plan on a private repository. Without one the PR opens as a normal one; its title says what it is.
+          if (made.code !== 0 && /draft pull requests are not supported/i.test(made.stderr + made.stdout)) made = await again(() => runGh(pin, create));
           // If an earlier try actually made the PR, gh says so and prints its URL. Use that one.
           const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
           const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();

@@ -584,6 +584,22 @@ describe('pr.requested', () => {
     expect(create.args).toEqual(expect.arrayContaining(['--title', 'Add new.txt', '--head', 'bulig/x-1']));
   });
 
+  it('opens a draft when asked, and a normal PR where the repository has no drafts (ADR 0023)', async () => {
+    for (const noDrafts of [false, true]) {
+      const h = await setup();
+      h.setState({ noDrafts });
+      h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-9' });
+      const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+      writeFileSync(join(cwd, 'r.txt'), 'unfinished\n');
+      h.fire('commit.requested', { cwd, message: 'work', scope: SCOPE_TXT });
+      const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-9', title: '[not ready] T', body: 'why', expectSha: sha, draft: true });
+      expect((await h.waitFor('pr.opened')).payload).toMatchObject({ number: 7, headSha: sha });
+      const creates = h.calls().filter((c) => c.args[1] === 'create').map((c) => c.args.includes('--draft'));
+      expect(creates).toEqual(noDrafts ? [true, false] : [true]);
+    }
+  });
+
   it('refuses to open the PR when HEAD is not the commit that was reviewed', async () => {
     const h = await setup();
     h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-4' });

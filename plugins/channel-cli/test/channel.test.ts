@@ -42,6 +42,7 @@ describe('format', () => {
     expect(format(ev('pr.merged', { number: 3 }))).toEqual(['[abcdef12] PR merged (#3)']);
     expect(format(ev('merge.refused', { reason: 'checks pending: ci' }))).toEqual(['[abcdef12] merge refused: checks pending: ci']);
     expect(format(ev('pipeline.failed', { reason: 'review still failing' }))).toEqual(['[abcdef12] job failed: review still failing']);
+    expect(format(ev('pipeline.failed', { reason: 'review still failing', unfinished: 'https://example.test/pull/1' }))).toEqual(['[abcdef12] job failed: review still failing', '[abcdef12]   the work so far, NOT ready to merge: https://example.test/pull/1']);
   });
 
   it('a plan approval lists the files the job may change, and a failure names the files outside the scope', () => {

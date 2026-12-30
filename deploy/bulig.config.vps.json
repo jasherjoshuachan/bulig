@@ -70,6 +70,7 @@
         "standard": "sonnet"
       },
       "maxBuildAttempts": 4,
+      "limitsFromBuild": 2,
       "handOverUnfinished": true,
       "branchPrefix": "bulig",
       "keepFailedWorktrees": false,

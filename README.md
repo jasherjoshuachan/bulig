@@ -285,9 +285,15 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
+### The short route for small plans
+
+Every plan is checked by a second session (the critique) before the plan card goes out. Set `skipCritiqueUpTo` on `pipeline-dev` to a number of files and a plan whose `SCOPE:` block names at most that many, each one exactly, skips that check and goes straight to you ([ADR 0022](docs/adr/0022-a-short-route-for-small-plans.md)). A plan with a glob or a folder is never small. The card says the plan was not checked by a second session. The tests, the independent review, the scope guard and both approvals always run. Default `0`: every plan is checked.
+
 ### When a review sends the work back
 
 The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number.
+
+Set `limitsFromBuild` to a build number and, from that build on, once a review has sent the work back, the reviewer may pass a change whose only faults are both rare and harmless, with each one listed under `KNOWN LIMITS` ([ADR 0025](docs/adr/0025-rare-harmless-faults-are-listed.md)). A leaked secret, lost data, a weakened check or a fault in normal use still fails it. The merge card and the PR say that this rule applied; a PR that is already open gets its text replaced with the new round's. Default `0`: never; the example configs use `2`.
 
 ### When a job runs out of build attempts
 

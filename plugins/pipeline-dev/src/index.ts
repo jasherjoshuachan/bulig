@@ -1,7 +1,7 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { parseScopeBlock } from '@bulig/scope';
-import { CLAUDE_STAGES, decide, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
-import { renderPrompt } from './prompts.ts';
+import { CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
+import { LIMITS_RULE, renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
 import { parsePackRepos, withoutPackJobs } from './pack-repos.ts';
@@ -12,7 +12,7 @@ import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bul
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
 export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
-export { AT_NOTE, DATA_RULE, DATA_SLOTS, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
+export { AT_NOTE, DATA_RULE, DATA_SLOTS, LIMITS_RULE, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
 export { ARMS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
 export { isPackRepo, parsePackRepos } from './pack-repos.ts';
@@ -23,6 +23,18 @@ export interface PipelineConfig {
   models?: { strong?: string; standard?: string };
   /** Most times the build stage may run for one job. Default 2. */
   maxBuildAttempts?: number;
+  /**
+   * The short route: a plan whose scope names at most this many files, each one exactly (no glob), goes to the person without the
+   * separate plan check (the critique stage). The card says so. The tests and the independent review always run. Default 0: every
+   * plan is checked.
+   */
+  skipCritiqueUpTo?: number;
+  /**
+   * From this build on, and only once a review has sent the work back, the reviewer may pass a change whose only faults are rare and
+   * harmless, with every one listed (ADR 0025). The merge card and the PR say so. Until then any shown break of the task fails the
+   * review. Default 0: never.
+   */
+  limitsFromBuild?: number;
   /** Branch name prefix. Default "bulig". */
   branchPrefix?: string;
   /** Which unfinished jobs to pick up when the kernel starts: all of them, none, or a list of job ids. Default all. */
@@ -175,6 +187,21 @@ export default definePlugin({
     const strong = cfg.models?.strong ?? 'opus';
     const standard = cfg.models?.standard ?? 'sonnet';
     const maxBuilds = cfg.maxBuildAttempts ?? 2;
+    const skipCritiqueUpTo = cfg.skipCritiqueUpTo ?? 0;
+    if (!Number.isInteger(skipCritiqueUpTo) || skipCritiqueUpTo < 0) throw new Error(`pipeline-dev: skipCritiqueUpTo must be a whole number, 0 or more, not ${JSON.stringify(skipCritiqueUpTo)}`);
+    const limitsFromBuild = cfg.limitsFromBuild ?? 0;
+    if (!Number.isInteger(limitsFromBuild) || limitsFromBuild < 0) throw new Error(`pipeline-dev: limitsFromBuild must be a whole number, 0 or more, not ${JSON.stringify(limitsFromBuild)}`);
+    /**
+     * Whether the next review may pass with listed limits: an earlier review of this job sent the work back, and the build count is
+     * reached. Builds are counted as decide() does. A build redone for failed tests, the scope or the PR's checks is not a review.
+     */
+    const mayList = (stages: Stage[]): boolean => {
+      const live = stages.filter((s) => !outputOf(s).interrupted);
+      return limitsFromBuild > 0 && live.some((s) => s.name === 'review' && outputOf(s).verdict === 'FAIL') && live.filter((s) => s.name === 'build').length >= limitsFromBuild;
+    };
+    /** Whether the review on record was given that exception. Read from its stage, so a setting changed since then cannot hide it. */
+    const listed = (stages: Stage[]): boolean => outputOf(lastOf(stages, 'review') ?? ({ output: null } as Stage)).mayListLimits === true;
+    const LIMITS_FACT = 'An earlier review sent this change back, so this one could pass it with rare, harmless faults listed. Read KNOWN LIMITS in the review, if it has one, before you merge. The PR holds more of the list than a card can.';
     const prefix = cfg.branchPrefix ?? 'bulig';
     const scopeMode = cfg.scopeMode ?? 'enforce';
     if (scopeMode !== 'enforce' && scopeMode !== 'warn') throw new Error(`pipeline-dev: scopeMode must be "enforce" or "warn", not ${JSON.stringify(scopeMode)}`);
@@ -453,7 +480,7 @@ export default definePlugin({
     async function advance(jobId: string): Promise<void> {
       const job = await ctx.jobs.get(jobId);
       if (!job) return;
-      const action = decide(job, await stagesOf(jobId), maxBuilds, cfg.handOverUnfinished === true);
+      const action = decide(job, await stagesOf(jobId), maxBuilds, cfg.handOverUnfinished === true, skipCritiqueUpTo);
       await perform(job, action);
     }
 
@@ -509,10 +536,11 @@ export default definePlugin({
             title: job.title,
             issue: job.body || '(no extra details were given)',
             plan: clip(textOf(stages, 'plan')),
-            critique: clip(textOf(stages, 'critique')),
+            critique: lastOf(stages, 'critique') ? clip(textOf(stages, 'critique')) : '(no notes: this small plan went to the person without a separate check)',
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
             feedback: action.feedback ? clip(action.feedback) : '',
             notes: notes ? `\n${notes}\n` : '',
+            limits: name === 'review' && mayList(stages) ? LIMITS_RULE : '',
           }, tried && experiment!.prompts[tried.arm]);
           const opened = await ctx.jobs.startStage(job.id, name);
           await announceStage(
@@ -540,8 +568,9 @@ export default definePlugin({
           if (action.which === 'plan') {
             // `summary` is all model text (the plan, the critique, the evidence lines made from what they said). `facts` is Bulig's own: built
             // from stored fields, never from model text. The channels put the summary in a marked block and the facts after it (ADR 0017 point 4).
-            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}\n\nCRITIQUE\n${textOf(stages, 'critique')}`);
-            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: screenFacts(stages, ['plan', 'critique']) }, job.id);
+            const checked = lastOf(stages, 'critique') !== undefined;
+            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}${checked ? `\n\nCRITIQUE\n${textOf(stages, 'critique')}` : ''}`);
+            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screenFacts(stages, ['plan', 'critique'])] }, job.id);
             await markAsked(job.id, asked.id);
           } else if (action.which === 'revert') {
             // The url is the merged PR and headSha the merge commit: the card names what would be reverted.
@@ -569,7 +598,7 @@ export default definePlugin({
                 headSha: pr.headSha,
                 // Model text only: the evidence lines and the review. What Bulig says itself is in `facts`.
                 summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `REVIEW\n${review}`), 4000),
-                facts: [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(checked ? [checked] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])],
+                facts: [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(checked ? [checked] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])],
               },
               job.id,
             );
@@ -586,7 +615,7 @@ export default definePlugin({
             `## Plan\n\n${clip(textOf(stages, 'plan'), 3000)}`,
             `## Approved scope\n\n${scopeLines(scopeOf(stages))}`,
             ...warnedSection(stages),
-            `## Independent review\n\n${clip(textOf(stages, 'review'), 3000)}`,
+            `## Independent review\n\n${listed(stages) ? `${LIMITS_FACT}\n\n` : ''}${clip(textOf(stages, 'review'), listed(stages) ? 12_000 : 3000)}`,
             ...evidenceSection(stages),
             `Opened by Bulig, job ${job.id}.`,
           ].join('\n\n');
@@ -942,6 +971,8 @@ export default definePlugin({
         if (p.stage === 'test' || p.stage === 'review') {
           const verdict = parseVerdict(result);
           out.verdict = verdict ?? 'FAIL';
+          // The stages now are those the prompt was made from, plus this one, which has no verdict yet.
+          if (p.stage === 'review' && mayList(await stagesOf(e.jobId))) out.mayListLimits = true;
           if (verdict !== 'PASS') {
             status = 'failed';
             if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a usable VERDICT line, so it counts as a fail.)`;

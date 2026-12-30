@@ -83,6 +83,43 @@ for (const adapter of ADAPTERS) {
       expect(prCreates(rig.world.ghLog)).toBe(1);
     });
 
+    // The machine stops for 4 s while a heartbeat is on its way, the worst moment: kernel and worker wake with everything overdue.
+    // Claude's process and the database go on, which changes nothing the kernel or the worker can see.
+    const freeze = async (gatewayLimitMs: number) => {
+      const rig = await bootPipeline(await adapter.open(), { gateway: { heartbeatTimeoutMs: gatewayLimitMs }, kernel: { leaseTtlMs: 20_000, leaseHeartbeatMs: 5000 } });
+      const mark = join(rig.world.root, 'builds.txt');
+      writeFileSync(mark, '');
+      let armed = false;
+      let froze = 0;
+      const slow = slowBuild(rig, 'mac', mark, '9000', {
+        fetch: ((url: URL, init: RequestInit) => {
+          const answer = fetch(url, init);
+          if (armed && String(url).endsWith('/heartbeat')) {
+            armed = false;
+            froze++;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
+          }
+          return answer;
+        }) as typeof fetch,
+      });
+      const job = await rig.startJob();
+      rig.human.grant(job.id, 'plan');
+      await waitFor(() => marks(mark).length === 1, 90_000, 'the build to start on mac');
+      armed = true;
+      await waitFor(async () => rig.human.asking(job.id, 'merge'), 120_000, 'the merge question');
+      expect(froze).toBe(1);
+      expect(slow.running()).toBe(0);
+      return (await rig.k.jobs.stages(job.id)).filter((s) => s.name === 'build').map((s) => `${s.attempt}:${s.status}`);
+    };
+
+    it('the whole machine freezes mid-heartbeat for less than the limits: the build carries on and is not asked for again', async () => {
+      expect(await freeze(20_000)).toEqual(['1:passed']);
+    });
+
+    it('control: the same freeze with a shorter limit costs the build one attempt', async () => {
+      expect(await freeze(2500)).toEqual(['1:failed', '2:passed']);
+    });
+
     it('lost twice: the second loss fails the job instead of a third offer, and no PR is made', async () => {
       const { rig, mark } = await setup();
       const mac = slowBuild(rig, 'mac', mark, HANG);

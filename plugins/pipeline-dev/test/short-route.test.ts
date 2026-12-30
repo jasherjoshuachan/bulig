@@ -12,31 +12,31 @@ const CARD = { kind: 'approve', which: 'plan' };
 
 describe('decide(): the short route for a small plan', () => {
   it('a plan that names few enough files goes straight to the person', () => {
-    expect(decide(run, planned(['src/a.ts', 'test/a.test.ts']), 2, 2)).toEqual(CARD);
-    expect(decide(run, planned(['src/a.ts', 'test/a.test.ts', 'README.md']), 2, 2)).toEqual(CRITIQUE);
+    expect(decide(run, planned(['src/a.ts', 'test/a.test.ts']), 2, false, 2)).toEqual(CARD);
+    expect(decide(run, planned(['src/a.ts', 'test/a.test.ts', 'README.md']), 2, false, 2)).toEqual(CRITIQUE);
   });
 
   it('is off unless it is set', () => {
     expect(decide(run, planned(['src/a.ts']), 2)).toEqual(CRITIQUE);
-    expect(decide(run, planned(['src/a.ts']), 2, 0)).toEqual(CRITIQUE);
+    expect(decide(run, planned(['src/a.ts']), 2, false, 0)).toEqual(CRITIQUE);
   });
 
   it('a glob, a folder, or no scope on record is never small', () => {
-    for (const scope of [['src/*.ts'], ['src/**'], ['src/?.ts'], ['src/'], [], undefined, 'src/a.ts', [7]]) expect(decide(run, planned(scope), 2, 9), JSON.stringify(scope)).toEqual(CRITIQUE);
+    for (const scope of [['src/*.ts'], ['src/**'], ['src/?.ts'], ['src/'], [], undefined, 'src/a.ts', [7]]) expect(decide(run, planned(scope), 2, false, 9), JSON.stringify(scope)).toEqual(CRITIQUE);
   });
 
   it('a check that already ran or is running still counts, whatever the setting says now', () => {
-    expect(decide(run, [...planned(['a.ts']), st('critique', 'running')], 2, 5)).toEqual({ kind: 'wait' });
-    expect(decide(run, [...planned(['a.ts']), st('critique', 'failed', { error: 'x' })], 2, 5)).toEqual({ kind: 'fail', reason: 'critique failed: x' });
+    expect(decide(run, [...planned(['a.ts']), st('critique', 'running')], 2, false, 5)).toEqual({ kind: 'wait' });
+    expect(decide(run, [...planned(['a.ts']), st('critique', 'failed', { error: 'x' })], 2, false, 5)).toEqual({ kind: 'fail', reason: 'critique failed: x' });
   });
 
   it('nothing is built without the approval, and the test and review stages still run', () => {
     const small = planned(['a.ts']);
-    expect(decide(run, [...small, st('approve-plan', 'running')], 2, 5)).toEqual({ kind: 'wait' });
-    expect(decide(run, [...small, st('approve-plan', 'failed')], 2, 5)).toEqual({ kind: 'cancelled' });
+    expect(decide(run, [...small, st('approve-plan', 'running')], 2, false, 5)).toEqual({ kind: 'wait' });
+    expect(decide(run, [...small, st('approve-plan', 'failed')], 2, false, 5)).toEqual({ kind: 'cancelled' });
     const built = [...small, st('approve-plan'), st('build'), st('sync')];
-    expect(decide(run, built, 2, 5)).toEqual({ kind: 'stage', name: 'test' });
-    expect(decide(run, [...built, st('test'), st('docs')], 2, 5)).toEqual({ kind: 'stage', name: 'review' });
+    expect(decide(run, built, 2, false, 5)).toEqual({ kind: 'stage', name: 'test' });
+    expect(decide(run, [...built, st('test'), st('docs')], 2, false, 5)).toEqual({ kind: 'stage', name: 'review' });
   });
 });
 

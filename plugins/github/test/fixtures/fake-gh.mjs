@@ -23,6 +23,9 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
   console.error('a pull request for branch "x" into branch "main" already exists:');
   console.error('https://github.com/example/repo/pull/7');
   process.exit(1);
+} else if (group === 'pr' && sub === 'create' && state.noDrafts && args.includes('--draft')) {
+  console.error('pull request create failed: GraphQL: Draft pull requests are not supported in this repository. (createPullRequest)');
+  process.exit(1);
 } else if (group === 'pr' && sub === 'create') {
   console.log('Creating pull request...');
   console.log('https://github.com/example/repo/pull/7');

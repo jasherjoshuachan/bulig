@@ -378,6 +378,7 @@ for (const adapter of ADAPTERS) {
       const change = await patchOf(r.world.clone, { 'big.txt': 'x'.repeat(4000) + '\n' });
       const got = (await r.take(TOKENS.mac)).json;
       expect(got.maxPatchBytes).toBe(1024);
+      expect(got.heartbeatTimeoutMs).toBeGreaterThan(got.heartbeatMs * 2);
       const res = await post(r.url, '/result', TOKENS.mac, { stageId, attempt: 1, generation: got.generation, outcome: 'completed', output: { result: 'built' }, patch: change });
       expect(res.status).toBe(413);
       expect(existsSync(join(cwd, 'big.txt'))).toBe(false);

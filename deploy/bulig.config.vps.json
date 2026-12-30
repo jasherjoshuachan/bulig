@@ -69,7 +69,8 @@
         "strong": "opus",
         "standard": "sonnet"
       },
-      "maxBuildAttempts": 2,
+      "maxBuildAttempts": 4,
+      "handOverUnfinished": true,
       "branchPrefix": "bulig",
       "keepFailedWorktrees": false,
       "scopeMode": "enforce",

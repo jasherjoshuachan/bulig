@@ -1,8 +1,8 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
-import { assertSafeKernelUrl, startRemoteWorker } from '../src/client.ts';
+import { assertSafeKernelUrl, type RemoteWorkerOptions, startRemoteWorker } from '../src/client.ts';
 import { applyPatch, collectChanges, prepareWorkspace, removeWorkspace, resolveBase, WorkspaceError } from '../src/workspace.ts';
 import { git as gitSync, makeWorld, sleep, tmp, waitFor } from './support.ts';
 import { git, pinGitDir } from '@bulig/git';
@@ -345,11 +345,11 @@ describe('the worker, against a kernel that is just a script', () => {
       }) as unknown as typeof fetch;
       return { fetchImpl, results };
     }
-    const make = (w: ReturnType<typeof makeWorld>, k: ReturnType<typeof kernel>, delay: string, marks: string) =>
+    const make = (w: ReturnType<typeof makeWorld>, k: ReturnType<typeof kernel>, delay: string, marks: string, extra: Partial<RemoteWorkerOptions> = {}) =>
       startRemoteWorker({
         kernelUrl: 'http://127.0.0.1:1', workerId: 'mac', token: 'mac-token-0123456789abcdef', slots: 1, repos: { [w.repo]: w.clone }, workdir: w.workdir,
         claudeBin: SLOW, passEnv: ['FAKE_BUILD_DELAY_MS', 'FAKE_MARK'], env: { ...process.env, FAKE_BUILD_DELAY_MS: delay, FAKE_MARK: marks },
-        lossMs: 1000, retryMs: 50, fetch: k.fetchImpl,
+        lossMs: 1000, retryMs: 50, fetch: k.fetchImpl, ...extra,
       });
     const stage = (w: ReturnType<typeof makeWorld>) => ({
       jobId: 'j', stageId: 'stage-1', attempt: 1, generation: 1, heartbeatMs: 200,
@@ -415,6 +415,50 @@ describe('the worker, against a kernel that is just a script', () => {
         expect(gitSync(w.clone, 'worktree', 'list').split('\n')).toHaveLength(1);
       } finally {
         writeFileSync(release, '');
+        await worker.stop();
+      }
+    }, 120_000);
+
+    it('gives up after the silence limit the kernel sent with the stage, when none is set here', async () => {
+      const w = makeWorld();
+      const marks = join(tmp(), 'marks');
+      writeFileSync(marks, '');
+      const k = kernel({ ...stage(w), heartbeatTimeoutMs: 1000 }, () => (readFileSync(marks, 'utf8').includes('build') ? 500 : 200));
+      const worker = make(w, k, '600000', marks, { lossMs: undefined });
+      try {
+        await waitFor(() => readFileSync(marks, 'utf8').includes('build'), 60_000, 'Claude to start');
+        // Under the 30 s default, so only the kernel's own limit can end it in time.
+        await waitFor(() => worker.running() === 0, 20_000, 'the worker to give the stage up');
+        expect(k.results).toEqual([]);
+      } finally {
+        await worker.stop();
+      }
+    }, 120_000);
+
+    it('keeps the stage past the 30 s default when the kernel sent a longer limit, and gives it up past that limit', async () => {
+      const w = makeWorld();
+      const marks = join(tmp(), 'marks');
+      writeFileSync(marks, '');
+      let missed = 0;
+      const k = kernel({ ...stage(w), heartbeatTimeoutMs: 120_000 }, () => (readFileSync(marks, 'utf8').includes('build') ? (missed++, 500) : 200));
+      const worker = make(w, k, '600000', marks, { lossMs: undefined });
+      const real = Date.now;
+      let ahead = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead);
+      const misses = async (n: number) => {
+        const from = missed;
+        await waitFor(() => missed >= from + n || worker.running() === 0, 20_000, 'more unanswered heartbeats');
+      };
+      try {
+        await waitFor(() => missed > 0, 60_000, 'Claude to start');
+        ahead = 45_000; // the machine froze for 45 s
+        await misses(4);
+        expect(worker.running()).toBe(1);
+        ahead = 130_000;
+        await waitFor(() => worker.running() === 0, 20_000, 'the worker to give the stage up');
+        expect(k.results).toEqual([]);
+      } finally {
+        clock.mockRestore();
         await worker.stop();
       }
     }, 120_000);

@@ -24,7 +24,8 @@ export type Action =
   | { kind: 'revert' }
   | { kind: 'done' }
   | { kind: 'cancelled' }
-  | { kind: 'fail'; reason: string; outOfScope?: string[]; checks?: FailingCheck[] };
+  | { kind: 'handover'; from: 'test' | 'review'; reason: string }
+  | { kind: 'fail'; reason: string; outOfScope?: string[]; checks?: FailingCheck[]; unfinished?: string };
 
 /** A check that failed on the PR, as the github plugin names it. */
 export interface FailingCheck {
@@ -146,7 +147,7 @@ export function isSmallPlan(plan: Stage | undefined, upTo: number): boolean {
  *
  * Stages whose run was cut short by a restart are marked `interrupted` and ignored, so they run again.
  */
-export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, allStages: Stage[], maxBuilds: number, skipCritiqueUpTo = 0): Action {
+export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, allStages: Stage[], maxBuilds: number, handOver = false, skipCritiqueUpTo = 0): Action {
   if (job.status === 'done') return { kind: 'done' };
   if (job.status === 'failed' || job.status === 'cancelled') return { kind: 'wait' };
 
@@ -239,7 +240,16 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
       const scoped = scopeRetry(s);
       if (scoped) return scoped;
       const why = outputOf(s).result?.trim() || `the ${name} stage failed with no detail`;
-      if (builds >= maxBuilds) return { kind: 'fail', reason: `${name} still failing after ${builds} build attempts` };
+      if (builds >= maxBuilds) {
+        const reason = `${name} still failing after ${builds} build attempts`;
+        // A PR from an earlier round is already there to look at. Otherwise the work goes out once, marked not ready (ADR 0023).
+        if (!handOver || last('pr')) return { kind: 'fail', reason };
+        const sent = after('handover', s);
+        if (!sent) return { kind: 'handover', from: name, reason };
+        if (sent.status === 'running') return { kind: 'wait' };
+        const url = sent.status === 'passed' ? outputOf(sent).url : undefined;
+        return { kind: 'fail', reason, ...(typeof url === 'string' && url && { unfinished: url }) };
+      }
       return { kind: 'stage', name: 'build', feedback: `The ${name} stage rejected your last build:\n\n${why}` };
     }
     return undefined;

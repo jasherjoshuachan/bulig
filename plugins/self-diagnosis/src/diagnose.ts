@@ -50,7 +50,8 @@ const OWN_PROXY = /\brun token refused\b/;
 /** Why a failed job failed, or undefined when it says nothing about Bulig: a person's no, a usage limit, a secret a screen stopped. */
 export function signatureOf(stages: readonly Stage[]): Signature | undefined {
   const outOf = (s: Stage) => (s.output && typeof s.output === 'object' ? (s.output as Record<string, unknown>) : {});
-  const s = stages.findLast((x) => x.status === 'failed' && outOf(x).interrupted !== true);
+  // A hand-over only runs after the tests or the review failed the job for good (ADR 0023). That failure is the reason, not this one.
+  const s = stages.findLast((x) => x.name !== 'handover' && x.status === 'failed' && outOf(x).interrupted !== true);
   if (!s || !STAGE.test(s.name) || s.name.startsWith('approve-')) return undefined;
   const out = outOf(s);
   const why = `${text(out.error)}\n${text(out.refused)}\n${text(out.reason)}`;

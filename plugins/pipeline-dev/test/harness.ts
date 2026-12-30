@@ -170,7 +170,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         if (b.failPr) return ctx.emit('pr.failed', { error: b.failPr }, e.jobId);
         // The first PR has head abc1234. A second request (after a rebuild) pushes to the same PR, which then has a new head.
         const n = prs++;
-        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...(b.prScreen !== undefined && { screen: b.prScreen }) }, e.jobId);
+        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...((e.payload as { draft?: unknown }).draft === true && { draft: true }), ...(b.prScreen !== undefined && { screen: b.prScreen }) }, e.jobId);
       });
       ctx.on('checks.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

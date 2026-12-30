@@ -307,6 +307,7 @@ export function createGateway(options: GatewayOptions = {}): Plugin & { addresse
           attempt: p.attempt,
           generation: a.generation,
           heartbeatMs: cfg.heartbeatMs,
+          heartbeatTimeoutMs: cfg.heartbeatTimeoutMs,
           maxPatchBytes: cfg.maxPatchBytes,
           request: { stage: p.stage, prompt: String(p.payload.prompt), model: String(p.payload.model), mode: p.payload.mode === 'edit' ? 'edit' : 'readonly' },
           workspace,

@@ -36,6 +36,8 @@ cat >"$stubs/psql" <<'STUB'
 if [ -n "${STUB_PEER_ONLY:-}" ] && [ -z "${STUB_VIA_SETPRIV:-}" ]; then echo 'psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  Peer authentication failed for user "bulig"'; exit 2; fi
 n="$(cat "$STUB_LOG/psql-n" 2>/dev/null || echo 0)"
 echo $((n + 1)) >"$STUB_LOG/psql-n"
+# STUB_BEAT=<n>: the row changes only from read n on, as with a slow beat (0: never).
+if [ -n "${STUB_BEAT:-}" ]; then if [ "$STUB_BEAT" -gt 0 ] && [ "$n" -ge "$STUB_BEAT" ]; then echo "kernel-1|3|t|2026-10-19 10:00:30.000002"; else echo "kernel-1|3|t|2026-10-19 10:00:00.000001"; fi; exit 0; fi
 if [ $((n % 2)) -eq 0 ]; then echo "kernel-1|3|t|2026-10-19 10:00:00.000001"; else echo "kernel-1|3|t|2026-10-19 10:00:10.000002"; fi
 STUB
 cat >"$stubs/setpriv" <<'STUB'
@@ -192,6 +194,13 @@ expect_ok "a password socket is not retried as another user" env STUB_CLUSTERS="
 # (The tool check runs as each unit's user through setpriv on every run; only the psql read matters here.)
 if ! grep -q "psql" "$log/setpriv"; then ok "setpriv is not called for psql"; else bad "setpriv called for psql: $(cat "$log/setpriv")"; fi
 printf 'postgres://bulig:pw@%%2Fvar%%2Frun%%2Fpostgresql:5436/bulig' >"$root/etc/bulig/pg-url"
+
+echo "the lease's beat"
+echo 0 >"$log/psql-n"
+expect_ok "a slow beat, seen only on the last look, passes" env STUB_BEAT=12 bash "$h" --wait 1 --no-fence
+if grep -q "^ok    lease renewing: expires_at 2026-10-19 10:00:00.000001 -> 2026-10-19 10:00:30.000002" "$work/out"; then ok "and says it saw the renewal"; else bad "output: $(cat "$work/out")"; fi
+echo 0 >"$log/psql-n"
+expect_fail_msg "a live lease that is never renewed fails health" "lease is held but not renewing" env STUB_BEAT=0 bash "$h" --wait 1 --no-fence
 
 echo "the fence fails health"
 : >"$log/fence"

@@ -14,14 +14,14 @@ Off by default. Enable it for `bulig serve` only: `"enabled": [..., "worker-gate
 | `localSlots` | `2` | Stages the in-process worker may run at once. `0` sends everything to remote workers. |
 | `workerSlots` | `2` | Default cap per remote worker. |
 | `claimWaitMs` | `25000` | How long a claim is held open before it answers `204`. A claim that has been picked for a stage stays open until the stage is packed. If the job is cancelled or fails meanwhile, the pack is thrown away, the stage is closed and the claim answers `204`. |
-| `heartbeatMs` / `heartbeatTimeoutMs` | `10000` / `30000` | Workers beat every `heartbeatMs`. Silent for `heartbeatTimeoutMs` and the stage is taken back. |
+| `heartbeatMs` / `heartbeatTimeoutMs` | `10000` / `30000` | Workers beat every `heartbeatMs`. Silent for `heartbeatTimeoutMs` and the stage is taken back. The worker is told this limit with each stage and gives up once it has had no answer for that long. |
 | `maxPatchBytes` | 8 MiB | Largest patch either way. |
 
 ## Protocol
 
 JSON over HTTP, `Authorization: Bearer <token>` on every call. A missing or wrong token gets `401` with no body, whatever the path.
 
-- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`, and longer if it has been picked for a stage that is still being packed. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet, or that the job ended while its stage was being packed.
+- `POST /claim {workerId, slots, projects?}` is held open up to `claimWaitMs`, and longer if it has been picked for a stage that is still being packed. `200` returns `{jobId, stageId, attempt, generation, heartbeatMs, heartbeatTimeoutMs, request:{stage, prompt, model, mode}, workspace:{repo, base, patch?}}`; `204` means nothing yet, or that the job ended while its stage was being packed.
 - `POST /heartbeat {stageId, attempt, generation}` every `heartbeatMs`. `200`, or `409` if the stage is no longer this worker's.
 - `POST /result {stageId, attempt, generation, outcome: "completed"|"failed", output, patch?}`. `200` once written. `409` if stale. A repeat of an accepted result answers `200 {duplicate: true}`.
 

@@ -5,6 +5,7 @@ import { Bus, ReplayDivergedError, ReplayedError, derivedEventId, type Cause } f
 import { DEFAULT_EVENT_CAPABILITIES } from './capabilities.ts';
 import { buildContext, selectPlugins, type JobsTx, type KernelJobs, type LoadedPlugin } from './loader.ts';
 import { StoreBrokenError, StoreQueue, type QueueTx } from './queue.ts';
+import { STORE_RETRY_MS } from './retry.ts';
 import { SqliteStore } from './sqlite-store.ts';
 import { LeaseHeldError, LeaseLostError, type Store } from './store.ts';
 
@@ -20,6 +21,11 @@ export interface KernelOptions {
    * refuses every later store call, and logs one error. Default 120000, never less than storeTimeoutMs.
    */
   storeBrokenMs?: number;
+  /**
+   * How long a store call a plugin makes is tried again after it fails (ADR 0027). Default 15000, which outlasts a heartbeat of the
+   * lease. 0: never, so the caller hears the first failure.
+   */
+  storeRetryMs?: number;
   /**
    * How long stop() waits for handlers and queued writes to finish before it stops waiting on them. Default 10000. The lease is
    * kept alive for the whole of stop(), so work that is still queued after this does not lose it.
@@ -120,17 +126,23 @@ export function createKernel(options: KernelOptions) {
     async startStage(jobId, name) {
       // Opening a stage writes no event, so a replay cannot find it by event id. A run that opens a stage leaves its key in the record,
       // in the same task as the stage, so a replay of that run finds the attempt it opened and hands it back instead of opening another.
-      const key = cause ? `open:${derivedEventId(cause.eventId, cause.handler, cause.nextOpen++, `stage.open:${jobId}:${name}`)}` : undefined;
+      const place = cause ? cause.nextOpen++ : 0;
+      const key = cause ? `open:${derivedEventId(cause.eventId, cause.handler, place, `stage.open:${jobId}:${name}`)}` : undefined;
+      // A try that failed wrote nothing, so the next one takes the same place.
+      const free = (err: unknown): never => {
+        if (cause && cause.nextOpen === place + 1) cause.nextOpen = place;
+        throw err;
+      };
       if (key) {
-        const known = await tx.getState(KERNEL_STATE, key);
-        const stage = typeof known === 'string' ? await tx.getStage(known) : undefined;
+        const known = await tx.getState(KERNEL_STATE, key).catch(free);
+        const stage = typeof known === 'string' ? await tx.getStage(known).catch(free) : undefined;
         if (stage) {
           logger.info(`A replayed run asked to open "${name}" for job ${jobId}: attempt ${stage.attempt} is the one this run opened, so no new attempt was opened.`);
           return stage;
         }
       }
-      const stage = await tx.startStage(jobId, name);
-      if (key) await tx.setState(KERNEL_STATE, key, stage.id);
+      const stage = await tx.startStage(jobId, name).catch(free);
+      if (key) await tx.setState(KERNEL_STATE, key, stage.id).catch(free);
       return stage;
     },
     finishStage: (id, status, output) => tx.finishStage(id, status, output),
@@ -262,6 +274,7 @@ export function createKernel(options: KernelOptions) {
           delete: (p: string, k: string) => queue.run('state delete', (tx) => tx.deleteState(p, k)),
         },
         logger,
+        retryMs: options.storeRetryMs ?? STORE_RETRY_MS,
       };
       // Before any plugin runs: nothing may be changed in the record until this kernel holds the lease.
       generation = await takeLease();

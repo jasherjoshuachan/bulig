@@ -19,7 +19,7 @@ describe('a store call that is late (R1)', () => {
     const store = slowStore(new SqliteStore(newDb()), { after: (m) => (m === 'startStage' && calls++ === 0 ? 400 : 0) });
     const worker: Sent[] = [];
     const human = fakeHuman();
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 150, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 150, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
 
     const first = await k.jobs.create({ repo: '/repo', title: 'First', body: 'x' });
@@ -51,6 +51,7 @@ describe('a store call that never comes back', () => {
       store,
       storeTimeoutMs: 100,
       storeBrokenMs: 400,
+      storeRetryMs: 0,
       logger: { debug() {}, info() {}, warn() {}, error: (m: string) => void errors.push(m) },
     });
     await k.start();
@@ -82,7 +83,7 @@ describe('an event that follows a saved state change is lost (D4)', () => {
   it('a lost stage.requested fails the job with the reason, and closes the stage it opened', async () => {
     const worker: Sent[] = [];
     const store = slowStore(new SqliteStore(newDb()), { after: eventAfter('stage.requested', 300) });
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(async () => (await k.jobs.get(job.id))!.status === 'failed', 'the job to fail');
@@ -95,7 +96,7 @@ describe('an event that follows a saved state change is lost (D4)', () => {
   it('a lost approval.requested fails the job with the reason; nobody is left waiting on a question that was never asked', async () => {
     const human = fakeHuman();
     const store = slowStore(new SqliteStore(newDb()), { after: eventAfter('approval.requested', 300) });
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(async () => (await k.jobs.get(job.id))!.status === 'failed', 'the job to fail');
@@ -107,7 +108,7 @@ describe('an event that follows a saved state change is lost (D4)', () => {
   it('a lost commit.requested fails the job, closes the edit stage and forgets the held result, so the worktree is cleaned up', async () => {
     const human = fakeHuman();
     const store = slowStore(new SqliteStore(newDb()), { after: eventAfter('commit.requested', 300) });
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => human.requests.length === 1, 'the plan question');
@@ -125,7 +126,7 @@ describe('an event that follows a saved state change is lost (D4)', () => {
     const inner = new SqliteStore(path);
     const store = slowStore(inner, { hang: (m, args) => m === 'appendEvent' && (args[0] as { type: string }).type === 'approval.requested' });
     const first = fakeHuman();
-    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), first.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 300 });
+    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub([]), first.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 300, storeRetryMs: 0 });
     await k1.start();
     const job = await k1.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => k1.bus['queue'].brokenError !== undefined, 'the queue to give up');

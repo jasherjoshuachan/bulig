@@ -237,7 +237,7 @@ describe('re-asking a lost question on start', () => {
     const db = newDb();
     // The note answers late, so the kernel gives up on it and rolls it back.
     const store = slowStore(new SqliteStore(db), { after: (m, _n, args) => (m === 'setState' && args[0] === 'pipeline-dev' ? 300 : 0) });
-    const r = rig(newDb(), {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const r = rig(newDb(), {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await r.k.start();
     const job = await r.k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => r.human.requests.length === 1, 'the plan question');

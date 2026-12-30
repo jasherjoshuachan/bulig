@@ -11,6 +11,7 @@ import {
   LeaseLostError,
   StageClaimedError,
   StageNotClaimedError,
+  StoreInputError,
   StoreFatalError,
   type Store,
   type StoreTx,
@@ -402,7 +403,7 @@ export class PostgresStore implements Store {
   async setJobStatus(id: string, status: JobStatus): Promise<Job> {
     id = text('job id', id); status = text('status', status);
     const res = await this.query<JobRow>(`UPDATE jobs SET status = $2, updated_at = $3 WHERE id = $1 RETURNING ${JOB_COLS}`, [id, status, new Date().toISOString()]);
-    if (res.rows.length === 0) throw new Error(`No such job: ${id}`);
+    if (res.rows.length === 0) throw new StoreInputError(`No such job: ${id}`);
     return toJob(res.rows[0]!);
   }
 
@@ -412,7 +413,7 @@ export class PostgresStore implements Store {
     jobId = text('job id', jobId); name = text('stage name', name);
     const generation = this.fence?.generation ?? 0;
     const job = await this.query('SELECT 1 FROM jobs WHERE id = $1', [jobId]);
-    if (job.rows.length === 0) throw new Error(`No such job: ${jobId}`);
+    if (job.rows.length === 0) throw new StoreInputError(`No such job: ${jobId}`);
     const now = new Date().toISOString();
     // SKIP LOCKED: a claim row another transaction is changing right now is not waited for. It is not ours to take over; the
     // insert below then meets the partial unique index and is refused if that claim turns out to be live.
@@ -463,9 +464,9 @@ export class PostgresStore implements Store {
   async finishStage(id: string, status: Exclude<StageStatus, 'running'>, output?: unknown): Promise<Stage> {
     id = text('stage id', id); status = text('status', status);
     const json = output === undefined ? null : storableJson(output);
-    if (json === undefined) throw new Error(`Output of stage ${id} is not JSON`);
+    if (json === undefined) throw new StoreInputError(`Output of stage ${id} is not JSON`);
     const found = await this.query<StageRow>(`SELECT ${STAGE_COLS} FROM stages WHERE id = $1`, [id]);
-    if (found.rows.length === 0) throw new Error(`No such stage: ${id}`);
+    if (found.rows.length === 0) throw new StoreInputError(`No such stage: ${id}`);
     const stage = toStage(found.rows[0]!);
     const now = new Date().toISOString();
     // FOR UPDATE: waits if another transaction is taking this claim over, then sees the result.
@@ -490,7 +491,7 @@ export class PostgresStore implements Store {
   async setState(plugin: string, key: string, value: unknown): Promise<void> {
     plugin = text('plugin name', plugin); key = text('state key', key);
     const json = storableJson(value);
-    if (json === undefined) throw new Error(`State value for "${key}" is not JSON`);
+    if (json === undefined) throw new StoreInputError(`State value for "${key}" is not JSON`);
     await this.query(
       'INSERT INTO plugin_state (plugin, key, value) VALUES ($1, $2, $3::jsonb) ON CONFLICT (plugin, key) DO UPDATE SET value = EXCLUDED.value',
       [plugin, key, json],
@@ -517,7 +518,7 @@ export class PostgresStore implements Store {
   async appendEvent(e: { id?: string; type: string; jobId?: string; source: string; payload: unknown }): Promise<BuligEvent> {
     e = { ...e, type: text('event type', e.type), source: text('event source', e.source), ...(e.jobId !== undefined && { jobId: text('job id', e.jobId) }), ...(e.id !== undefined && { id: text('event id', e.id) }) };
     const json = e.payload === undefined ? null : storableJson(e.payload);
-    if (json === undefined) throw new Error(`Payload of event "${e.type}" is not JSON`);
+    if (json === undefined) throw new StoreInputError(`Payload of event "${e.type}" is not JSON`);
     const id = e.id ?? randomUUID();
     // ON CONFLICT DO NOTHING, not an error: a unique violation would abandon the whole transaction.
     const res = await this.query<EventRow>(

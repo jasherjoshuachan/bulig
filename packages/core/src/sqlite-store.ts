@@ -10,6 +10,7 @@ import {
   LeaseLostError,
   StageClaimedError,
   StageNotClaimedError,
+  StoreInputError,
   StoreFatalError,
   type Store,
   type StoreTx,
@@ -279,7 +280,7 @@ export class SqliteStore implements Store {
 
   private requireJob(id: string): Job {
     const job = this.readJob(id);
-    if (!job) throw new Error(`No such job: ${id}`);
+    if (!job) throw new StoreInputError(`No such job: ${id}`);
     return job;
   }
 
@@ -296,7 +297,7 @@ export class SqliteStore implements Store {
     const res = this.db
       .prepare('UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?')
       .run(status, new Date().toISOString(), id);
-    if (res.changes === 0) throw new Error(`No such job: ${id}`);
+    if (res.changes === 0) throw new StoreInputError(`No such job: ${id}`);
     return this.requireJob(id);
   }
 
@@ -341,7 +342,7 @@ export class SqliteStore implements Store {
 
   private requireStage(id: string): Stage {
     const stage = this.readStage(id);
-    if (!stage) throw new Error(`No such stage: ${id}`);
+    if (!stage) throw new StoreInputError(`No such stage: ${id}`);
     return stage;
   }
 
@@ -354,7 +355,7 @@ export class SqliteStore implements Store {
   async finishStage(id: string, status: Exclude<StageStatus, 'running'>, output?: unknown): Promise<Stage> {
     id = text('stage id', id); status = text('status', status);
     const json = output === undefined ? null : storableJson(output);
-    if (json === undefined) throw new Error(`Output of stage ${id} is not JSON`);
+    if (json === undefined) throw new StoreInputError(`Output of stage ${id} is not JSON`);
     const stage = this.requireStage(id);
     const claim = this.db.prepare('SELECT * FROM claims WHERE job_id = ? AND stage = ? AND attempt = ?').get(stage.jobId, stage.name, stage.attempt) as ClaimRow | undefined;
     const now = new Date().toISOString();
@@ -380,7 +381,7 @@ export class SqliteStore implements Store {
   async setState(plugin: string, key: string, value: unknown): Promise<void> {
     plugin = text('plugin name', plugin); key = text('state key', key);
     const json = storableJson(value);
-    if (json === undefined) throw new Error(`State value for "${key}" is not JSON`);
+    if (json === undefined) throw new StoreInputError(`State value for "${key}" is not JSON`);
     this.db
       .prepare('INSERT INTO plugin_state (plugin, key, value) VALUES (?, ?, ?) ON CONFLICT(plugin, key) DO UPDATE SET value = excluded.value')
       .run(plugin, key, json);
@@ -407,7 +408,7 @@ export class SqliteStore implements Store {
     const id = e.id ?? randomUUID();
     const at = new Date().toISOString();
     const json = e.payload === undefined ? null : storableJson(e.payload);
-    if (json === undefined) throw new Error(`Payload of event "${e.type}" is not JSON`);
+    if (json === undefined) throw new StoreInputError(`Payload of event "${e.type}" is not JSON`);
     const res = this.db
       .prepare('INSERT INTO events (id, type, job_id, source, payload, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING')
       .run(id, e.type, e.jobId ?? null, e.source, json, at);

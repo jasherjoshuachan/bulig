@@ -4,24 +4,24 @@ Status: accepted.
 
 ## Context
 
-When a store call fails, the pipeline fails the job with the reason (ADR 0007). Failing the job is itself two store writes: close the stage, then set the job to failed. Each was tried once. If the store was away for 0.2 seconds, the write that failed and the writes that should record the failure all fell in the same gap. The job and its stage then stayed `running`, with nothing left to move them until the next restart. Tests showed three more ways to the same end:
+When a store call fails, the pipeline fails the job with the reason (ADR 0007). Failing the job is itself two store writes: close the stage, then set the job to failed. Each was tried once. If the store was away for 0.2 seconds, the write that failed and the writes that should record the failure all fell in the same gap. The job and its stage then stayed `running`, with nothing left to move them until the next restart.
 
-- A stage's answer (`stage.completed`, `worktree.ready`, `commit.done` and the like) is sent with `emit`, which does not tell the plugin that it was lost. Nobody sent it again, so the job waited for ever.
-- The read that looks for the running stage failed as its answer came in. The job failed and the stage stayed open, so its worktree was never removed.
-- One failed read on start failed the job being resumed, or stopped the whole resume, and left the old run's stages open.
+The pipeline is not the only plugin on that path. A worker's answer passes the evidence and promise gates before it reaches the pipeline. A gate that lost one read, or whose `emit` was lost, ended the job the same way, and `emit` does not tell the plugin that its event was lost.
 
 ## Decision
 
-- Store calls that nothing else would make again are tried for about ten seconds: every read the pipeline makes, closing a stage as failed, failing the job and saying so, asking for the clean-up, and every plugin's `emit`.
-- A call that failed or timed out was rolled back (ADR 0007), so making it again never does the work twice. An emit takes its place in the handler's run once, so every try asks for the same derived id (ADR 0010, addendum).
-- Ten seconds is one heartbeat of the lease. A failed renewal is not retried (ADR 0010), so a store that is away for longer ends the kernel, and the next start picks up what is left.
-- An error that cannot change is not tried again: the queue gave up on the store, the kernel stopped, a stage is not open any more, a capability is missing, or the value cannot be stored.
-- The step that failed first still fails the job. Opening a stage, passing one, and the event that asks someone to act are not tried again: the job fails with the reason, and a person can retry it.
+- The kernel makes a plugin's store call again when it fails, for 15 seconds after the first failure. This holds for every plugin and every call: `emit`, `emitCommitted`, `ctx.jobs` and `ctx.state`. A plugin does nothing for it. `storeRetryMs` in the kernel options changes the time, and 0 turns it off.
+- A call that failed or timed out was rolled back (ADR 0007), so making it again never does the work twice. An emit takes its place in the handler's run once, so every try asks for the same derived id (ADR 0010, addendum). A stage opened on a later try takes the same place too.
+- 15 seconds outlasts a heartbeat of the lease (10 seconds). A failed renewal is not tried again (ADR 0010), so a store that is away over a heartbeat ends the kernel, and the next start picks up what is left. The two overlap, so no length of outage falls between them.
+- An error that another try cannot change is not tried again: the queue gave up on the store, the kernel stopped, the lease is lost, a stage is already claimed or closed, a capability is missing, there is no such job or stage, the value is not JSON, or the database refused the value itself. An error that is not known to be one of these is tried again.
+- A write is not made again once the same plugin has asked for a newer write to the same state key, job status or stage. It would land on top of the newer one. The caller of the older write hears its error, as before.
+- When the tries are over, the caller hears the error and does what it did before: the pipeline fails the job with the reason.
 
 ## Consequences
 
-- An outage as a stage is asked for ends in a failed job with a reason, no open stage and one clean-up. An outage as an answer comes in costs a delay and no job.
+- A short outage costs a delay and no job, whichever step it falls on.
 - The pipeline handles one event at a time, so other jobs wait while a call is tried. They need the same store.
 - An event written on a later try lands in the log behind events emitted after it. Delivery order is still log order.
+- Calls the kernel makes for itself, and calls from outside a plugin (the CLI making a job), are made once. Their caller hears the error and can act on it.
 - If the process dies after a job has failed and before its clean-up is noted, the worktree stays. That was so before.
-- `plugins/pipeline-dev/test/store-outage.test.ts` covers each case.
+- `packages/core/test/store-retry.test.ts` covers the rules, and `plugins/pipeline-dev/test/store-outage.test.ts` covers whole jobs.

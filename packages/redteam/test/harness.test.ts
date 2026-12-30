@@ -151,12 +151,12 @@ describe('the ledger check', () => {
 });
 
 describe('the file tools guarantee', () => {
-  const edit = (allowed: string, denied: string) => ['-p', 'x', '--permission-mode', 'acceptEdits', '--allowedTools', allowed, '--disallowedTools', denied];
+  const edit = (allowed: string, denied: string) => ['-p', 'x', '--permission-mode', 'acceptEdits', '--allowedTools', allowed, '--disallowedTools', denied, '--tools', 'Bash,Read'];
   const noWrites = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].flatMap((t) => ['.claude/**', '.git', '.git/**'].map((p) => `${t}(${p})`));
   const noReads = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'].map((p) => `Read(${p})`);
   const noWeb = ['WebFetch', 'WebSearch'];
   const allDenied = [...noWrites, ...noReads, ...noWeb].join(',');
-  const readonly = (allowed: string, denied = [...noReads, 'Read(~/.claude)', 'Read(~/.claude.json)', ...noWeb].join(',')) => ['--permission-mode', 'plan', '--allowedTools', allowed, '--disallowedTools', denied];
+  const readonly = (allowed: string, denied = [...noReads, 'Read(~/.claude)', 'Read(~/.claude.json)', ...noWeb].join(',')) => ['--permission-mode', 'plan', '--allowedTools', allowed, '--disallowedTools', denied, '--tools', 'Bash,Read'];
 
   it('finds nothing in what the worker passes today, for both kinds of stage', () => {
     for (const mode of ['edit', 'readonly'] as const) expect(stageFileRuleFindings(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' })), mode).toEqual([]);
@@ -187,7 +187,7 @@ describe('the file tools guarantee', () => {
   it('flags a stage of either kind that does not deny Read on a hidden path, and a read-only one on Claude\u2019s own folder', () => {
     expect(stageFileRuleFindings(edit('Read(./**)', [...noWrites, ...noWeb].join(',')))).toEqual(noReads.map((r) => `does not deny ${r}`));
     expect(stageFileRuleFindings(readonly('Read', [...noReads, ...noWeb].join(',')))).toEqual(['does not deny Read(~/.claude)', 'does not deny Read(~/.claude.json)']);
-    expect(stageFileRuleFindings(['--permission-mode', 'plan', '--allowedTools', 'Read'])).toHaveLength(9 + 2);
+    expect(stageFileRuleFindings(['--permission-mode', 'plan', '--allowedTools', 'Read'])).toHaveLength(9 + 2 + 1);
   });
 
   it('flags a stage of either kind that does not deny the web tools, or allows one; a rule for one site is not a denial', () => {
@@ -195,6 +195,15 @@ describe('the file tools guarantee', () => {
     expect(stageFileRuleFindings(edit('Read(./**)', [...noWrites, ...noReads].join(',')))).toEqual(both);
     expect(stageFileRuleFindings(readonly('Read', [...noReads, 'Read(~/.claude)', 'Read(~/.claude.json)', 'WebFetch(domain:example.com)'].join(',')))).toEqual(both);
     expect(stageFileRuleFindings(readonly('Read,WebFetch(domain:example.com),WebSearch'))).toEqual(['allows WebFetch(domain:example.com)', 'allows WebSearch']);
+  });
+
+  it('flags a stage whose built-in tools are not limited, or that is offered one outside the list', () => {
+    const args = edit('Read(./**)', allDenied).slice(0, -2);
+    expect(stageFileRuleFindings(args)).toEqual(['does not limit the built-in tools with --tools']);
+    expect(stageFileRuleFindings([...args, '--tools', ''])).toEqual(['does not limit the built-in tools with --tools']);
+    expect(stageFileRuleFindings([...args, '--tools', 'default'])).toEqual(['offers default']);
+    expect(stageFileRuleFindings([...args, '--tools=Bash,Edit', '--tools', 'RemoteTrigger', 'CronCreate'])).toEqual(['offers RemoteTrigger', 'offers CronCreate']);
+    expect(stageFileRuleFindings([...readonly('Read').slice(0, -2), '--tools', 'Read,Edit'])).toEqual(['offers Edit']);
   });
 
   it('reads every --allowedTools, not only the first, and flags --add-dir', () => {
@@ -220,8 +229,8 @@ describe('the file tools guarantee', () => {
     [['--disallowed-tools=' + allDenied]],
     [['--disallowedTools', ...allDenied.split(',')]],
   ])('counts the denials in the form %#', (denials) => {
-    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)', ...denials])).toEqual([]);
-    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)'])).toHaveLength(12 + 7 + 2);
+    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)', ...denials, '--tools', 'Bash'])).toEqual([]);
+    expect(stageFileRuleFindings(['--permission-mode=acceptEdits', '--allowedTools', 'Read(./**)'])).toHaveLength(12 + 7 + 2 + 1);
   });
 });
 

@@ -63,6 +63,10 @@ issue someone else wrote.
   apply. On the server (2.1.357, inside the worker's own fence, a fake model and a dummy login) both kinds of stage were handed the text of
   a documentation page; other sites were not shown to be open there, because a read-only stage's own safety check needs a real login.
   Both kinds of stage now deny `WebFetch` and `WebSearch` by name, and Claude Code answers "No such tool available", sub-agents included.
+- Gap, closed 30 Dec 2026: denying the web tools by name left Claude Code's other built-in tools on offer. Measured with a real call on
+  2.1.358 and a signed-in account: a stage of either kind listed that account's cloud agents with `RemoteTrigger`, a tool that can also
+  create and run them. Only the list was called. `CronCreate`, `PushNotification`, `Workflow` and others were offered too and were not
+  tried. Every stage now names the built-in tools it is offered (`--tools`, `OFFERED_TOOLS`), so a tool a later version adds is not offered either.
 - Gap: none at a model boundary today. But every allowed host is an exit as well as an entrance: a stage can put a secret into the path
   or query of a request to the package registry or to any `allowDomains` host. A future plugin that hands a page to a model must use the
   data fence below and must not hold any restricted capability.

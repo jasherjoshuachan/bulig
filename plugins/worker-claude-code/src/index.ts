@@ -182,6 +182,17 @@ const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups', 'sessi
  */
 const WEB_TOOLS = ['WebFetch', 'WebSearch'];
 
+/**
+ * The only built-in tools a stage is offered (`--tools`), by kind (ADR 0017, "Web and live-check pages"). Without it Claude Code hands
+ * every stage its whole set, and a tool it approves by itself needs no allow rule: on 2.1.358 a read-only stage listed the cloud agents of
+ * the account Claude is signed in to with `RemoteTrigger`, which runs outside the sandbox. A list of what is offered also leaves out the
+ * tools a later version adds. Sub-agents get no more than this. MCP servers an operator names with --mcp-config are not built in and stay.
+ */
+export const OFFERED_TOOLS = {
+  readonly: ['Bash', 'Read', 'Glob', 'Grep', 'Task', 'TaskStop', 'ToolSearch'],
+  edit: ['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write', 'NotebookEdit', 'Task', 'TaskStop', 'ToolSearch'],
+} as const;
+
 /** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
 export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...WEB_TOOLS, ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
 
@@ -499,7 +510,7 @@ export function withReadsDenied(args: readonly string[], env: NodeJS.ProcessEnv,
  * `user`, see splitSettingSources) and `--strict-mcp-config` leaves out every MCP server not named by --mcp-config.
  */
 export function buildArgs(req: StageRequest, extra: string[] = [], allowDomains: readonly string[] = []): string[] {
-  const args = ['-p', noFileMentions(req.prompt), '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence'];
+  const args = ['-p', noFileMentions(req.prompt), '--output-format', 'stream-json', '--verbose', '--model', req.model, '--settings', JSON.stringify(sandboxSettings(allowDomains)), '--no-session-persistence', '--tools', OFFERED_TOOLS[req.mode === 'edit' ? 'edit' : 'readonly'].join(',')];
   if (req.mode === 'edit') {
     args.push('--permission-mode', 'acceptEdits', '--allowedTools', EDIT_TOOLS.join(','), '--disallowedTools', EDIT_DENIED_TOOLS.join(','));
   } else {

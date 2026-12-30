@@ -149,7 +149,8 @@ export function buildContext(manifest: Manifest, opts: Omit<LoadOptions, 'plugin
       if (!manifest.emits.includes(type)) {
         throw new UndeclaredEventError(`Plugin "${name}" did not declare emitting "${type}"`);
       }
-      opts.bus.emitFrom(name, caps, { type, payload, jobId });
+      // The plugin does not hear of a failure, so nobody else can try again: a stage's answer lost here leaves its job running for ever.
+      opts.bus.emitFrom(name, caps, { type, payload, jobId }, { retry: true }).catch(() => {});
     },
     // Same checks, thrown at once (this is not an async function). Then the caller waits for the commit.
     emitCommitted(type, payload, jobId) {

@@ -14,7 +14,7 @@ const until = async (cond: () => Promise<boolean> | boolean, what: string, ms = 
 const reasonOf = async (k: ReturnType<typeof boot>, jobId: string) => ((await k.history(jobId)).find((e) => e.type === 'pipeline.failed')!.payload as { reason: string }).reason;
 
 describe('R1: a timed-out store call must not leave a stage running', () => {
-  it('a timed-out job read just before commit.requested fails the job, closes the edit stage, and the worktree is cleaned up', async () => {
+  it('a timed-out job read just before commit.requested is made again, and the job goes on', async () => {
     // The first job read after the build stage opens is the one the result handler makes before it asks for the commit.
     let armed = false;
     let once = true;
@@ -32,12 +32,13 @@ describe('R1: a timed-out store call must not leave a stage running', () => {
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => human.requests.length === 1, 'the plan question');
     human.grant(job.id, 'plan');
-    await until(async () => (await k.jobs.get(job.id))!.status === 'failed', 'the job to fail');
-    expect(await reasonOf(k, job.id)).toMatch(/did not finish within 100 ms/);
-    expect((await k.jobs.stages(job.id)).find((s) => s.name === 'build')).toMatchObject({ status: 'failed' });
-    expect((await k.jobs.stages(job.id)).filter((s) => s.status === 'running')).toEqual([]);
-    await until(() => github.some((g) => g.type === 'worktree.cleanup.requested'), 'the cleanup request');
-    expect(github.some((g) => g.type === 'commit.requested')).toBe(false);
+    await until(() => human.requests.length === 2, 'the merge question');
+    expect(once).toBe(false);
+    expect((await k.jobs.stages(job.id)).filter((s) => s.name === 'build').map((s) => s.status)).toEqual(['passed']);
+    // One commit each for build, test and docs: the read made again asked for nothing twice.
+    const commits = github.filter((g) => g.type === 'commit.requested').map((g) => (g.payload as { stageId: string }).stageId);
+    expect(commits).toHaveLength(3);
+    expect(new Set(commits).size).toBe(3);
   });
 
   it('a timed-out finishStage closes that stage as failed with the reason, instead of leaving it running', async () => {
@@ -76,21 +77,20 @@ describe('R1: a timed-out store call must not leave a stage running', () => {
 describe('R2: a lost worktree.cleanup.requested is asked for again on the next start', () => {
   it('a restart repeats the request until a cleanup is on record, then stops', async () => {
     const path = newDb();
-    // The first run loses the cleanup request: the event is written, but the answer is late, so it is rolled back.
-    let lost = true;
+    // The first run loses the cleanup request every time it tries: the event is written, but the answer is late, so it is rolled back.
+    let tries = 0;
     const store = slowStore(new SqliteStore(path), {
-      after: (m, _n, args) => (m === 'appendEvent' && (args[0] as { type: string }).type === 'worktree.cleanup.requested' && lost ? ((lost = false), 300) : 0),
+      after: (m, _n, args) => (m === 'appendEvent' && (args[0] as { type: string }).type === 'worktree.cleanup.requested' ? (tries++, 300) : 0),
     });
     const first: { type: string; payload: unknown }[] = [];
     const human = fakeHuman();
-    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(first), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(first), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, stopWaitMs: 100 });
     await k1.start();
     const job = await k1.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => human.requests.length === 1, 'the plan question');
     human.deny(job.id);
     await until(async () => (await k1.jobs.get(job.id))!.status === 'cancelled', 'the job to be cancelled');
-    await until(() => !lost, 'the cleanup request to be attempted');
-    await new Promise((r) => setTimeout(r, 500));
+    await until(() => tries > 1, 'the cleanup request to be tried again');
     await k1.stop();
     expect(first.filter((g) => g.type === 'worktree.cleanup.requested')).toEqual([]);
 

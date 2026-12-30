@@ -242,20 +242,20 @@ for (const adapter of ADAPTERS) {
             ctx.on('x.*', (e) => void delivered.push(e.type));
           },
         });
-        const late = gate();
-        let slowNext = false;
-        // The write of x.lost reaches the store and then answers late: past the deadline.
-        const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
+        let tries = 0;
+        // Every write of x.lost reaches the store and then fails, for longer than the kernel tries.
+        const store = slowStore(await adapter.make(), { after: (m, _n, args) => { if (m === 'appendEvent' && (args[0] as { type: string }).type === 'x.lost') { tries++; throw new Error('disk I/O error'); } return 0; } });
         fakeTimers();
         const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
-        slowNext = true;
         box.ctx!.emit('x.lost', null);
         box.ctx!.emit('x.kept', null);
-        await late.entered;
-        await past(300);
-        late.release();
+        for (let i = 0; i < 200 && errors.length === 0; i++) {
+          await past(250);
+          await realSleep(5);
+        }
         await k.bus.idle();
+        expect(tries).toBe(7);
         expect(delivered).toEqual(['x.kept']);
         expect(types(await k.bus.replay(), 'x.')).toEqual(['x.kept']);
         expect(errors.join('\n')).toMatch(/Could not write event "x.lost" to the log: it was not written and not delivered/);
@@ -288,14 +288,17 @@ for (const adapter of ADAPTERS) {
         await realSleep(50); // x.b must still be waiting behind the late write
         expect(delivered).toEqual([]);
         late.release();
+        for (let i = 0; i < 200 && delivered.length < 2; i++) {
+          await past(50);
+          await realSleep(5);
+        }
         await k.bus.idle();
 
         const log = (await k.bus.replay()).filter((e) => e.type.startsWith('x.')).map((e) => `${e.type}#${e.seq}`);
-        // x.a was written late, so it was undone. x.b is the only event, and it is both logged and delivered.
+        // x.a was written late, so it was undone and written again, behind x.b. Each is logged once and delivered once, in log order.
         expect(delivered).toEqual(log);
-        expect(log.map((l) => l.split('#')[0])).toEqual(['x.b']);
-        expect(errors.filter((e) => e.includes('x.a'))).toHaveLength(1);
-        expect(errors.some((e) => e.includes('x.b'))).toBe(false);
+        expect(log.map((l) => l.split('#')[0])).toEqual(['x.b', 'x.a']);
+        expect(errors).toEqual([]);
       });
 
       it('D2: a write that was inside the store at the deadline cannot land after a later cancel', async () => {

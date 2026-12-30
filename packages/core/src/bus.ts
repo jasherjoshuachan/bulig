@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { CapabilityDeniedError, matchesPattern, type BuligEvent, type EventHandler } from '@bulig/plugin-sdk';
+import { untilStored } from '@bulig/plugin-sdk/retry';
 import type { QueueTx, StoreQueue } from './queue.ts';
 import { DuplicateEventError } from './store.ts';
 
@@ -105,7 +106,7 @@ export interface EmitInput {
  */
 export class Bus {
   private subs: Subscription[] = [];
-  /** Async handlers that have not finished yet, with the seq of the event each one is working on. */
+  /** Async handlers that have not finished yet, with the seq of the event each one is working on, and emits that may be tried again. */
   private inflight = new Map<Promise<void>, number>();
   private lastDelivered = 0;
   /** The handler run the current code is inside, so an emit knows which event caused it. */
@@ -136,11 +137,19 @@ export class Bus {
 
   /**
    * Queue an event. The promise settles with the event once it is committed to the log and delivered, or rejects if it
-   * was not written. Nobody has to wait on it: a failed write is also reported to `onError`.
+   * was not written. Nobody has to wait on it: a failed write is also reported to `onError`. With `retry`, a write that fails is
+   * tried again for a while first, under the same id. The event then lands after events emitted since.
    */
-  emit(input: EmitInput, options: { report?: boolean } = {}): Promise<BuligEvent> {
+  emit(input: EmitInput, options: { report?: boolean; retry?: boolean } = {}): Promise<BuligEvent> {
     const cause = this.currentCause();
-    const written = this.queue.run(`emit ${input.type}`, (tx) => this.record(tx, input, cause)).catch((err: unknown) => {
+    // The place in the run is taken once, so a second try asks for the id the first one did.
+    let id = input.id;
+    const write = () =>
+      this.queue.run(`emit ${input.type}`, (tx) => {
+        if (id === undefined && cause) id = derivedEventId(cause.eventId, cause.handler, cause.next++, input.type);
+        return this.record(tx, { ...input, id });
+      });
+    const written = (options.retry ? untilStored(write) : write()).catch((err: unknown) => {
       // A replay is not a failure: the event is already in the log and was delivered then.
       if (err instanceof ReplayedError) {
         // But if the replayed run now asks for other content in that place, the old content is kept and the difference is said out loud,
@@ -155,6 +164,15 @@ export class Bus {
     // A caller that waits for the answer (emitCommitted) hears the failure itself; no need to log it as well.
     if (options.report !== false) written.catch((err: unknown) => this.onError(err, input));
     else written.catch(() => {});
+    if (options.retry) {
+      // Between two tries nothing is on the queue, so idle() must be told that this is not over. settle() does not wait for it.
+      const over: Promise<void> = written.then(
+        () => {},
+        () => {},
+      );
+      this.inflight.set(over, Infinity);
+      void over.then(() => this.inflight.delete(over));
+    }
     return written;
   }
 
@@ -163,7 +181,7 @@ export class Bus {
    * (declared in needs and granted in config), or nothing is written and nothing is dispatched.
    * That check throws here, in the caller's own call, before anything is queued.
    */
-  emitFrom(plugin: string, caps: ReadonlySet<string>, input: Omit<EmitInput, 'source'>, options: { report?: boolean } = {}): Promise<BuligEvent> {
+  emitFrom(plugin: string, caps: ReadonlySet<string>, input: Omit<EmitInput, 'source'>, options: { report?: boolean; retry?: boolean } = {}): Promise<BuligEvent> {
     const needed = Object.hasOwn(this.eventCapabilities, input.type) ? this.eventCapabilities[input.type] : undefined;
     if (needed && !caps.has(needed)) {
       throw new CapabilityDeniedError(`Plugin "${plugin}" was denied "${needed}" (needed to emit "${input.type}")`);

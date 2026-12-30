@@ -1,4 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
+import { untilStored } from '@bulig/plugin-sdk/retry';
 import { MAX_SCOPE_ENTRIES, matchesScope, parseScopeBlock } from '@bulig/scope';
 import { approvedScope, CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { LIMITS_RULE, renderPrompt } from './prompts.ts';
@@ -182,7 +183,20 @@ export default definePlugin({
   },
   register(kernel: PluginContext) {
     // Everything below sees only this context, so no handler can meet a job a pack owns (ADR 0021).
-    const ctx = withoutPackJobs(kernel, parsePackRepos((kernel.config as PipelineConfig).packRepos));
+    const own = withoutPackJobs(kernel, parsePackRepos((kernel.config as PipelineConfig).packRepos));
+    /** A store call that must not be lost to a short outage: tried again for about ten seconds. */
+    const persist = <T>(what: string, call: () => Promise<T>): Promise<T> =>
+      untilStored(call, (err) => own.log.warn(`pipeline-dev: could not ${what}, trying again: ${err instanceof Error ? err.message : String(err)}`));
+    // Every read of the record is patient. A read that fails as a stage's answer comes in, or on start, would leave the stage running with nothing to close it.
+    const ctx: PluginContext = {
+      ...own,
+      jobs: {
+        ...own.jobs,
+        get: (id) => persist(`read job ${id}`, () => own.jobs.get(id)),
+        list: (filter) => persist('read the jobs', () => own.jobs.list(filter)),
+        stages: (jobId) => persist(`read the stages of job ${jobId}`, () => own.jobs.stages(jobId)),
+      },
+    };
     ctx.require('merge.request');
     ctx.require('jobs.write');
     const cfg = ctx.config as PipelineConfig;
@@ -315,26 +329,29 @@ export default definePlugin({
       const branch = outputOf(lastOf(stages.filter((s) => !outputOf(s).interrupted), 'worktree') ?? ({ output: null } as Stage)).branch;
       if (typeof branch !== 'string' || !branch) return;
       cleanupAsked.add(jobId);
+      // The job has ended and its stages are closed, so nothing comes back here for it: each write below is tried until it holds.
+      const what = `ask for the clean-up of job ${jobId}`;
       if (cfg.keepFailedWorktrees) {
         // Kept on purpose. Say so, so a later restart with the setting off does not remove what was kept.
-        await ctx.state.set(`kept:${jobId}`, true);
+        await persist(what, () => ctx.state.set(`kept:${jobId}`, true));
         return;
       }
       // Written before the request, so a request that is lost can be told from a job that never had one.
-      await ctx.state.set(`cleanup-asked:${jobId}`, true);
-      for (const s of stages) if (s.status === 'running') await ctx.jobs.finishStage(s.id, 'failed', { cancelled: true });
-      await announce('worktree.cleanup.requested', { repoPath: job.repo, branch }, jobId);
+      await persist(what, () => ctx.state.set(`cleanup-asked:${jobId}`, true));
+      for (const s of stages) if (s.status === 'running') await persist(what, () => ctx.jobs.finishStage(s.id, 'failed', { cancelled: true }));
+      await persist(what, () => ctx.emitCommitted('worktree.cleanup.requested', { repoPath: job.repo, branch }, jobId));
     }
 
     /**
      * Close a stage as failed with the reason an error gives, and say nothing if that fails too. It is for a handler that
-     * is about to fail the job: a stage left running holds up the cleanup. If this write is lost as well, the stage stays
-     * running until the next start, where resume closes it (the backstop).
+     * is about to fail the job: a stage left running holds up the cleanup. The store may still be away for the reason the
+     * handler failed, so this is tried for a while. If it is lost all the same, the stage stays running until the next start,
+     * where resume closes it (the backstop).
      */
     async function abandon(s: Stage, err: unknown, output?: unknown): Promise<void> {
       // Keep what the stage was going to record (a worktree's cwd and branch, a resume's interrupted marker); the error goes on top.
       const kept = output && typeof output === 'object' && !Array.isArray(output) ? (output as Record<string, unknown>) : {};
-      await ctx.jobs.finishStage(s.id, 'failed', { ...kept, error: err instanceof Error ? err.message : String(err) }).catch(() => {});
+      await persist(`close stage ${s.name} of job ${s.jobId}`, () => ctx.jobs.finishStage(s.id, 'failed', { ...kept, error: err instanceof Error ? err.message : String(err) })).catch(() => {});
     }
 
     /** Close a stage, then see whether that was the last thing holding up a cleanup. A close that fails is tried once more as a failure, then the error goes on to fail the job. */
@@ -417,9 +434,9 @@ export default definePlugin({
     async function fail(jobId: string, reason: string, extra: Record<string, unknown> = {}): Promise<void> {
       const job = await ctx.jobs.get(jobId);
       if (!job || job.status === 'failed' || job.status === 'done' || job.status === 'cancelled') return;
-      await ctx.jobs.setStatus(jobId, 'failed');
+      await persist(`fail job ${jobId}`, () => ctx.jobs.setStatus(jobId, 'failed'));
       try {
-        await ctx.emitCommitted('pipeline.failed', { reason, ...extra }, jobId);
+        await persist(`say that job ${jobId} failed`, () => ctx.emitCommitted('pipeline.failed', { reason, ...extra }, jobId));
       } catch (err) {
         // The job is failed and that is on record. Only the announcement was lost, and there is no one left to tell.
         ctx.log.error(`pipeline-dev: job ${jobId} failed ("${reason}") but pipeline.failed could not be written: ${err instanceof Error ? err.message : String(err)}`);

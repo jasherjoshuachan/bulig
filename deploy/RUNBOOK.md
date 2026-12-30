@@ -168,7 +168,7 @@ Stop at the first failure and read the message: every script says what it refuse
 
 The kernel's own channels can be the thing that is down, so something outside the kernel has to notice. `bulig-watchdog.timer` runs `bulig-watchdog@check.service` every 5 minutes, which runs `watchdog.sh check`:
 
-- **What it checks.** (a) The kernel's unit (`bulig.service`, or `BULIG_WATCHDOG_UNIT`) is `active`, asked with `systemctl is-active`. (b) The executor lease (ADR 0010) is fresh: one `SELECT` on `executor_lease`, as the `bulig` role over the unix socket on the port in `pg-url`, in a read-only session (`PGOPTIONS=-c default_transaction_read_only=on`), password through a PGPASSFILE in the unit's private RuntimeDirectory. Fresh means the row is live (`expires_at` after the database's `clock_timestamp()`). The kernel renews it every 10 s for 30 s, so a live row proves a renewal in the last 30 s. A missing row, a stale one, one handed back by a clean stop, and a database it cannot read are all misses. There is no `bulig` status command for the lease; this is the same read `health.sh` does.
+- **What it checks.** (a) The kernel's unit (`bulig.service`, or `BULIG_WATCHDOG_UNIT`) is `active`, asked with `systemctl is-active`. (b) The executor lease (ADR 0010) is fresh: one `SELECT` on `executor_lease`, as the `bulig` role over the unix socket on the port in `pg-url`, in a read-only session (`PGOPTIONS=-c default_transaction_read_only=on`), password through a PGPASSFILE in the unit's private RuntimeDirectory. Fresh means the row is live (`expires_at` after the database's `clock_timestamp()`). The kernel renews it every 10 s for 30 s, so a live row proves a renewal in the last 30 s (longer if the config sets `lease`). A missing row, a stale one, one handed back by a clean stop, and a database it cannot read are all misses. There is no `bulig` status command for the lease; this is the same read `health.sh` does.
 - **A miss is looked at twice.** The first miss waits `BULIG_WATCHDOG_GRACE_S` (default 45: the 30 s lease plus a restart; at most 110, so a run still fits the unit's time limit) and checks again, so a kernel that restarts on its own (`Restart=always`) is not an outage.
 - **Every wait has a hard limit.** `systemctl is-active` 10 s, `psql` 20 s (on top of its own connect and statement timeouts), the alert command 60 s, each through `timeout -k` so a process that ignores SIGTERM is killed (2 s later, 5 s for the alert). The worst run is 2 x 34 + 110 + 65 + 12 = 255 s (the last 12 s is the canary watch, below), inside the unit's `TimeoutStartSec=285s` and before the timer's next tick; `deploy/test/watchdog.sh` recomputes that sum and fails if it stops fitting. A database that does not answer in time is a miss that says so; an alert command stopped by its limit is a failed alert (exit 3). No `timeout` on the host means exit 3 before anything runs.
 - **After a rollback to a release from before the watchdog.** That release does not know the watchdog's unit, so the unit and an enabled timer stay while `current/` has no `watchdog.sh`. Each run is then skipped, not failed (`ExecCondition`), with `bulig-watchdog: SKIPPED: the live release has no watchdog.sh` in the journal. Nothing is checked in that state: release a newer one, or `systemctl disable --now bulig-watchdog.timer`.
@@ -520,18 +520,24 @@ Everything above was checked as text, with `systemd-analyze verify` (which reads
 
 ### A host that freezes
 
-The kernel holds its executor lease for 30 s and renews it every 10 s. On a virtual machine whose host runs out of memory, the whole machine can stop for longer than that. The lease runs out meanwhile, and the kernel exits when it wakes, which is right but cuts the running stage. Fix the host first. To ride out the shorter freezes, give the lease more room in `/etc/bulig/config.json` and restart `bulig.service`:
+The kernel holds its executor lease for 30 s and renews it every 10 s. On a virtual machine whose host runs out of memory, the whole machine can stop for longer than that. The lease runs out meanwhile, and the kernel exits when it wakes, which is right but cuts the running stage. Fix the host first. To ride out the shorter freezes, give two limits more room in `/etc/bulig/config.json` and restart `bulig.service`. The first is a new top-level key. The second goes into the `worker-gateway` block that is already under `pluginConfig`, next to what is there:
 
 ```json
 "lease": { "ttlMs": 120000, "heartbeatMs": 30000 }
 ```
 
-- Both keys are needed. `ttlMs` is 5000 to 600000, `heartbeatMs` 1000 to 60000 and at most half of `ttlMs`.
+```json
+"heartbeatTimeoutMs": 120000
+```
+
+- **Set both.** `lease` alone keeps the kernel up, but the worker gateway has its own 30 s limit: after a longer freeze it takes the running stage back and starts it again, and it does that only once per stage.
+- The price of `heartbeatTimeoutMs`: a worker that is really dead is noticed that much later.
+- `lease` needs both of its keys. `ttlMs` is 5000 to 600000, `heartbeatMs` 1000 to 60000 and at most half of `ttlMs`.
 - The rule does not change: a kernel that cannot show it holds the lease stops writing at once.
-- The price: after a crash (not a clean stop) the next kernel waits up to `ttlMs` before it starts work, and the watchdog sees a dead kernel that much later.
+- The price: after a crash (not a clean stop) the next kernel waits up to `ttlMs` before it starts work, and the watchdog sees a dead kernel that much later. So after a crash, wait `ttlMs` before a release: until the old lease runs out, `health.sh` finds no renewal and fails, and the check after a rollback can fail the same way.
 - A freeze that lands in the middle of a renewal can still lose the lease, if it is longer than `heartbeatMs`.
 - `health.sh` waits up to 66 s for a renewal, so it takes longer with a slow beat.
-- To undo it, take the key out and restart. A release from before this key ignores it.
+- To undo it, take both out and restart. A release from before `lease` ignores that key.
 
 ## A server whose resolver is a private address
 

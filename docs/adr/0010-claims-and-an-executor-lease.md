@@ -171,4 +171,5 @@ The first server is a virtual machine on a shared computer. When that computer r
 - The config takes `lease: { ttlMs, heartbeatMs }`. Left out, nothing changes: 30 s, renewed every 10 s.
 - The rule is the same. A refused, failed or late renewal ends the kernel, with no retry.
 - A longer lease means a longer wait after a crash, up to `ttlMs`. A clean stop still hands the lease back at once.
+- The lease only keeps the kernel up. A stage on a remote worker also needs a longer `heartbeatTimeoutMs` in the worker gateway, or the gateway takes it back after the freeze.
 - `heartbeatMs` is at most 60 s, because `health.sh` has to see a renewal within its wait.

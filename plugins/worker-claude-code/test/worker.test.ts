@@ -193,6 +193,12 @@ describe('buildArgs', () => {
     expect(ro[ro.indexOf('--disallowedTools') + 1]).toBe(READONLY_DENIED_TOOLS.join(','));
   });
 
+  // ADR 0017, "Web and live-check pages": no model reads a web page. Both tools run outside the sandbox, so its network list does not hold them.
+  it.each(['edit', 'readonly'] as const)('%s stages deny the web tools by their bare names', (mode) => {
+    const args = buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' });
+    expect(listAfter(args, '--disallowedTools')).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']));
+  });
+
   // ADR 0017, "Where a stage's file tools may read". The paths are written out here, so taking one off DENY_READ fails this too.
   const HIDDEN = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
   const listAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!.split(',');

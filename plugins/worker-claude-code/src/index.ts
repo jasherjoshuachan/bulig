@@ -175,11 +175,18 @@ const CLAUDE_HOME_FILES = ['~/.claude', '~/.claude.json'];
  */
 const RUN_CLAUDE_FILES = ['.credentials.json', '.claude.json', 'backups', 'sessions'];
 
-/** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
-export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
+/**
+ * No stage reads the web (ADR 0017, "Web and live-check pages"). Leaving these off the allow lists was not enough: on 2.1.358 a read-only
+ * stage could open any page and search, and an edit stage could open the documentation sites Claude Code approves by itself. Both tools
+ * run outside the sandbox, so its network list does not hold them. A bare name takes the tool away, from sub-agents too.
+ */
+const WEB_TOOLS = ['WebFetch', 'WebSearch'];
 
-/** Files a read-only stage may not read. Its Read rule has no path, so what it may not open is named here. `run` adds the paths that depend on the host (withReadsDenied). */
-export const READONLY_DENIED_TOOLS = [...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial);
+/** Commands and file tools an edit stage must never use, even when a broader allow rule would cover them. */
+export const EDIT_DENIED_TOOLS = ['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', ...WEB_TOOLS, ...EDIT_DENIED_FILES, ...DENY_READ.map(readDenial)];
+
+/** The web tools, and files a read-only stage may not read. Its Read rule has no path, so what it may not open is named here. `run` adds the paths that depend on the host (withReadsDenied). */
+export const READONLY_DENIED_TOOLS = [...WEB_TOOLS, ...[...DENY_READ, ...CLAUDE_HOME_FILES].map(readDenial)];
 
 // ----- the environment Claude runs in -----
 

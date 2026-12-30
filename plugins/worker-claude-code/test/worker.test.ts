@@ -199,6 +199,13 @@ describe('buildArgs', () => {
     expect(listAfter(args, '--disallowedTools')).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']));
   });
 
+  // Written out here, so adding a tool to a stage's list has to be done twice, on purpose.
+  it('offers a stage these built-in tools and no others: RemoteTrigger reached the signed-in account from a read-only stage', () => {
+    const offered = (mode: 'edit' | 'readonly') => listAfter(buildArgs({ stage: 's', prompt: 'p', model: 'm', mode, cwd: '/x' }), '--tools');
+    expect(offered('readonly')).toEqual(['Bash', 'Read', 'Glob', 'Grep', 'Task', 'TaskStop', 'ToolSearch']);
+    expect(offered('edit')).toEqual(['Bash', 'Read', 'Glob', 'Grep', 'Edit', 'Write', 'NotebookEdit', 'Task', 'TaskStop', 'ToolSearch']);
+  });
+
   // ADR 0017, "Where a stage's file tools may read". The paths are written out here, so taking one off DENY_READ fails this too.
   const HIDDEN = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
   const listAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!.split(',');

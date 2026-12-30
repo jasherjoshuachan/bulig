@@ -16,7 +16,7 @@ async function runJob(script: Script, gh: GithubBehaviour = {}, config: Paramete
   await settle(k);
   human.grant(job.id, 'plan');
   await settle(k);
-  const failed = (await k.history(job.id)).filter((e) => e.type === 'pipeline.failed').map((e) => e.payload as { reason: string; unfinished?: string });
+  const failed = (await k.history(job.id)).filter((e) => e.type === 'pipeline.failed').map((e) => e.payload as { reason: string; unfinished?: string; facts?: string[]; outOfScope?: string[] });
   const sent = github.filter((g) => g.type === 'pr.requested').map((g) => g.payload as { title: string; body: string; expectSha: string; draft?: boolean });
   return { k, job, github, human, worker, failed, sent, status: (await k.jobs.get(job.id))!.status, stages: await stageNames(k, job.id) };
 }
@@ -75,6 +75,20 @@ describe('a job that runs out of build attempts hands its work over, marked not 
     const r = await runJob({}, { outOfScope: [['junk'], ['junk']] });
     expect(r.sent).toEqual([]);
     expect(r.failed[0]!.reason).toContain('outside the approved scope');
+  });
+
+  it('scopeMode warn: files committed outside the scope go out listed, in the PR and in the failure', async () => {
+    const r = await runJob({ review: FAIL('no') }, { warnOutOfScope: [['junk.log']] }, { handOverUnfinished: true, scopeMode: 'warn' });
+    expect(r.sent[0]!.body).toMatch(/## Files outside the approved scope\n\nscopeMode is "warn"[^\n]*\n\n- junk\.log/);
+    expect(r.failed[0]).toMatchObject({ unfinished: 'https://example.test/pull/1', outOfScope: ['junk.log'] });
+  });
+
+  it('credential-shaped text the screens flagged is named with the failure, since no card follows', async () => {
+    const flag = { refused: false, flagged: true, kinds: ['jwt'], fields: ['pr.body'] };
+    const r = await runJob({ review: FAIL('no') }, { prScreen: flag });
+    expect(r.failed[0]!.facts!.join('\n')).toMatch(/^SCREEN \(credential-shaped text.*it is on GitHub now, so look at it\)\nhandover: .*jwt/);
+    const none = await runJob({ review: FAIL('no') }, { prScreen: flag }, {});
+    expect(none.failed[0]).toEqual({ reason: 'review still failing after 2 build attempts' });
   });
 
   it('decide(): waits while it runs, runs again after a restart cut it off, and sends nothing when a PR is already open', () => {

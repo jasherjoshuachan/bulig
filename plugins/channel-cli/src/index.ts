@@ -72,7 +72,7 @@ export function format(e: BuligEvent): string[] | undefined {
     case 'pr.requested':
       return line('opening pull request');
     case 'pr.opened':
-      return line(`PR opened: ${one(p.url)} (head ${short(String(p.headSha ?? ''))})`);
+      return line(`PR opened${p.draft === true ? ', NOT ready to merge' : ''}: ${one(p.url)} (head ${short(String(p.headSha ?? ''))})`);
     case 'pr.failed':
       return line(`PR failed: ${one(p.error, 300)}`);
     case 'pr.merged':
@@ -97,7 +97,8 @@ export function format(e: BuligEvent): string[] | undefined {
     case 'pipeline.failed': {
       const files = Array.isArray(p.outOfScope) ? p.outOfScope.slice(0, 20).map((f) => `${tag}   outside the approved scope: ${one(f, 160)}`) : [];
       const unfinished = typeof p.unfinished === 'string' && p.unfinished ? [`${tag}   the work so far, NOT ready to merge: ${one(p.unfinished)}`] : [];
-      return [line(`job failed: ${one(p.reason, 300)}`), ...unfinished, ...files].flat();
+      const facts = Array.isArray(p.facts) ? p.facts.slice(0, 20).filter((f): f is string => typeof f === 'string' && f !== '').map((f) => `${tag}   ${one(f, 300)}`) : [];
+      return [line(`job failed: ${one(p.reason, 300)}`), ...unfinished, ...facts, ...files].flat();
     }
     case 'plugin.error':
       return line(`plugin error in ${one(p.plugin)} on ${one(p.eventType)}: ${one(p.message, 300)}`);

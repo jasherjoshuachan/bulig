@@ -190,7 +190,7 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 | Event | Payload | Status |
 |---|---|---|
 | `pr.requested` | `{ cwd, branch, title, body, expectSha, draft? }` | experimental |
-| `pr.opened` | `{ url, number, headSha }` | `url`, `number`, `headSha` stable (channels read them) |
+| `pr.opened` | `{ url, number, headSha, draft? }` | `url`, `number`, `headSha` stable (channels read them) |
 | `pr.failed` | `{ error }` | `error` stable |
 | `checks.requested` | `{ cwd, number, headSha }` | experimental |
 | `checks.passed` | `{ count }` | experimental |

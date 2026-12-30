@@ -12,7 +12,8 @@ A job that spent its build attempts with the tests or the review still failing e
 - The job ends `failed`, for the reason it had. A hand-over is not a success, and no count, scorecard or message says it is.
 - Nothing can merge it from here. A failed job asks for no approval and no merge, so the only way in is a person on GitHub.
 - It goes through the github plugin's one door: the exact commit that was judged, a clean worktree, and the secret screen over the branch name, title, body and every commit. A refusal there means nothing is pushed.
-- Work refused for files outside the scope is not handed over. The person approved a list, and that work broke it.
+- Work refused for files outside the scope is not handed over. The person approved a list, and that work broke it. With `scopeMode: "warn"` those files were committed, not refused, so they do go out, listed in the PR body and in the failure message as a normal PR and its card list them.
+- No card follows a hand-over, so the failure message carries what the merge card would have: the kinds and places of any credential-shaped text the screens flagged. A held value or a canary still stops the push.
 - If an earlier round already opened a PR (its checks failed), that PR is what there is to look at, and no second one opens.
 - A hand-over that fails is noted on its stage and changes nothing else.
 

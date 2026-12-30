@@ -243,12 +243,18 @@ export default definePlugin({
      * and places only, never the text. Built from the stored note, which parseScreenNote cleaned, so it is Bulig's own line and goes in
      * the card's `facts`, outside the block of model text. Empty when nothing was flagged.
      */
-    const screenFacts = (stages: Stage[], names: string[]): string[] => {
+    const screenFacts = (stages: Stage[], names: string[], advice = 'look before you approve'): string[] => {
       const rows = names.flatMap((name) => {
         const note = parseScreenNote(outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).screen);
         return note?.flagged ? [`${name}: ${screenLine(note)}`] : [];
       });
-      return rows.length ? [`SCREEN (credential-shaped text the screens saw (the worker's and the github plugin's), by kind and place; look before you approve)`, ...rows] : [];
+      return rows.length ? [`SCREEN (credential-shaped text the screens saw (the worker's and the github plugin's), by kind and place; ${advice})`, ...rows] : [];
+    };
+    /** The PR body's list of files committed outside the scope (scopeMode "warn"). Empty when there are none. */
+    const warnedFiles = (stages: Stage[]): string[] => [...new Set(stages.flatMap((st) => outputOf(st).scopeWarning ?? []))];
+    const warnedSection = (stages: Stage[]): string[] => {
+      const files = warnedFiles(stages);
+      return files.length ? [`## Files outside the approved scope\n\nscopeMode is "warn", so these were committed anyway. Check each one:\n\n${files.map((f) => `- ${f}`).join('\n')}`] : [];
     };
     /** The worker's flag and the github door's flag, as one: every kind and every place either named. parseScreenNote cleans and orders it. */
     const joinFlags = (a: unknown, b: ScreenNote): ScreenNote => {
@@ -462,8 +468,13 @@ export default definePlugin({
         case 'cancelled':
           if (job.status !== 'cancelled') await ctx.jobs.setStatus(job.id, 'cancelled');
           return;
-        case 'fail':
-          return await fail(job.id, action.reason, { ...(action.outOfScope && { outOfScope: action.outOfScope }), ...(action.checks?.length && { checks: action.checks }), ...(action.unfinished && { unfinished: action.unfinished }) });
+        case 'fail': {
+          // A hand-over has no card after it, so what a card would have said goes with the failure (ADR 0023).
+          const handed = action.unfinished !== undefined;
+          const facts = handed ? screenFacts(stages, ['build', 'test', 'docs', 'review', 'handover'], 'it is on GitHub now, so look at it') : [];
+          const warned = handed ? warnedFiles(stages) : [];
+          return await fail(job.id, action.reason, { ...(action.outOfScope && { outOfScope: action.outOfScope }), ...(action.checks?.length && { checks: action.checks }), ...(action.unfinished && { unfinished: action.unfinished }), ...(warned.length && { outOfScope: warned }), ...(facts.length && { facts }) });
+        }
         case 'worktree': {
           const opened = await ctx.jobs.startStage(job.id, 'worktree');
           const branch = `${prefix}/${slug(job.title)}-${job.id.slice(0, 8)}`;
@@ -570,14 +581,11 @@ export default definePlugin({
           const wt = outputOf(lastOf(stages, 'worktree')!);
           const reviewed = outputOf(lastOf(stages, 'docs')!);
           const opened = await ctx.jobs.startStage(job.id, 'pr');
-          const warned = [...new Set(stages.flatMap((st) => outputOf(st).scopeWarning ?? []))];
           const body = [
             job.body ? `## Task\n\n${job.body}` : `## Task\n\n${job.title}`,
             `## Plan\n\n${clip(textOf(stages, 'plan'), 3000)}`,
             `## Approved scope\n\n${scopeLines(scopeOf(stages))}`,
-            ...(warned.length
-              ? [`## Files outside the approved scope\n\nscopeMode is "warn", so these were committed anyway. Check each one:\n\n${warned.map((f) => `- ${f}`).join('\n')}`]
-              : []),
+            ...warnedSection(stages),
             `## Independent review\n\n${clip(textOf(stages, 'review'), 3000)}`,
             ...evidenceSection(stages),
             `Opened by Bulig, job ${job.id}.`,
@@ -601,6 +609,7 @@ export default definePlugin({
             job.body ? `## Task\n\n${job.body}` : `## Task\n\n${job.title}`,
             `## Plan\n\n${clip(textOf(stages, 'plan'), 3000)}`,
             `## Approved scope\n\n${scopeLines(scopeOf(stages))}`,
+            ...warnedSection(stages),
             ...evidenceSection(stages),
             `Opened by Bulig, job ${job.id}.`,
           ].join('\n\n');

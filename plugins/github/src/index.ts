@@ -773,7 +773,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (view.headRefOid !== reviewed) {
             throw new StepError(`the PR head is ${short(view.headRefOid)} but the reviewed commit is ${short(reviewed)}`);
           }
-          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...(screenNote && { screen: screenNote }) }, event.jobId);
+          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }) }, event.jobId);
         } catch (err) {
           const refused = (err as { screen?: ScreenNote }).screen;
           ctx.emit('pr.failed', { error: message(err), ...(refused && { screen: refused }) }, event.jobId);

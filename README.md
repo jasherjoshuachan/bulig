@@ -291,7 +291,7 @@ The reviewer fails a change when it has shown that the change breaks something t
 
 ### When a job runs out of build attempts
 
-With `handOverUnfinished` on `pipeline-dev`, a job whose tests or review still fail after `maxBuildAttempts` does not throw its work away: the last commit is pushed and a draft PR titled `[not ready] ...` opens, with what is still wrong at the top ([ADR 0023](docs/adr/0023-hand-over-unfinished-work.md)). The job still ends failed, the message carries the link, and Bulig never merges it. A private repository on a free GitHub plan has no draft PRs, so there it opens as a normal PR with the same title. Files outside the approved scope are never handed over. Default `false`; the example configs turn it on.
+With `handOverUnfinished` on `pipeline-dev`, a job whose tests or review still fail after `maxBuildAttempts` does not throw its work away: the last commit is pushed and a draft PR titled `[not ready] ...` opens, with what is still wrong at the top ([ADR 0023](docs/adr/0023-hand-over-unfinished-work.md)). The job still ends failed, the message carries the link, and Bulig never merges it. A private repository on a free GitHub plan has no draft PRs, so there it opens as a normal PR with the same title. Work refused for files outside the approved scope is never handed over; with `scopeMode: "warn"` such files were committed, so they go out and are listed, in the PR and in the message. The message also names any credential-shaped text the screens flagged. Default `false`; the example configs turn it on.
 
 ### Base sync and checks before the merge card
 

@@ -24,6 +24,10 @@ const run = (f: ReturnType<typeof failed>, others: Job[] = []) => {
 };
 
 describe('signatureOf: why a job failed, from a closed list', () => {
+  it('a failed hand-over does not hide why the job failed (ADR 0023)', () => {
+    expect(nameOf(signatureOf([st('review', { verdict: 'FAIL' }), st('handover', { error: 'no route to host' })])!)).toBe('review:rejected');
+  });
+
   it.each<[string, Stage, string | undefined]>([
     ['a FAIL verdict', st('test', { verdict: 'FAIL', result: 'x' }), 'test:rejected'],
     ['files out of scope', st('docs', { outOfScope: ['a'] }), 'docs:out-of-scope'],

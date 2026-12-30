@@ -400,9 +400,9 @@ describe('progress', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 't' });
-    b.d.ctx.emit('pipeline.failed', { reason: 'review failed twice', unfinished: 'https://example.test/pull/1' }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: 'review failed twice', unfinished: 'https://example.test/pull/1', facts: ['SCREEN: jwt'] }, job.id);
     await until(() => fake.texts().length === 1, 'line');
-    expect(fake.texts()[0]).toContain('job failed: review failed twice\nThe work so far, NOT ready to merge: https://example.test/pull/1');
+    expect(fake.texts()[0]).toContain('job failed: review failed twice\nThe work so far, NOT ready to merge: https://example.test/pull/1\nSCREEN: jwt');
   });
 
   it('names the out-of-scope files when a job fails because of them', async () => {

@@ -168,6 +168,14 @@ export class StageNotClaimedError extends Error {
   }
 }
 
+/** The call asked for something the record cannot do: a job or stage that is not there, or a value that is not JSON. Asking again gives the same answer. */
+export class StoreInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoreInputError';
+  }
+}
+
 /** An event with this id is already in the log. */
 export class DuplicateEventError extends Error {
   constructor(

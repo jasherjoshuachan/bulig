@@ -569,7 +569,7 @@ describePg('PostgresStore', () => {
     it('a write held up past the deadline is rolled back, and the next task waits for it instead of overtaking it', async () => {
       const { db, store } = await setup();
       const { plugin, box } = probe();
-      const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: DEADLINE, storeBrokenMs: 60_000 });
+      const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: DEADLINE, storeBrokenMs: 60_000, storeRetryMs: 0 });
       await k.start();
 
       const lock = await holdLock(db.url, 'plugin_state');
@@ -606,6 +606,7 @@ describePg('PostgresStore', () => {
         store,
         storeTimeoutMs: DEADLINE,
         storeBrokenMs: DEADLINE + 500,
+        storeRetryMs: 0,
         logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) },
       });
       await k.start();

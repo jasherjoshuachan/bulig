@@ -5,6 +5,7 @@ export {
   LeaseLostError,
   StageClaimedError,
   StageNotClaimedError,
+  StoreInputError,
   StoreFatalError,
   type Store,
   type StoreTx,

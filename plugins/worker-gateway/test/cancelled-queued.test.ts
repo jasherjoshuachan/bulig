@@ -157,7 +157,7 @@ for (const adapter of ADAPTERS) {
     });
 
     it('is closed when the read made for a claim fails and the cancel landed during it (order forced)', async () => {
-      const r = await rig({ gateway: { claimWaitMs: 10_000 } });
+      const r = await rig({ gateway: { claimWaitMs: 10_000 }, kernel: { storeRetryMs: 0 } });
       const { job, cwd } = await r.newJob('cancelled as the read was lost');
       await r.driver.ask(job, cwd, 'plan');
       await r.settled();
@@ -191,7 +191,7 @@ for (const adapter of ADAPTERS) {
         },
       });
       const driver = makeDriver();
-      const { k, url } = await bootGateway(store, { plugins: [driver.plugin], gateway: { claimWaitMs: 200 } });
+      const { k, url } = await bootGateway(store, { plugins: [driver.plugin], gateway: { claimWaitMs: 200 }, kernel: { storeRetryMs: 0 } });
       const job = await k.jobs.create({ repo: world.repo, title: 'a write is lost' });
       await driver.ask(job, addWorktree(world.repo, job.id), 'plan');
       await k.bus.idle();

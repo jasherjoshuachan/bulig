@@ -101,7 +101,7 @@ export interface Booted {
 export async function boot(
   fake: FakeTelegram,
   over: Partial<TelegramConfig> = {},
-  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean; extra?: Plugin[]; extraGrants?: Record<string, string[]> } = {},
+  opts: TelegramChannelOptions & { dbPath?: string; grants?: boolean; extra?: Plugin[]; extraGrants?: Record<string, string[]>; storeRetryMs?: number } = {},
 ): Promise<Booted> {
   const d = driver();
   const warnings: string[] = [];
@@ -110,6 +110,7 @@ export async function boot(
   const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }), ...(opts.cancelWaitMs !== undefined && { cancelWaitMs: opts.cancelWaitMs }), ...(opts.screen !== undefined && { screen: opts.screen }) });
   const kernel = createKernel({
     dbPath,
+    ...(opts.storeRetryMs !== undefined && { storeRetryMs: opts.storeRetryMs }),
     plugins: [d.plugin, plugin, ...(opts.extra ?? [])],
     enabled: ['driver', 'channel-telegram', ...(opts.extra ?? []).map((p) => p.manifest.name)],
     grants: opts.grants === false ? {} : { 'channel-telegram': ['channel.send:telegram', 'approval.grant'], driver: ['jobs.write'], ...opts.extraGrants },

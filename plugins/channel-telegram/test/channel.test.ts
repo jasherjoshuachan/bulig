@@ -1223,7 +1223,8 @@ describe('/retry does not start a second job for the same one', () => {
   const failedJob = async (title = 'Add multiply', now?: () => number) => {
     const fake = await startFake();
     const repo = tempDir();
-    const b = await boot(fake, { repos: { app: repo }, allowedChatIds: [CHAT, 5151] }, now ? { now } : {});
+    // No second try of a store call: most of these tests are about what /retry does once a call has failed for good.
+    const b = await boot(fake, { repos: { app: repo }, allowedChatIds: [CHAT, 5151] }, { ...(now && { now }), storeRetryMs: 0 });
     const old = await b.d.ctx.jobs.create({ repo, title });
     await b.d.ctx.jobs.setStatus(old.id, 'failed');
     return { fake, repo, b, old };

@@ -62,7 +62,7 @@ export interface RemoteWorkerOptions {
   env?: NodeJS.ProcessEnv | undefined;
   /**
    * A stage is given up on (Claude is stopped, nothing is sent) when the kernel has not answered a heartbeat for this long. Default: the kernel's own
-   * limit, sent with each stage (`heartbeatTimeoutMs`), so both sides give up at the same time; 30000 with a kernel that does not say.
+   * limit, sent with each stage (`heartbeatTimeoutMs`); 30000 with a kernel that does not say. It is checked when a heartbeat fails, so a little later.
    */
   lossMs?: number | undefined;
   /** Largest patch a stage may send back, if smaller than what the kernel allows (it says so with each stage). Default: the kernel's. */

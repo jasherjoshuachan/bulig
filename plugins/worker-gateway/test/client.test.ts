@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { assertSafeKernelUrl, type RemoteWorkerOptions, startRemoteWorker } from '../src/client.ts';
 import { applyPatch, collectChanges, prepareWorkspace, removeWorkspace, resolveBase, WorkspaceError } from '../src/workspace.ts';
@@ -431,6 +431,34 @@ describe('the worker, against a kernel that is just a script', () => {
         await waitFor(() => worker.running() === 0, 20_000, 'the worker to give the stage up');
         expect(k.results).toEqual([]);
       } finally {
+        await worker.stop();
+      }
+    }, 120_000);
+
+    it('keeps the stage past the 30 s default when the kernel sent a longer limit, and gives it up past that limit', async () => {
+      const w = makeWorld();
+      const marks = join(tmp(), 'marks');
+      writeFileSync(marks, '');
+      let missed = 0;
+      const k = kernel({ ...stage(w), heartbeatTimeoutMs: 120_000 }, () => (readFileSync(marks, 'utf8').includes('build') ? (missed++, 500) : 200));
+      const worker = make(w, k, '600000', marks, { lossMs: undefined });
+      const real = Date.now;
+      let ahead = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead);
+      const misses = async (n: number) => {
+        const from = missed;
+        await waitFor(() => missed >= from + n || worker.running() === 0, 20_000, 'more unanswered heartbeats');
+      };
+      try {
+        await waitFor(() => missed > 0, 60_000, 'Claude to start');
+        ahead = 45_000; // the machine froze for 45 s
+        await misses(4);
+        expect(worker.running()).toBe(1);
+        ahead = 130_000;
+        await waitFor(() => worker.running() === 0, 20_000, 'the worker to give the stage up');
+        expect(k.results).toEqual([]);
+      } finally {
+        clock.mockRestore();
         await worker.stop();
       }
     }, 120_000);

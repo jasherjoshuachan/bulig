@@ -4,11 +4,12 @@ import { StoreBrokenError, StoreClosedError } from './queue.ts';
 import { DuplicateEventError, LeaseHeldError, LeaseLostError, StageClaimedError, StageNotClaimedError, StoreFatalError, StoreInputError } from './store.ts';
 
 /**
- * How long a plugin's store call is tried again after its first failure (ADR 0027). It must outlast a heartbeat of the lease (10 s) with
- * room to spare: a store that is away over a heartbeat ends the kernel, because a failed renewal is not retried (ADR 0010), and the next
- * start picks up what is left. A window shorter than that leaves outages that neither the tries nor a restart covers.
+ * How long a plugin's store call is tried again after its first failure (ADR 0027), for a lease renewed every `heartbeatMs`. A store that
+ * is away long enough ends the kernel, because a failed renewal is not retried (ADR 0010), and the next start picks up what is left. The
+ * tries must last until then, or an outage in between is covered by neither. That can take two heartbeats: one until a renewal starts
+ * inside the outage, and one until a renewal that never answers counts as failed. The rest is room to spare.
  */
-export const STORE_RETRY_MS = 15_000;
+export const storeRetryWindow = (heartbeatMs: number): number => heartbeatMs * 2 + 5_000;
 const FIRST_WAITS = [50, 200, 750];
 const WAIT = 1500;
 

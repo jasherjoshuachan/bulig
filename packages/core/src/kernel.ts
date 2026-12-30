@@ -5,7 +5,7 @@ import { Bus, ReplayDivergedError, ReplayedError, derivedEventId, type Cause } f
 import { DEFAULT_EVENT_CAPABILITIES } from './capabilities.ts';
 import { buildContext, selectPlugins, type JobsTx, type KernelJobs, type LoadedPlugin } from './loader.ts';
 import { StoreBrokenError, StoreQueue, type QueueTx } from './queue.ts';
-import { STORE_RETRY_MS } from './retry.ts';
+import { storeRetryWindow } from './retry.ts';
 import { SqliteStore } from './sqlite-store.ts';
 import { LeaseHeldError, LeaseLostError, type Store } from './store.ts';
 
@@ -22,8 +22,8 @@ export interface KernelOptions {
    */
   storeBrokenMs?: number;
   /**
-   * How long a store call a plugin makes is tried again after it fails (ADR 0027). Default 15000, which outlasts a heartbeat of the
-   * lease. 0: never, so the caller hears the first failure.
+   * How long a store call a plugin makes is tried again after it fails (ADR 0027). Default two heartbeats of
+   * the lease and 5 seconds, so 25000 unless leaseHeartbeatMs is set. 0: never, so the caller hears the first failure.
    */
   storeRetryMs?: number;
   /**
@@ -274,7 +274,7 @@ export function createKernel(options: KernelOptions) {
           delete: (p: string, k: string) => queue.run('state delete', (tx) => tx.deleteState(p, k)),
         },
         logger,
-        retryMs: options.storeRetryMs ?? STORE_RETRY_MS,
+        retryMs: options.storeRetryMs ?? storeRetryWindow(heartbeatMs),
       };
       // Before any plugin runs: nothing may be changed in the record until this kernel holds the lease.
       generation = await takeLease();

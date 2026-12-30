@@ -537,6 +537,7 @@ The kernel holds its executor lease for 30 s and renews it every 10 s. On a virt
 - The rule does not change: a kernel that cannot show it holds the lease stops writing at once.
 - The price: after a crash (not a clean stop) the next kernel waits up to `ttlMs` before it starts work, and the watchdog sees a dead kernel that much later. So after a crash, wait `ttlMs` before a release: until the old lease runs out, `health.sh` finds no renewal and fails, and the check after a rollback can fail the same way.
 - A freeze that lands in the middle of a renewal can still lose the lease, if it is longer than `heartbeatMs`.
+- A plugin's failed store call is tried again for two heartbeats and 5 seconds (ADR 0027), so a slower beat also means a job waits longer before it fails on a store that stays away.
 - `health.sh` waits up to 66 s for a renewal, so it takes longer with a slow beat.
 - To undo it, take both out and restart. A release from before `lease` ignores that key.
 

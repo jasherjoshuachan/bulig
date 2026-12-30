@@ -68,6 +68,10 @@ describe('prompt templates and data blocks', () => {
     expect(review.trimEnd()).toMatch(/VERDICT: PASS\nVERDICT: FAIL$/);
   });
 
+  it('the judges are told to describe a secret-shaped input, since the screen refuses a reply that holds one', () => {
+    for (const name of ['review', 'test']) expect(templateOf(name), name).toMatch(/Never put a secret, a token, or an encoded form of one in your reply/);
+  });
+
   it('the rule is in the ADR words, with no em dash', () => {
     expect(DATA_RULE).not.toMatch(/—/);
     expect(DATA_RULE).toMatch(/^Some text below is inside a data block/);

@@ -36,6 +36,8 @@ How to decide:
 
 On a FAIL, your review goes back to the builder. List every fault you found, not only the first, each with the smallest input that shows it.
 
+Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe the input instead: name the constant, the length, the break point, and what was left over.
+
 End with a final line that is exactly one of:
 
 VERDICT: PASS

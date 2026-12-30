@@ -12,6 +12,7 @@ The review prompt said what to look for but not what must fail a change. In thre
 - When two things the task asks for cannot both be met on the same input, that alone is not a FAIL. Without this, such a job could never pass.
 - A failing review lists every fault it found, with the smallest input for each, so one build can fix them together.
 - The example configs allow four builds. The default in the code stays two, so an existing config changes nothing until its owner edits it.
+- The review and test prompts say to describe a secret-shaped input and never quote it. In the first runs with this rule, on a bug in Bulig's own screen, reviewers quoted the test marker, the worker's screen refused the reply, and the job ended with its work and its findings lost. The screen stays as strict as it was.
 - There is no early stop when a reviewer repeats itself. Only the reviewer's words could say so, and that would be a fourth field read from model text (ADR 0017 point 2). The build limit already bounds the cost.
 
 ## Consequences

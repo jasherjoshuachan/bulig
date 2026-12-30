@@ -20,7 +20,8 @@ export { parseEyes, eyesFor, repoPath, MIN_POLL_MS, MAX_EYES_CHECKS, type EyesRe
 export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMode, parseRecallRecord, type RecallItem, type RecallMode, type RecallRecord } from './recall.ts';
 
 export interface PipelineConfig {
-  models?: { strong?: string; standard?: string };
+  /** `strong` plans, checks the plan and reviews; `standard` tests and writes docs; `build` builds, and is `standard` when not set. */
+  models?: { strong?: string; standard?: string; build?: string };
   /** Most times the build stage may run for one job. Default 2. */
   maxBuildAttempts?: number;
   /**
@@ -188,6 +189,7 @@ export default definePlugin({
     const cfg = ctx.config as PipelineConfig;
     const strong = cfg.models?.strong ?? 'opus';
     const standard = cfg.models?.standard ?? 'sonnet';
+    const builder = cfg.models?.build ?? standard;
     const maxBuilds = cfg.maxBuildAttempts ?? 2;
     const skipCritiqueUpTo = cfg.skipCritiqueUpTo ?? 0;
     if (!Number.isInteger(skipCritiqueUpTo) || skipCritiqueUpTo < 0) throw new Error(`pipeline-dev: skipCritiqueUpTo must be a whole number, 0 or more, not ${JSON.stringify(skipCritiqueUpTo)}`);
@@ -561,7 +563,7 @@ export default definePlugin({
               // The attempt this request is for (ADR 0010). A worker that finds it is no longer the running one does nothing.
               stageId: opened.id,
               prompt,
-              model: STRONG.has(name) ? strong : standard,
+              model: STRONG.has(name) ? strong : name === 'build' ? builder : standard,
               mode: READONLY.has(name) ? 'readonly' : 'edit',
               cwd: String(wt.cwd),
               // On the record with the request, so results can be told apart by wording. No worker reads it.

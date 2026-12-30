@@ -67,6 +67,7 @@
     "pipeline-dev": {
       "models": {
         "strong": "opus",
+        "build": "opus",
         "standard": "sonnet"
       },
       "maxBuildAttempts": 4,

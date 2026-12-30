@@ -11,9 +11,10 @@ Read the code you need. Open files with the Read tool, not `cat`, `head` or `sed
 
 1. The files you will add or change, and what changes in each.
 2. The tests that prove it works, and where they go.
-3. Anything that could go wrong or that you are unsure about.
+3. The cases that decide whether the change is right. Go through the task sentence by sentence, and for each promise in it list the paths through the code, inputs and moments where a quick fix would still break it: every place that does the same thing, not only the one in the report; a failure at each step and right after it; a restart between two steps; two things at once; the ordinary ways someone would write the input. One line each, named closely enough to become a test. This list is what the builder tests and the reviewer checks.
+4. Anything you are unsure about.
 
-Keep it under 400 words, and under 150 when the change is small and the task is clear. Plain language. Do not write the code yet.
+Keep it under 400 words, and under 150 when the change is small and the task is clear. The list of cases does not count towards that. Plain language. Do not write the code yet.
 
 Your reply is the plan. Write all of it, the scope block included, in the reply text itself. Nothing else is read: not a plan file, not any other file. Do not write a plan file, and do not wait for ExitPlanMode or for approval inside this session; the plan is approved after your reply.
 

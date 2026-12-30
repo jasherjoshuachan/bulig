@@ -1,6 +1,6 @@
 import type { Job, Stage } from '@bulig/plugin-sdk';
 import { SCOPE_BLOCK_EXAMPLE, SCOPE_BLOCK_IN_REPLY, SCOPE_BLOCK_RULE } from '@bulig/scope';
-import { isDraftTitle } from '@bulig/text';
+import { clipText, isDraftTitle } from '@bulig/text';
 import type { RecallRecord } from './recall.ts';
 
 // Defined in @bulig/text so the channel that shows a verdict reads it with the same parser that decides on it.
@@ -171,6 +171,23 @@ export function isSmallPlan(plan: Stage | undefined, upTo: number): boolean {
   return Array.isArray(scope) && scope.length > 0 && scope.length <= upTo && scope.every((p) => typeof p === 'string' && !/[*?]/.test(p) && !p.endsWith('/'));
 }
 
+/** How many earlier rejections a rebuild is shown, and how much of each. */
+const MAX_EARLIER = 3;
+const MAX_EARLIER_CHARS = 4000;
+
+/** What earlier test and review stages rejected before `s`, newest first. A rebuild starts with no memory, so without this it can bring an old fault back. */
+function earlierRejections(live: Stage[], s: Stage): string {
+  const texts = live
+    .slice(0, live.indexOf(s))
+    .filter((x) => (x.name === 'test' || x.name === 'review') && x.status === 'failed')
+    .flatMap((x) => {
+      const text = outputOf(x).result?.trim();
+      return text ? [`The ${x.name} stage, on an earlier build:\n\n${text.length > MAX_EARLIER_CHARS ? `${clipText(text, MAX_EARLIER_CHARS)}\n[cut]` : text}`] : [];
+    });
+  if (!texts.length) return '';
+  return `\n\nEarlier builds were rejected for the faults below. They were worked on since. Do not bring them back:\n\n${texts.reverse().slice(0, MAX_EARLIER).join('\n\n')}`;
+}
+
 /**
  * Work out what should happen next from a job's recorded stages alone. It reads no memory and no
  * events, so a fresh process can call it after a restart and land on the same answer.
@@ -288,7 +305,7 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
         const url = sent.status === 'passed' ? outputOf(sent).url : undefined;
         return { kind: 'fail', reason, ...(typeof url === 'string' && url && { unfinished: url }) };
       }
-      return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${why}` };
+      return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${why}${earlierRejections(live, s)}` };
     }
     return undefined;
   };

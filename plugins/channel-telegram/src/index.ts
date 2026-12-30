@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, isBlank, parseVerdict } from '@bulig/text';
+import { clipText, isBlank, isDraftTitle, parseVerdict } from '@bulig/text';
 import { buildCard, buildPost, chunkLines } from './card.ts';
 
 export { chunkLines };
@@ -571,8 +571,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         later(async () => {
           for (const chat_id of chats) await api.call('sendMessage', { chat_id, text: shown(text), ...extra });
         });
-      const sayJob = (jobId: string | undefined, text: string, extra: Record<string, unknown> = {}) =>
+      const sayJob = (jobId: string | undefined, line: string | (() => Promise<string>), extra: Record<string, unknown> = {}) =>
         later(async () => {
+          const text = typeof line === 'string' ? line : await line();
           for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: shown(text, jobId), ...extra });
         });
 
@@ -582,6 +583,16 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
 
       // ----- what Bulig tells you -----
+
+      /** A draft job (ADR 0019) that ended at its open PR. "job done" would read as merged. A record that cannot be read counts as no. */
+      const endedAsDraft = async (jobId: string): Promise<boolean> => {
+        try {
+          const job = await ctx.jobs.get(jobId);
+          return !!job && isDraftTitle(job.title) && (await ctx.jobs.stages(jobId)).some((s) => s.name === 'pr' && s.status === 'passed');
+        } catch {
+          return false;
+        }
+      };
 
       // The memory plugin's answer to a /remember or /forget sent from here. Answers with no ref, or one this run did not send
       // (lessons written at job end, another channel's notes), are not ours and are ignored, and so is any answer not from memory.
@@ -610,7 +621,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (e.type === 'kernel.started') return queueResend();
           if (e.type === 'approval.requested') return askForApproval(e);
           const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
-          if (line) sayJob(e.jobId, line);
+          if (!line) return;
+          const ended = e.type === 'job.status' && (e.payload as { to?: string } | null)?.to === 'done' && e.jobId;
+          sayJob(e.jobId, ended ? async () => ((await endedAsDraft(ended)) ? `[${short(ended)}] draft finished: its PR is open, and merging it is up to you` : line) : line);
         });
       }
 

@@ -387,6 +387,23 @@ describe('progress', () => {
     ]);
   });
 
+  it('says a draft ended at its open PR, and says job done for any other job', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const lines: string[] = [];
+    const end = async (title: string, stage?: string) => {
+      const job = await b.d.ctx.jobs.create({ repo: '/r', title });
+      if (stage) await b.d.ctx.jobs.finishStage((await b.d.ctx.jobs.startStage(job.id, stage)).id, 'passed', {});
+      await b.d.ctx.jobs.setStatus(job.id, 'done');
+      return `[${job.id.slice(0, 8)}]`;
+    };
+    lines.push(`${await end('[draft] Fix the thing', 'pr')} draft finished: its PR is open, and merging it is up to you`);
+    lines.push(`${await end('Fix the thing', 'pr')} job done`);
+    lines.push(`${await end('[draft] A pack job that opens no PR')} job done`);
+    await until(() => fake.texts().length === 3, 'three lines');
+    expect(fake.texts()).toEqual(lines);
+  });
+
   it('reports a failed pipeline', async () => {
     const fake = await startFake();
     const b = await boot(fake);

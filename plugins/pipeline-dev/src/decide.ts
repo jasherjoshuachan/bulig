@@ -171,6 +171,10 @@ export function isSmallPlan(plan: Stage | undefined, upTo: number): boolean {
   return Array.isArray(scope) && scope.length > 0 && scope.length <= upTo && scope.every((p) => typeof p === 'string' && !/[*?]/.test(p) && !p.endsWith('/'));
 }
 
+/** How much of one stage's text goes into a prompt. */
+export const MAX_PROMPT_TEXT = 12_000;
+export const clip = (s: string, n = MAX_PROMPT_TEXT) => (s.length > n ? `${clipText(s, n)}\n[cut: ${s.length - n} more characters]` : s);
+
 /** How many earlier rejections a rebuild is shown, and how much of each. */
 const MAX_EARLIER = 3;
 const MAX_EARLIER_CHARS = 4000;
@@ -182,7 +186,7 @@ function earlierRejections(live: Stage[], s: Stage): string {
     .filter((x) => (x.name === 'test' || x.name === 'review') && x.status === 'failed')
     .flatMap((x) => {
       const text = outputOf(x).result?.trim();
-      return text ? [`The ${x.name} stage, on an earlier build:\n\n${text.length > MAX_EARLIER_CHARS ? `${clipText(text, MAX_EARLIER_CHARS)}\n[cut]` : text}`] : [];
+      return text ? [`The ${x.name} stage, on an earlier build:\n\n${clip(text, MAX_EARLIER_CHARS)}`] : [];
     });
   if (!texts.length) return '';
   return `\n\nEarlier builds were rejected for the faults below. They were worked on since. Do not bring them back:\n\n${texts.reverse().slice(0, MAX_EARLIER).join('\n\n')}`;
@@ -305,7 +309,7 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
         const url = sent.status === 'passed' ? outputOf(sent).url : undefined;
         return { kind: 'fail', reason, ...(typeof url === 'string' && url && { unfinished: url }) };
       }
-      return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${why}${earlierRejections(live, s)}` };
+      return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${clip(why)}${earlierRejections(live, s)}` };
     }
     return undefined;
   };

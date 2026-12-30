@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { MAX_SCOPE_ENTRIES, matchesScope, parseScopeBlock } from '@bulig/scope';
-import { approvedScope, CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
+import { approvedScope, CLAUDE_STAGES, clip, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { LIMITS_RULE, renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
@@ -101,11 +101,11 @@ const idleWhileRunning = (name: string) => name.startsWith('approve-') || name =
 const EYES_STAGES = new Set(['deploy', 'live', 'approve-revert', 'revert']);
 const SHA40 = /^[0-9a-f]{40}$/;
 const STRONG = new Set<ClaudeStage>(['plan', 'critique', 'review']);
-const MAX_PROMPT_TEXT = 12_000;
+/** Feedback holds one whole rejection and three earlier ones, which decide() has each cut to size, so it gets more room (ADR 0028). */
+const MAX_FEEDBACK = 30_000;
 /** The most files one job may ask for after its plan was approved (ADR 0026). */
 const MAX_EXTRA_FILES = 5;
 
-const clip = (s: string, n = MAX_PROMPT_TEXT) => (s.length > n ? `${clipText(s, n)}\n[cut: ${s.length - n} more characters]` : s);
 /** One line, no hidden characters, cut at n. */
 const shortLine = (s: string, n: number) => clipText(s.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]+/g, ' ').replace(/\s+/g, ' ').trim(), n);
 /** The strings in a list, as short lines: at most `max` of them, each cut at n. */
@@ -550,7 +550,7 @@ export default definePlugin({
             plan: clip(textOf(stages, 'plan')),
             critique: lastOf(stages, 'critique') ? clip(textOf(stages, 'critique')) : '(no notes: this small plan went to the person without a separate check)',
             base: String(outputOf(lastOf(stages, 'docs') ?? ({ output: null } as Stage)).base ?? ''),
-            feedback: action.feedback ? clip(action.feedback) : '',
+            feedback: action.feedback ? clip(action.feedback, MAX_FEEDBACK) : '',
             notes: notes ? `\n${notes}\n` : '',
             limits: name === 'review' && mayList(stages) ? LIMITS_RULE : '',
           }, tried && experiment!.prompts[tried.arm]);
@@ -597,8 +597,9 @@ export default definePlugin({
           } else if (action.which === 'plan') {
             // `summary` is all model text (the plan, the critique, the evidence lines made from what they said). `facts` is Bulig's own: built
             // from stored fields, never from model text. The channels put the summary in a marked block and the facts after it (ADR 0017 point 4).
+            // The critique goes first: a channel cuts the end of a long card, and an objection must not be what is lost.
             const checked = lastOf(stages, 'critique') !== undefined;
-            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `PLAN\n${textOf(stages, 'plan')}${checked ? `\n\nCRITIQUE\n${textOf(stages, 'critique')}` : ''}`);
+            const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `${checked ? `CRITIQUE\n${clip(textOf(stages, 'critique'), 2500)}\n\n` : ''}PLAN\n${textOf(stages, 'plan')}`);
             await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screenFacts(stages, ['plan', 'critique'])] }, job.id);
             await markAsked(job.id, asked.id);
           } else if (action.which === 'revert') {

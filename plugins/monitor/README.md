@@ -6,7 +6,7 @@ it also lists jobs that have been stuck for a day and repos that keep failing th
 retry, no revert. `bulig serve` ships it off: add `monitor` to `enabled` and grant it `net.http` (see the root README,
 [Monitors](../../README.md#monitors-opt-in-serve-only)). One-off commands (`run`, `approve`, `deny`, `resume`) never load it.
 channel-telegram posts each `monitor.changed` to every allowed chat, in one line, and only when the event comes from this plugin.
-No channel posts the daily `monitor.stale` and `monitor.loop` yet: today they reach only the event log.
+It posts the daily `monitor.stale` and `monitor.loop` the same way: their `summary`, in one line.
 
 ## Checks
 

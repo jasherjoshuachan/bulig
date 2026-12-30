@@ -11,11 +11,11 @@ import { buildCard, buildPost, chunkLines } from './card.ts';
 export { chunkLines };
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
-import { MONITOR_EVENT, MONITOR_PLUGIN, monitorLine } from './monitor.ts';
+import { MONITOR_EVENT, MONITOR_PLUGIN, MONITOR_REPORTS, monitorLine, monitorReportLine } from './monitor.ts';
 
 export { TelegramApi, TelegramError } from './api.ts';
 export { sendControl, type ControlReply, type ControlRequest } from './control.ts';
-export { monitorLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
+export { monitorLine, monitorReportLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
 
 /** The credential value that means "no token was installed" (the unit's SetCredential= default). */
 const NO_TOKEN = 'none';
@@ -452,7 +452,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -612,7 +612,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
       }
 
-      // Subscribed last: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
+      // Subscribed after the rest: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
       // A plugin's own text (ADR 0021). Unlike other news it never goes to every chat: with no chat on record it is dropped. The whole text
       // is blanked before it is split, so a held value cannot be cut in two by a message's end, and each message is screened again.
       ctx.on(POST_EVENT, (e) => {
@@ -634,6 +634,16 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           }
         });
       });
+
+      // The monitor's daily reports (ADR 0016 point 8), believed only from the monitor plugin. After the posts above for the reason given there.
+      for (const type of MONITOR_REPORTS) {
+        ctx.on(type, (e) => {
+          if (e.source !== MONITOR_PLUGIN) return;
+          const line = monitorReportLine(blankAll(e.payload, e.jobId));
+          if (line) say(allowed, line);
+          else ctx.log.warn(`channel-telegram: a ${type} event had no summary, so it was not posted`);
+        });
+      }
 
       function askForApproval(e: BuligEvent): void {
         const p = (e.payload ?? {}) as Record<string, unknown>;

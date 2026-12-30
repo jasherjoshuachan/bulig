@@ -323,7 +323,7 @@ To try another wording for the plan, build or docs stage ([ADR 0020](docs/adr/00
 
 ### Monitors (opt-in, serve only)
 
-The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. Once a day it also lists jobs stuck for 24 hours and repos that failed the same task three times in a row (point 8); no channel posts those two yet. It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.
+The [monitor plugin](plugins/monitor/README.md) runs checks on its own timer and says when one changes state: a site stops answering as expected, a running job goes quiet, or stages start failing ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md), point 7). It reports and never acts. Once a day it also lists jobs stuck for 24 hours and repos that failed the same task three times in a row (point 8). It ships off. To turn it on, add `monitor` to `enabled`, grant it `net.http` when any check is an HTTP check, and list the checks under `pluginConfig.monitor.checks` (see `bulig.config.example.json`; the plugin README has every field and default). A config with a mistake in it stops the start.
 
 | Plugin | Loaded by | What it needs |
 |---|---|---|
@@ -385,6 +385,7 @@ The bot also posts without being asked:
 | Post | When |
 |---|---|
 | `monitor: site ALERT (was ok): answered 503, expected 200` | A [monitor](#monitors-opt-in-serve-only) check changed state (`OK`, `ALERT` or `UNKNOWN`; `first check` for a check's first state that is not ok). It goes to every chat in `allowedChatIds`, in one line of at most 400 characters. Only events from the plugin named `monitor` are posted. |
+| `monitor: 2 jobs with no event for 24 hours or more: ...` or `monitor: 3 failed jobs in a row on repo shop, ...` | The monitor's daily look found stuck jobs, or a repo that keeps failing the same task. A day with nothing to report is silent. Same chats and same rule as above. Nothing is cancelled or paused. |
 
 When a job needs you, the bot sends the plan or the PR with **Approve** and **Deny** buttons. Tapping one edits the message to show the decision. A button for an approval that is no longer open answers "expired" and does nothing. Each card names its own question, so a card left in another chat cannot answer a later question of the same kind (after a refused merge, only the new card can approve the retry), and a card sent before Bulig named its questions is always expired ([ADR 0008](docs/adr/0008-approval-names-its-stage.md)). A job id can be shortened to any unique start of it.
 

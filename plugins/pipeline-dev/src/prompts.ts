@@ -30,6 +30,21 @@ export const DATA_SLOTS: Readonly<Record<string, FenceKind>> = {
  */
 export const AT_NOTE = `Every at sign in this prompt is written as the full-width ${AT_STAND_IN}, so that the tool you run in does not open it as a file. Read ${AT_STAND_IN} as an ordinary at sign, and write the ordinary one in any path, package name or code.`;
 
+/**
+ * What the review prompt adds from build `limitsFromBuild` on (ADR 0025). It narrows the rule above it for one kind of fault only: rare
+ * and harmless. It fills the `{{limits}}` slot, and is Bulig's own text.
+ */
+export const LIMITS_RULE = `
+This change has already been sent back and rebuilt, so one kind of fault no longer fails it: one that is both rare and harmless. This overrides the first two rules above for that kind of fault, and nothing else.
+
+- Rare: someone using the change the way the task describes would not run into it. An input, name or case the task mentions is never rare.
+- Harmless: when it happens, nothing is lost, damaged, exposed or wrongly allowed, the person can see it or carry on, and nothing that worked before the change breaks in normal use.
+- Never harmless, however rare: a secret or private data left readable, data lost or changed, a safety or permission check that lets through what it must stop, a crash or a hang that takes other work down with it.
+- When you are not sure that a fault is both, FAIL.
+
+If only such faults are left, PASS, and start your reply with the heading \`KNOWN LIMITS\` and a list of all of them, each with the smallest input that shows it and what happens. A person reads that list before they merge. Do not leave one out or soften it.
+`;
+
 /** The line above the review feedback of a retry. The feedback itself goes inside a `review` block. */
 const RETRY_INTRO = 'This is a retry. Fix these problems first:';
 

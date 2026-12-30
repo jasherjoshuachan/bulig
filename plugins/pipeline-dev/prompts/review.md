@@ -34,7 +34,7 @@ How to decide:
 - FAIL for a secret, debug output or a stray file left in, for an existing test removed, skipped or weakened when the task did not call for it, and for a change in behaviour the task neither asks for nor needs.
 - If two things the task asks for cannot both be met on the same input, no code can fix that. Say which two and why, and check that the change keeps the one whose loss does more harm. That alone is not a FAIL.
 - Anything else, such as wording, layout, or an improvement you would suggest, is minor. List it, and do not fail the change for it.
-
+{{limits}}
 On a FAIL, your review goes back to the builder. List every fault you found, not only the first, each with the smallest input that shows it.
 
 Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe the input instead: name the constant, the length, the break point, and what was left over.

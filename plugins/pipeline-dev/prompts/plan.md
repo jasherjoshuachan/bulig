@@ -25,7 +25,7 @@ SCOPE:
 
 Rules for the block:
 
-- Every file the work will create, edit or delete goes in it, test files included.
+- Every file the work will create, edit or delete goes in it, test files included. Search the tests for the behaviour you are changing, and list each test file whose expectations the change will alter: a file that is not listed cannot be fixed later.
 - Paths are relative to the repo root. No absolute paths, no `..`.
 - `*` matches inside one folder, `**` matches any number of folders, `?` matches one character. Nothing else is special.
 - Keep it tight. List the files or the narrow folders you need. A line that matches everything (`**` or `*`) is rejected.

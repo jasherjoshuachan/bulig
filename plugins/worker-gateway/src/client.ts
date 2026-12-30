@@ -60,7 +60,10 @@ export interface RemoteWorkerOptions {
   claudeToken?: string | undefined;
   /** The environment Claude's own is built from. Default process.env. Only the allowlist in the worker plugin reaches it. */
   env?: NodeJS.ProcessEnv | undefined;
-  /** A stage is given up on (Claude is stopped, nothing is sent) when the kernel has not answered a heartbeat for this long. Default 30000. */
+  /**
+   * A stage is given up on (Claude is stopped, nothing is sent) when the kernel has not answered a heartbeat for this long. Default: the kernel's own
+   * limit, sent with each stage (`heartbeatTimeoutMs`), so both sides give up at the same time; 30000 with a kernel that does not say.
+   */
   lossMs?: number | undefined;
   /** Largest patch a stage may send back, if smaller than what the kernel allows (it says so with each stage). Default: the kernel's. */
   maxPatchBytes?: number | undefined;
@@ -116,7 +119,6 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
   mkdirSync(opts.workdir, { recursive: true });
   const doFetch = opts.fetch ?? fetch;
   const log = opts.log ?? (() => {});
-  const lossMs = opts.lossMs ?? 30_000;
   const dropped = droppedSourcesWarning(opts.extraArgs);
   if (dropped) log(dropped);
     const retryMs = opts.retryMs ?? 1000;
@@ -160,6 +162,7 @@ export function startRemoteWorker(opts: RemoteWorkerOptions): RemoteWorker {
     let aborted: string | undefined;
     let current: ChildProcess | undefined;
     let lastOk = Date.now();
+    const lossMs = opts.lossMs ?? a.heartbeatTimeoutMs ?? 30_000;
     const abort = (why: string) => {
       if (aborted) return;
       aborted = why;

@@ -29,6 +29,8 @@ export interface Assignment {
   /** The lease generation the stage was claimed under. Sent back with every heartbeat and result. */
   generation: number;
   heartbeatMs: number;
+  /** How long the kernel lets this worker be silent before it takes the stage back. A kernel from before this field leaves it out. */
+  heartbeatTimeoutMs?: number;
   /** The largest patch the kernel will take back. A bigger one fails the stage, so the worker should not build it. */
   maxPatchBytes?: number;
   /** What to run: the same fields the in-process worker gets, minus the folder (the worker uses its own). */

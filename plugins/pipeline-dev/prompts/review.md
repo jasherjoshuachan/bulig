@@ -27,6 +27,15 @@ Check:
 
 Be specific. Name the file and the problem. Do not pass a change just because it looks tidy.
 
+How to decide:
+
+- FAIL when you have shown, by running it or by following the code, that the change breaks something the task details ask for. Rare input, a small effect, or a plan or code comment that accepts it does not turn that into a minor point: the plan cannot ask for less than the task does.
+- FAIL for a bug the change adds, or a test that cannot fail for the thing it is meant to prove.
+- If two things the task asks for cannot both be met on the same input, no code can fix that. Say which two and why, and check that the change keeps the one whose loss does more harm. That alone is not a FAIL.
+- Anything else, such as wording, layout, or an improvement the task did not ask for, is minor. List it, and do not fail the change for it.
+
+On a FAIL, your review goes back to the builder. List every fault you found, not only the first, each with the smallest input that shows it.
+
 End with a final line that is exactly one of:
 
 VERDICT: PASS

@@ -4,7 +4,8 @@
 #      (127.74.3.1 and 198.18.74.1, bulig-loopback.service), the worker's network namespace (/run/netns/bulig-worker, bulig-netns.service) and
 #      pasta (bulig-pasta.service), which has given the namespace an address of its own
 #      and each unit finds the tools it runs (bulig: git, gh; bulig-worker: git, claude) as its own user, on its unit's PATH
-#   2. the kernel holds the executor lease and keeps renewing it (two reads 11 s apart, the heartbeat is every 10 s)
+#   2. the kernel holds the executor lease and keeps renewing it (two reads 11 s apart, for the default beat of 10 s; a
+#      longer beat in the config's `lease` is waited for, up to 66 s)
 #   3. the Postgres cluster "16 bulig" is online on port 5436
 #   4. the fence holds (fence-check.sh): from inside each Bulig unit's properties, other tenants' services, the docker bridge, tailscale, the
 #      machine's own addresses and unix sockets (other tenants' abstract sockets, tailscaled, docker) cannot be reached, and what the units need can
@@ -152,6 +153,12 @@ esac
 if [ "$fail" -eq 0 ]; then
   sleep 11
   row2="$(lease_row)"
+  # The config may ask for a slower beat, 60 s at most. Look again while the very same live row is there, up to 66 s in all.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11; do
+    [ "$row2" = "$row1" ] || break
+    sleep 5
+    row2="$(lease_row)"
+  done
   IFS='|' read -r h1 g1 _ e1 <<<"$row1"
   IFS='|' read -r h2 g2 l2 e2 <<<"$row2"
   if [ "$l2" != "t" ]; then
@@ -159,7 +166,7 @@ if [ "$fail" -eq 0 ]; then
   elif [ "$h1" != "$h2" ] || [ "$g1" != "$g2" ]; then
     bad "lease changed hands during the check (holder/generation $h1/$g1 became $h2/$g2): the service is restarting in a loop"
   elif [[ ! "$e2" > "$e1" ]]; then
-    bad "lease is held but not renewing (expires_at stayed $e1)"
+    bad "lease is held but not renewing (expires_at stayed $e1 for over a minute)"
   else
     ok "lease renewing: expires_at $e1 -> $e2 (generation $g2)"
   fi

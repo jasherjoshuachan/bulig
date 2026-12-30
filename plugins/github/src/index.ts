@@ -762,7 +762,8 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           // Draft PRs need a paid plan on a private repository. Without one the PR opens as a normal one; its title says what it is.
           if (made.code !== 0 && /draft pull requests are not supported/i.test(made.stderr + made.stdout)) made = await again(() => runGh(pin, create));
           // If an earlier try actually made the PR, gh says so and prints its URL. Use that one.
-          const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
+          const reused = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout);
+          const out = reused ? made.stderr + made.stdout : must('gh pr create', made);
           const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
           if (!url) throw new StepError(`gh pr create did not print a PR URL: ${clipText(out, 200)}`);
           const view = JSON.parse(must('gh pr view', await again(() => runGh(pin, ['pr', 'view', url, '--json', 'number,headRefOid,url'])))) as {
@@ -772,6 +773,11 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           };
           if (view.headRefOid !== reviewed) {
             throw new StepError(`the PR head is ${short(view.headRefOid)} but the reviewed commit is ${short(reviewed)}`);
+          }
+          // A PR from an earlier round still holds that round's review, which would speak for code it never saw. This body went through the
+          // door above. Not `gh pr edit`: old versions of gh fail in it over project boards, whatever is being edited.
+          if (reused && typeof body === 'string' && body) {
+            must('gh api (update the PR text)', await again(() => runGh(pin, ['api', '--method', 'PATCH', `repos/{owner}/{repo}/pulls/${Number(view.number)}`, '--raw-field', `body=${body}`, '--silent'])));
           }
           ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }) }, event.jobId);
         } catch (err) {

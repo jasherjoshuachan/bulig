@@ -13,7 +13,7 @@ Read the code you need. Open files with the Read tool, not `cat`, `head` or `sed
 2. The tests that prove it works, and where they go.
 3. Anything that could go wrong or that you are unsure about.
 
-Keep it under 400 words. Plain language. Do not write the code yet.
+Keep it under 400 words, and under 150 when the change is small and the task is clear. Plain language. Do not write the code yet.
 
 Your reply is the plan. Write all of it, the scope block included, in the reply text itself. Nothing else is read: not a plan file, not any other file. Do not write a plan file, and do not wait for ExitPlanMode or for approval inside this session; the plan is approved after your reply.
 
@@ -25,7 +25,7 @@ SCOPE:
 
 Rules for the block:
 
-- Every file the work will create, edit or delete goes in it, test files included.
+- Every file the work will create, edit or delete goes in it, test files included. Search the tests for the behaviour you are changing, and list each test file whose expectations the change will alter: a file that is not listed cannot be fixed later.
 - Paths are relative to the repo root. No absolute paths, no `..`.
 - `*` matches inside one folder, `**` matches any number of folders, `?` matches one character. Nothing else is special.
 - Keep it tight. List the files or the narrow folders you need. A line that matches everything (`**` or `*`) is rejected.

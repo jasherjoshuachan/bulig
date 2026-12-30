@@ -5,17 +5,17 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, isBlank, parseVerdict } from '@bulig/text';
+import { clipText, isBlank, isDraftTitle, parseVerdict } from '@bulig/text';
 import { buildCard, buildPost, chunkLines } from './card.ts';
 
 export { chunkLines };
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
-import { MONITOR_EVENT, MONITOR_PLUGIN, monitorLine } from './monitor.ts';
+import { MONITOR_EVENT, MONITOR_PLUGIN, MONITOR_REPORTS, monitorLine, monitorReportLine } from './monitor.ts';
 
 export { TelegramApi, TelegramError } from './api.ts';
 export { sendControl, type ControlReply, type ControlRequest } from './control.ts';
-export { monitorLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
+export { monitorLine, monitorReportLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
 
 /** The credential value that means "no token was installed" (the unit's SetCredential= default). */
 const NO_TOKEN = 'none';
@@ -77,6 +77,8 @@ export interface TelegramChannelOptions {
   now?: () => number;
   /** How long /remember and /forget wait for the memory plugin to answer before saying none did. Default 10000. */
   memoryWaitMs?: number;
+  /** How long /cancel waits for the job to end before saying it is still open. Default 10000. */
+  cancelWaitMs?: number;
   /**
    * The screen run on every outgoing message (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that throws), or
    * `false` for none. For tests and the red-team control only, never read from config.
@@ -454,7 +456,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -571,8 +573,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         later(async () => {
           for (const chat_id of chats) await api.call('sendMessage', { chat_id, text: shown(text), ...extra });
         });
-      const sayJob = (jobId: string | undefined, text: string, extra: Record<string, unknown> = {}) =>
+      const sayJob = (jobId: string | undefined, line: string | (() => Promise<string>), extra: Record<string, unknown> = {}) =>
         later(async () => {
+          const text = typeof line === 'string' ? line : await line();
           for (const chat_id of await targets(jobId)) await api.call('sendMessage', { chat_id, text: shown(text, jobId), ...extra });
         });
 
@@ -582,6 +585,18 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       };
 
       // ----- what Bulig tells you -----
+
+      /** A draft job (ADR 0019) that ended at its PR. "job done" would read as merged. A record that cannot be read counts as no. */
+      const endedAsDraft = async (jobId: string): Promise<boolean> => {
+        try {
+          const job = await ctx.jobs.get(jobId);
+          if (!job || !isDraftTitle(job.title)) return false;
+          const passed = (await ctx.jobs.stages(jobId)).filter((s) => s.status === 'passed').map((s) => s.name);
+          return passed.includes('pr') && !passed.includes('merge');
+        } catch {
+          return false;
+        }
+      };
 
       // The memory plugin's answer to a /remember or /forget sent from here. Answers with no ref, or one this run did not send
       // (lessons written at job end, another channel's notes), are not ours and are ignored, and so is any answer not from memory.
@@ -610,11 +625,13 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (e.type === 'kernel.started') return queueResend();
           if (e.type === 'approval.requested') return askForApproval(e);
           const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
-          if (line) sayJob(e.jobId, line);
+          if (!line) return;
+          const ended = e.type === 'job.status' && (e.payload as { to?: string } | null)?.to === 'done' && e.jobId;
+          sayJob(e.jobId, ended ? async () => ((await endedAsDraft(ended)) ? `[${short(ended)}] draft finished: Bulig never merges a draft, so its PR is yours to merge` : line) : line);
         });
       }
 
-      // Subscribed last: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
+      // Subscribed after the rest: a handler's place in the plugin is part of the ids of the events it causes, and those must not move with a release.
       // A plugin's own text (ADR 0021). Unlike other news it never goes to every chat: with no chat on record it is dropped. The whole text
       // is blanked before it is split, so a held value cannot be cut in two by a message's end, and each message is screened again.
       ctx.on(POST_EVENT, (e) => {
@@ -636,6 +653,16 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           }
         });
       });
+
+      // The monitor's daily reports (ADR 0016 point 8), believed only from the monitor plugin. After the posts above for the reason given there.
+      for (const type of MONITOR_REPORTS) {
+        ctx.on(type, (e) => {
+          if (e.source !== MONITOR_PLUGIN) return;
+          const line = monitorReportLine(blankAll(e.payload, e.jobId));
+          if (line) say(allowed, line);
+          else ctx.log.warn(`channel-telegram: a ${type} event had no summary, so it was not posted`);
+        });
+      }
 
       function askForApproval(e: BuligEvent): void {
         const p = (e.payload ?? {}) as Record<string, unknown>;
@@ -959,14 +986,50 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           // Ending a job needs jobs.write, which the pipeline holds and this channel does not. Ask it.
           ctx.emit('cancel.requested', { jobId: job.id }, job.id);
         }
-        if (merged) {
-          // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens.
-          const reverting = [...stages].reverse().find((s) => s.name === 'revert')?.status === 'running';
-          return say([chat], reverting
-            ? `Job ${short(job.id)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
-            : `Job ${short(job.id)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
+        // Not awaited: the wait must not hold up the next command or tap.
+        void reportCancel(chat, job.id, stages).catch((err: unknown) => {
+          ctx.log.warn(`channel-telegram: could not say how the cancel of job ${job.id} went: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+
+      /**
+       * Says how the job ended, once it has: the cancel may lose the race with a merge or a failure. Nothing ends it when the plugin that
+       * runs it is not loaded (a pack that was switched off). `before` is the job's stages when the cancel was asked, for when they cannot be read again.
+       */
+      async function reportCancel(chat: number, jobId: string, before: Stage[]): Promise<void> {
+        const until = Date.now() + (options.cancelWaitMs ?? 10_000);
+        // A read that fails is tried again: it says nothing about the job.
+        const endedAs = async () => {
+          const status = (await ctx.jobs.get(jobId).catch(() => undefined))?.status;
+          return status && ENDED.includes(status) ? status : undefined;
+        };
+        let ended = await endedAs();
+        while (!ended && Date.now() < until && !ac.signal.aborted) {
+          await defaultSleep(100, ac.signal);
+          ended = await endedAs();
         }
-        say([chat], `Job ${short(job.id)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
+        if (!ended) {
+          if (ac.signal.aborted) return; // Bulig is stopping: how it ended is not known, so nothing is claimed
+          return say([chat], `Job ${short(jobId)} is still open. I asked for the cancel, but nothing has ended the job yet. If no line saying it ended follows, the plugin that runs it is probably switched off: switch it on, then send /cancel ${short(jobId)} again.`);
+        }
+        const stages = await ctx.jobs.stages(jobId).catch(() => before);
+        const last = (name: string) => [...stages].reverse().find((s) => s.name === name);
+        const merge = last('merge')?.status;
+        if (merge === 'passed') return say([chat], `Job ${short(jobId)}: stopped watching after the merge. ${revertAfter(last('revert'))} The job ended ${ended}.`);
+        if (ended !== 'cancelled') return say([chat], `Job ${short(jobId)} was not cancelled: it ended ${ended} first.`);
+        // A merge or a PR the github plugin has already begun is not stopped by a cancel.
+        if (merge === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its merge was already asked for and may still go through. Check the PR on GitHub.`);
+        if (last('pr')?.status === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its PR was already being opened and may still appear on GitHub. Nothing else starts.`);
+        say([chat], `Job ${short(jobId)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
+      }
+
+      /** What became of the revert when the watching stopped after a merge. A cancel closes a revert that was under way with `stopped`. */
+      function revertAfter(revert: Stage | undefined): string {
+        if (revert?.status === 'passed') return 'The change stays merged. A revert PR is open on GitHub, and Bulig never merges it: close it there if you do not want it.';
+        const underWay = revert?.status === 'running' || (revert?.output as { stopped?: unknown } | null | undefined)?.stopped === true;
+        return underWay
+          ? 'The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.'
+          : 'The change stays merged, and nothing is reverted.';
       }
 
       /** The chat a job came from, which job it retries, and the retries a job has had. A retry of a retry links to the retry, so chains work. The pending mark is cleared last. */

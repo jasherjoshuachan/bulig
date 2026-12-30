@@ -60,8 +60,8 @@ and a test runs it.
 
 - A broken pack can stop `serve`. It fails at start with the pack's name, and taking the name out of `enabled` brings Bulig back. Its repositories stay in
   `packRepos`, so its open jobs wait, and `serve` warns that nothing takes them.
-- **The pack must answer `cancel.requested`** and close the job (it needs `jobs.write`). `/cancel` says "cancelled" once it has sent the request, and with
-  the dev pipeline out of the way nobody else acts on it.
+- **The pack must answer `cancel.requested`** and close the job (it needs `jobs.write`). With the dev pipeline out of the
+  way nobody else acts on it. Telegram's `/cancel` waits for the job to end, and says it is still open when nothing ends it.
 - `serve` warns when an entry in `packRepos` is no alias in Telegram's `repos`: `/dev` could not start a job there, and it is usually a typing mistake.
 - A pack that does not close its jobs leaves them open. The monitor's stale-job report covers that.
 - **A dev job that was open when its repository went into `packRepos` is frozen**: not resumed, not cancelled, its worktree not cleaned. End it first.

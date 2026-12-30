@@ -17,7 +17,9 @@ Do this:
 3. Do not change the code under test to make a test pass. If the code is wrong, report it.
 4. Test runners leave files behind (result folders, reports, caches). Before you finish, delete every file you created that the scope does not list. The commit step refuses the whole change if one is left. Folders git ignores, such as `node_modules`, are not part of the change: leave them.
 
-Finish with the failing output if anything failed, then a final line that is exactly one of:
+Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe the input instead: name the constant, the length, the break point, and what was left over.
+
+Finish with the failing output if anything failed, with any such value taken out of it, then a final line that is exactly one of:
 
 VERDICT: PASS
 VERDICT: FAIL

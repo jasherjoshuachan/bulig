@@ -26,4 +26,4 @@ Rules:
 - Do not commit, push, or touch git history. The change is committed for you later.
 - Stay inside the task. Do not refactor unrelated code.
 
-When you finish, say in a few lines what you changed and what you ran.
+When you finish, say in a few lines what you changed and what you ran. Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe it instead.

@@ -23,6 +23,8 @@ The pipeline is not the only plugin on that path. A worker's answer passes the e
 - The pipeline handles one event at a time, so other jobs wait while a call is tried. They need the same store.
 - An event written on a later try lands in the log behind events emitted after it. Delivery order is still log order.
 - Calls the kernel makes for itself, and calls from outside a plugin (the CLI making a job), are made once. Their caller hears the error and can act on it.
-- This is about a store that is away as a whole. The Postgres store keeps the lease on a connection of its own and does not open its main connection again once that one alone is lost. The lease then stays alive, every try fails, and a restart is still needed.
+- The Postgres store keeps the lease on a connection of its own, so its main connection can be lost alone while the kernel lives on. The next try then opens a new one, with the writer lock taken again and the lease checked in every task as before (31 Dec 2026). What was running when the connection dropped failed and was not kept, so the next try does it once.
+- One case is not tried again: the connection drops after a `COMMIT` was sent and before its answer came. The write may have been kept, and the store cannot tell. It says so with `StoreFatalError`, the kernel stops writing, and a restart is needed.
+- When the lease connection is lost, the next renewal fails and ends the kernel (ADR 0010). A restart of the Postgres server does that too.
 - If the process dies after a job has failed and before its clean-up is noted, the worktree stays. That was so before.
-- `packages/core/test/store-retry.test.ts` covers the rules, and `plugins/pipeline-dev/test/store-outage.test.ts` covers whole jobs.
+- `packages/core/test/store-retry.test.ts` covers the rules, and `plugins/pipeline-dev/test/store-outage.test.ts` covers whole jobs. `packages/core/test/postgres-reconnect.test.ts` covers a lost main connection.

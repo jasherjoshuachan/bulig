@@ -58,6 +58,8 @@ export function assertPostgresUrl(url: string): void {
   }
   if (!host) throw new Error(CONNECTION_STRING_HELP);
 }
+/** What the server says when it ends a session: it was told to, it shut down or crashed, the database was dropped, the session was idle too long. */
+const SESSION_OVER = /^(57P0[1-5]|25P03)$/;
 const CONNECTION_STRING_HELP = 'The Postgres connection string must start with postgres:// or postgresql:// and name a host (for example postgresql://user@host/database)';
 
 
@@ -94,11 +96,18 @@ export interface PostgresStoreOptions {
  * - JSONB does not keep the order of an object's keys, and cannot hold NUL or a lone surrogate in a string. See store-text.ts:
  *   both engines turn those two into U+FFFD in JSON, and refuse NUL in plain text columns. No caller depends on key order.
  * - Only one writer per database: see PostgresStoreOptions.mode. SQLite has the file lock the CLI takes instead.
- * - There is no reconnect. If the connection drops, every later call rejects until the process starts again.
+ * - The main connection can drop while the server lives. What was running then fails, and nothing is sent a second time. The next call
+ *   opens a new connection the same way as the first: the writer lock is taken again and the schema is checked again. The server
+ *   gives the lock out only once the old session is over, so nothing of the old session can land behind a write on the new one.
+ *   The lease connection is not opened again: a renewal that fails ends the kernel (ADR 0010).
  */
 export class PostgresStore implements Store {
   private client: pg.Client | undefined;
   private starting: Promise<pg.Client> | undefined;
+  /** The connection being opened now, so abort() can cut it off. */
+  private opening: pg.Client | undefined;
+  /** Connections that dropped. The server undoes whatever transaction one of them had open, unless its COMMIT was already sent. */
+  private readonly lost = new WeakSet<pg.Client>();
   private ended: 'closed' | 'aborted' | undefined;
   /** The statement sent last. The next one waits for it: the driver's own queue is deprecated, and this keeps the order explicit. */
   private tail: Promise<unknown> = Promise.resolve();
@@ -114,7 +123,8 @@ export class PostgresStore implements Store {
   private leaseStarting: Promise<pg.Client> | undefined;
   /** Set while a transaction is open: the generation its writes are fenced with. Undefined means unfenced, generation 0. */
   private fence: { holder: string; generation: number } | undefined;
-  private inTx = false;
+  /** The connection of the open transaction. Its calls go there and nowhere else: on a new connection they would each commit by themselves. */
+  private txClient: pg.Client | undefined;
 
   constructor(private readonly connectionString: string, options: PostgresStoreOptions = {}) {
     if (!connectionString) throw new Error('PostgresStore needs a connection string');
@@ -156,8 +166,9 @@ export class PostgresStore implements Store {
       // The parser's own message can quote the string. Say only that it could not be read.
       throw new Error('The Postgres connection string could not be read');
     }
-    // A connection that drops while idle emits 'error'. Unhandled, that would end the process. The next call fails on its own.
-    client.on('error', () => {});
+    // A connection that drops emits 'error'. Unhandled, that would end the process.
+    client.on('error', () => this.dropped(client));
+    this.opening = client;
     try {
       await client.connect();
       if (this.writer) {
@@ -167,26 +178,43 @@ export class PostgresStore implements Store {
       } else {
         await checkSchema(client);
       }
+      if (this.lost.has(client)) throw new Error('The connection to Postgres was lost while it was being opened');
     } catch (err) {
       client.end().catch(() => {});
       throw err;
+    } finally {
+      this.opening = undefined;
     }
     if (this.ended) {
-      client.end().catch(() => {});
+      await client.end().catch(() => {}); // close() waits for this, so the writer lock is free again when it returns
       throw new Error(`PostgresStore was ${this.ended} while it was connecting`);
     }
     this.client = client;
     return client;
   }
 
+  /** This connection is of no more use. Hang up, so the server ends the session too, and let the next call open a new one. */
+  private dropped(client: pg.Client): void {
+    this.lost.add(client);
+    if (this.client === client) {
+      this.client = undefined;
+      this.starting = undefined;
+    }
+    client.end().catch(() => {});
+  }
+
   private async query<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params?: unknown[]): Promise<pg.QueryResult<R>> {
-    return this.send<R>(await this.connected(), text, params);
+    return this.send<R>(this.txClient ?? (await this.connected()), text, params);
   }
 
   /** One statement at a time, in the order they were asked for. Calls made without waiting for each other still go out in order. */
   private send<R extends pg.QueryResultRow = pg.QueryResultRow>(client: pg.Client, text: string, params?: unknown[]): Promise<pg.QueryResult<R>> {
     const go = () => (this.ended ? Promise.reject(new Error(`PostgresStore was ${this.ended}, so no call can follow`)) : client.query<R>(text, params));
-    const run = this.tail.then(go, go);
+    const run = this.tail.then(go, go).catch((err: unknown) => {
+      // The server's goodbye can come as the answer to a statement, before the connection itself closes.
+      if (SESSION_OVER.test(String((err as { code?: unknown }).code))) this.dropped(client);
+      throw err;
+    });
     this.tail = run.then(() => {}, () => {});
     return run;
   }
@@ -211,7 +239,7 @@ export class PostgresStore implements Store {
   abort(): void {
     if (this.ended) return;
     this.ended = 'aborted';
-    for (const c of [this.client, this.leaseClient]) {
+    for (const c of [this.client, this.opening, this.leaseClient]) {
       const stream = (c as unknown as { connection?: { stream?: { destroy(): void } } } | undefined)?.connection?.stream;
       stream?.destroy();
     }
@@ -235,24 +263,28 @@ export class PostgresStore implements Store {
    *
    * A COMMIT that fails is treated like a ROLLBACK that fails: the answer may have been lost on the way, so nothing can be
    * said about what the record holds. That throws StoreFatalError and the kernel stops using the store.
+   *
+   * A connection lost before the COMMIT was sent is different: the server undoes the transaction, so this rejects with an ordinary
+   * error and the caller may ask again. `fn` is never run a second time here.
    */
   async transaction<T>(fn: (tx: StoreTx) => Promise<T>): Promise<T> {
     const client = await this.connected();
     await this.send(client, 'BEGIN');
-    this.inTx = true;
+    this.txClient = client;
     this.fence = undefined;
     let result: T;
     try {
       result = await fn(this);
     } catch (err) {
-      this.inTx = false;
+      this.txClient = undefined;
       this.fence = undefined;
       await this.rollback(client, err);
       throw err;
     }
-    this.inTx = false;
+    this.txClient = undefined;
     this.fence = undefined;
     if (this.ended) throw new Error(`PostgresStore was ${this.ended} before the commit, so nothing was committed`);
+    if (this.lost.has(client)) throw new Error('The connection to Postgres was lost before the commit, so nothing was committed');
     let committed: pg.QueryResult;
     try {
       committed = await this.send(client, 'COMMIT');
@@ -268,11 +300,12 @@ export class PostgresStore implements Store {
   }
 
   private async rollback(client: pg.Client, original: unknown, during = 'the function'): Promise<void> {
-    // After abort() or close() the connection is gone and the server has already undone the transaction.
-    if (this.ended) return;
+    // After abort(), close() or a lost connection there is nothing to send it on, and the server undoes the transaction itself.
+    if (this.ended || this.lost.has(client)) return;
     try {
       await this.send(client, 'ROLLBACK');
     } catch (rollbackErr) {
+      if (this.lost.has(client)) return;
       const why = original instanceof Error ? original.message : String(original);
       throw new StoreFatalError(`ROLLBACK failed after "${why}" (${during}), so a transaction may be left open`, { cause: rollbackErr });
     }
@@ -371,7 +404,7 @@ export class PostgresStore implements Store {
       throw new LeaseLostError(holder, generation, `the lease is now "${row.holder}" at generation ${row.generation}`);
     }
     if (!row.live) throw new LeaseLostError(holder, generation, 'the lease ran out');
-    if (this.inTx) this.fence = { holder, generation };
+    if (this.txClient) this.fence = { holder, generation };
   }
 
   // ----- jobs -----

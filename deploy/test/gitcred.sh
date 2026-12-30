@@ -19,7 +19,9 @@ host=github.com
 # run_helper <credential name> <operation> <stdin>: stdout to out, stderr to err, exit code in rc
 run_helper() {
   rc=0
-  printf '%s' "$3" | env -i PATH=/usr/bin:/bin CREDENTIALS_DIRECTORY="$creds" bash "$helper" "$1" "$2" >"$work/hout" 2>"$work/herr" || rc=$?
+  # From a file, not a pipe: for store, erase and a refused name the helper ends without reading, and a writer that comes late then fails the pipeline.
+  printf '%s' "$3" >"$work/hin"
+  env -i PATH=/usr/bin:/bin CREDENTIALS_DIRECTORY="$creds" bash "$helper" "$1" "$2" <"$work/hin" >"$work/hout" 2>"$work/herr" || rc=$?
 }
 
 echo "git-credential-bulig-read"

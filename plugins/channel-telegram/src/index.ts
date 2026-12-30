@@ -1019,7 +1019,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         if (ended !== 'cancelled') return say([chat], `Job ${short(jobId)} was not cancelled: it ended ${ended} first.`);
         // A merge or a PR the github plugin has already begun is not stopped by a cancel.
         if (merge === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its merge was already asked for and may still go through. Check the PR on GitHub.`);
-        if (last('pr')?.status === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its PR was already being opened and may still appear on GitHub. Nothing else starts.`);
+        // `handover` opens a PR too: a draft with the unfinished work.
+        if (last('pr')?.status === 'running' || last('handover')?.status === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its PR was already being opened and may still appear on GitHub. Nothing else starts.`);
         say([chat], `Job ${short(jobId)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
       }
 

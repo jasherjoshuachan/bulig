@@ -653,6 +653,7 @@ describe('/status, /history, /cancel', () => {
     ['a revert hit conflicts', [MERGED, ['revert', 'failed', { error: 'conflicts' }]], 'done', 'The change stays merged, and nothing is reverted.'],
     ['its merge was already asked for', [['merge', 'running']], 'cancelled', 'cancelled, but its merge was already asked for and may still go through.'],
     ['its PR was being opened', [['pr', 'running']], 'cancelled', 'cancelled, but its PR was already being opened and may still appear'],
+    ['its unfinished work was being handed over', [['handover', 'running']], 'cancelled', 'cancelled, but its PR was already being opened and may still appear'],
     ['it finished first with nothing merged', [], 'done', 'was not cancelled: it ended done first.'],
     ['it failed first', [], 'failed', 'was not cancelled: it ended failed first.'],
   ] as Array<[string, Array<readonly [string, 'running' | 'passed' | 'failed', Record<string, unknown>?]>, 'done' | 'failed' | 'cancelled', string]>)('/cancel says how the job really ended when %s', async (_why, rows, status, reply) => {

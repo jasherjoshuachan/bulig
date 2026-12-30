@@ -52,7 +52,7 @@ describeConformance('channel-telegram', {
         { type: 'pr.opened', jobId: J1, payload: { url: 'https://example.test/1' } },
         { type: 'merge.failed', jobId: J1, payload: { reason: 'checks failed', checks: [{ name: 'ci', link: 'https://example.test/ci' }] } },
       ],
-      waitMs: 300,
+      waitFor: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
     },
   ],
   strictEmits: true,

@@ -35,7 +35,7 @@ const options: ConformanceOptions = {
         { type: 'stage.failed', jobId: J1, payload: { stage: 'build', error: 'boom' } },
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'failed' } },
       ],
-      waitMs: 50,
+      waitFor: ['monitor.changed'],
     },
     {
       name: 'the daily reflections: a job awaiting approval for a day, and three failed jobs on one repo with similar titles',
@@ -47,7 +47,7 @@ const options: ConformanceOptions = {
         { repo: '/tmp/bulig-conformance-b', title: 'Fix the footer links!', status: 'failed' },
       ],
       events: [2, 3, 4].map((n) => ({ type: 'job.status', jobId: fakeJobId(n), payload: { from: 'running', to: 'failed' } })),
-      waitMs: 100,
+      waitFor: ['monitor.stale', 'monitor.loop'],
     },
     {
       name: 'a request that hangs until stop() aborts it',

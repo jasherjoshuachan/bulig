@@ -100,6 +100,18 @@ describe('emits rule', () => {
     expect(report.findings).toEqual([]);
     expect(await broken({ load, scenarios: kick, strictEmits: true })).toEqual(['emits']);
   });
+  it('waitFor waits for an emit from a timer however late it comes, and says so when it never does', async () => {
+    const load = () => {
+      let timer: NodeJS.Timeout | undefined;
+      return make({ emits: ['stage.checked', 'stage.failed'] }, (ctx) => void (timer = setTimeout(() => ctx.emit('stage.checked', {}), 150)), () => clearTimeout(timer));
+    };
+    const late = await checkPlugin({ load, scenarios: [{ name: 'late', events: [], waitFor: ['stage.checked'] }] });
+    expect(late.unexercised).toEqual(['stage.failed']);
+    expect(late.notes).toEqual([]);
+    const never = await checkPlugin({ load, scenarios: [{ name: 'never', events: [], waitFor: ['stage.checked', 'stage.failed'], waitMs: 300 }] });
+    expect(never.unexercised).toEqual(['stage.failed']);
+    expect(never.notes.join()).toMatch(/waited 300 ms for stage.failed, which did not come/);
+  });
 });
 
 describe('needs rule', () => {

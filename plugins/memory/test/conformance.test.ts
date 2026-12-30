@@ -30,7 +30,7 @@ const options: ConformanceOptions = {
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'done' } },
         { type: 'memory.recall.requested', jobId: J1, source: 'pipeline-dev', payload: { repo: '/srv/work/shop', task: 'Fix the footer', limit: 5 } },
       ],
-      waitMs: 100,
+      waitFor: ['memory.upkeep'],
     },
     {
       name: 'a person adds and removes a note through a channel; a non-channel and a credential are refused',

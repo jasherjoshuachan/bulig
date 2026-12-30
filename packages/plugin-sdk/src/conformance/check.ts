@@ -23,6 +23,11 @@ export interface Scenario {
   act?: () => void | Promise<void>;
   /** Wait this long (ms) after the last event, for a plugin that acts on a timer or a poll. Default 0. */
   waitMs?: number;
+  /**
+   * Event types the plugin emits on a timer or a poll: wait until each was emitted, and at most `waitMs` (default 5000).
+   * Better than `waitMs` alone, which guesses how long the work takes and fails on a slow machine.
+   */
+  waitFor?: string[];
 }
 
 export interface ConformanceOptions {
@@ -62,6 +67,16 @@ export interface Report {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pause = (ms: number) => new Promise((r) => realSetTimeout(r, ms));
+/** The scenario's wait after its events: for the emits it names, or a fixed time when it names none. */
+async function waitAfter(sc: Scenario, rec: Recording): Promise<void> {
+  if (!sc.waitFor?.length) return void (sc.waitMs && (await pause(sc.waitMs)));
+  const limit = sc.waitMs ?? 5000;
+  const until = performance.now() + limit;
+  const missing = () => sc.waitFor!.filter((t) => !rec.emitted.has(t));
+  while (missing().length && performance.now() < until) await pause(5);
+  if (missing().length) rec.notes.push(`waited ${limit} ms for ${missing().join(', ')}, which did not come`);
+}
+
 const settle = async (ms = 20) => {
   for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
   await pause(ms);
@@ -129,7 +144,7 @@ async function run(opts: ConformanceOptions, manifest: Manifest, plugin: Plugin,
         rec.notes.push(`the scenario's act() threw: ${errText(err)}`);
       }
     }
-    if (registered && sc?.waitMs) await pause(sc.waitMs);
+    if (registered && sc) await waitAfter(sc, rec);
     // stop() twice: the second call must be harmless. A plugin that never registered must also stop cleanly.
     for (const n of [1, 2]) {
       try {

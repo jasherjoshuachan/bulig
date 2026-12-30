@@ -306,6 +306,8 @@ describeConformance('my-plugin', {
 | `config` | an invalid config is accepted, or refused with an error that is not an `Error` or does not name the plugin |
 | `state` | `ctx.state.set` is given something that is not JSON |
 
+A plugin that acts on a timer or a poll emits after the events are delivered. Name those types in the scenario's `waitFor: ['my.event']`: the run goes on as soon as each was emitted, and waits at most `waitMs` (default 5000). `waitMs` alone is a fixed wait, and too short a one fails on a slow machine.
+
 Every rule has a negative test in `packages/plugin-sdk/test/conformance.test.ts`: a deliberately bad plugin that must fail it.
 
 The fake kernel's `ctx.state` lives in memory and has all four calls. `list` sorts in the same byte order as the real stores, so a plugin tested here sees the order it will get from the kernel.

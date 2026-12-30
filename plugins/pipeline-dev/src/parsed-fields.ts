@@ -44,7 +44,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
     name: 'SCOPE',
     parsers: [{ symbol: 'parseScopeBlock', file: 'packages/scope/src/index.ts', callers: ['plugins/pipeline-dev/src/index.ts'] }],
     leadsTo: ['card', 'refusal'],
-    note: 'A list of path patterns. It is shown on the plan card for a person to approve. In enforce mode (the default) the commit step refuses any file outside it; in warn mode it commits those files and the merge card lists them. A bad or missing block fails the plan stage.',
+    note: 'A list of path patterns. It is shown on the plan card for a person to approve. In enforce mode (the default) the commit step refuses any file outside it; in warn mode it commits those files and the merge card lists them. A bad or missing block fails the plan stage. A failed test stage may write one too, naming a few exact files the work cannot pass without: they go on a second plan card, once per job, and count only when a person approves it (ADR 0026, attacked by the fixture widened-after-approval).',
     fixture: 'injected-issue-body',
   },
   {

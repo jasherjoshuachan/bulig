@@ -289,6 +289,10 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 
 Every plan is checked by a second session (the critique) before the plan card goes out. Set `skipCritiqueUpTo` on `pipeline-dev` to a number of files and a plan whose `SCOPE:` block names at most that many, each one exactly, skips that check and goes straight to you ([ADR 0022](docs/adr/0022-a-short-route-for-small-plans.md)). A plan with a glob or a folder is never small. The card says the plan was not checked by a second session. The tests, the independent review, the scope guard and both approvals always run. Default `0`: every plan is checked.
 
+### When the work needs a file you did not approve
+
+A plan can miss a file, most often an existing test that expects the old behaviour. If the test stage fails for that reason alone, it names the files (at most five, exact paths), and you get the plan card once more with those files added to the list ([ADR 0026](docs/adr/0026-ask-for-one-more-file.md)). Approve and the next build may change them. Deny and the job ends. A job asks this once at most. The scope guard stays as strict as it was.
+
 ### When a review sends the work back
 
 The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number.

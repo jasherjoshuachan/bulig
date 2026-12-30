@@ -603,6 +603,21 @@ describe('/status, /history, /cancel', () => {
     await until(() => fake.texts(CHAT).some((t) => t.includes('cancelled. A stage')), 'reply');
   });
 
+  it('/cancel never says cancelled while the job is still open, and does not hold up the next command', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, {}, { cancelWaitMs: 600 });
+    b.d.hooks.deaf = true; // the plugin that runs this job is switched off
+    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'Nobody home' });
+    await b.d.ctx.jobs.setStatus(job.id, 'running');
+    fake.say(CHAT, `/cancel ${job.id.slice(0, 8)}`);
+    fake.say(CHAT, '/status deadbeef');
+    await until(() => fake.texts(CHAT).length === 2, 'both replies');
+    expect(fake.texts(CHAT)[0]).toBe('No job starts with "deadbeef".');
+    expect(fake.texts(CHAT)[1]).toContain(`Job ${job.id.slice(0, 8)} is still open.`);
+    expect(fake.texts(CHAT).some((t) => t.includes('cancelled. A stage'))).toBe(false);
+    expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('running');
+  });
+
   it('/cancel on a job waiting for approval takes the deny path', async () => {
     const fake = await startFake();
     const b = await boot(fake);

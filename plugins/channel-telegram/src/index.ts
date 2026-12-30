@@ -77,6 +77,8 @@ export interface TelegramChannelOptions {
   now?: () => number;
   /** How long /remember and /forget wait for the memory plugin to answer before saying none did. Default 10000. */
   memoryWaitMs?: number;
+  /** How long /cancel waits for the job to end before saying it is still open. Default 10000. */
+  cancelWaitMs?: number;
   /**
    * The screen run on every outgoing message (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that throws), or
    * `false` for none. For tests and the red-team control only, never read from config.
@@ -967,14 +969,31 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           // Ending a job needs jobs.write, which the pipeline holds and this channel does not. Ask it.
           ctx.emit('cancel.requested', { jobId: job.id }, job.id);
         }
+        // Not awaited: the wait must not hold up the next command or tap.
+        void reportCancel(chat, job.id, stages, merged).catch((err: unknown) => {
+          ctx.log.warn(`channel-telegram: could not say how the cancel of job ${job.id} went: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+
+      /** Says a job was stopped only once it has ended. Nothing ends it when the plugin that runs it is not loaded (a pack that was switched off). */
+      async function reportCancel(chat: number, jobId: string, stages: Stage[], merged: boolean): Promise<void> {
+        const until = Date.now() + (options.cancelWaitMs ?? 10_000);
+        let ended = false;
+        while (!(ended = ENDED.includes(String((await ctx.jobs.get(jobId))?.status))) && Date.now() < until && !ac.signal.aborted) {
+          await defaultSleep(100, ac.signal);
+        }
+        if (!ended) {
+          if (ac.signal.aborted) return; // Bulig is stopping: how it ended is not known, so nothing is claimed
+          return say([chat], `Job ${short(jobId)} is still open. I asked for the cancel, but nothing has ended the job yet. If no "job cancelled" follows, the plugin that runs it is probably switched off: switch it on, then send /cancel ${short(jobId)} again.`);
+        }
         if (merged) {
           // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens.
           const reverting = [...stages].reverse().find((s) => s.name === 'revert')?.status === 'running';
           return say([chat], reverting
-            ? `Job ${short(job.id)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
-            : `Job ${short(job.id)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
+            ? `Job ${short(jobId)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
+            : `Job ${short(jobId)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
         }
-        say([chat], `Job ${short(job.id)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
+        say([chat], `Job ${short(jobId)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
       }
 
       /** The chat a job came from, which job it retries, and the retries a job has had. A retry of a retry links to the retry, so chains work. The pending mark is cleared last. */

@@ -48,7 +48,7 @@ export function driver() {
   const box: { ctx?: PluginContext } = {};
   const seen: BuligEvent[] = [];
   /** Set by a test to act the moment the kernel announces a new job, before the call that created it has returned. */
-  const hooks: { created?: (e: BuligEvent) => void } = {};
+  const hooks: { created?: (e: BuligEvent) => void; /** Set to play a job whose plugin is not loaded: nothing answers a cancel. */ deaf?: boolean } = {};
   const plugin: Plugin = definePlugin({
     manifest: {
       name: 'driver',
@@ -66,7 +66,7 @@ export function driver() {
       ctx.on('approval.denied', (e) => void seen.push(e));
       // Plays the pipeline, which is the one plugin allowed to end a job.
       ctx.on('cancel.requested', async (e) => {
-        if (e.jobId) await ctx.jobs.setStatus(e.jobId, 'cancelled');
+        if (e.jobId && !hooks.deaf) await ctx.jobs.setStatus(e.jobId, 'cancelled');
       });
     },
   });
@@ -106,7 +106,7 @@ export async function boot(
   const warnings: string[] = [];
   const errors: string[] = [];
   const dbPath = opts.dbPath ?? join(tempDir(), 'bulig.sqlite');
-  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }), ...(opts.screen !== undefined && { screen: opts.screen }) });
+  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }), ...(opts.cancelWaitMs !== undefined && { cancelWaitMs: opts.cancelWaitMs }), ...(opts.screen !== undefined && { screen: opts.screen }) });
   const kernel = createKernel({
     dbPath,
     plugins: [d.plugin, plugin, ...(opts.extra ?? [])],

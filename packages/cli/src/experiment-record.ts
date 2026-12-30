@@ -182,7 +182,8 @@ export function judge(input: {
   if (gatesOff) result.noGate = true;
   result.p = fisherOneSided(next.clean!, jobsPerArm, current.clean!, jobsPerArm);
   const guards: Array<[Guard, boolean]> = [
-    ['warned-checks', next.warnedChecks! > current.warnedChecks!],
+    // Per checked job, so an arm in which fewer jobs were checked does not look better for it. Multiplied out: no arm divides by zero.
+    ['warned-checks', next.warnedChecks! * current.gateChecked! > current.warnedChecks! * next.gateChecked!],
     ['cost', current.medianCostUsd !== undefined && next.medianCostUsd !== undefined && next.medianCostUsd > COST_LIMIT * current.medianCostUsd],
     ['gates-unknown', !gatesOff && thin((a) => a.gateChecked!)],
     ['cost-unknown', thin((a) => a.costKnown!)],

@@ -107,6 +107,16 @@ describe('the four answers', () => {
     expect(better({}, { cost: 1.25 }).run().answer).toBe('promote');
   });
 
+  it('compares warnings per checked job, so checking fewer jobs neither hides a worse rate nor makes the other arm look worse', () => {
+    const arm = (a: Arm, tries: number, ...jobs: Array<Partial<Made>>) => jobs.map((j) => ({ arm: a, tries, ...j }));
+    // Two warnings each, but the new wording warned in 2 of 2 checked jobs and the current one in 2 of 3.
+    const hidden = record([...arm('current', 2, { warn: true }, { warn: true }, { checked: true }), ...arm('new', 1, { warn: true }, { warn: true }, {})]);
+    expect(hidden.run()).toMatchObject({ answer: 'held by a guard', guards: ['warned-checks'], arms: { current: { warnedChecks: 2, gateChecked: 3 }, new: { warnedChecks: 2, gateChecked: 2 } } });
+    // Every checked job warned in both: 3 against 2 is only one more job checked.
+    const same = record([...arm('current', 2, { warn: true }, { warn: true }, {}), ...arm('new', 1, { warn: true }, { warn: true }, { warn: true })]);
+    expect(same.run()).toMatchObject({ answer: 'promote', guards: [] });
+  });
+
   it('a warning marked false does not count', () => {
     const r = better({ checked: true }, { warn: true });
     for (const e of r.events.filter((x) => x.type === 'stage.checked')) r.event('gates.warning.false', 'cli', undefined, { target: e.id });

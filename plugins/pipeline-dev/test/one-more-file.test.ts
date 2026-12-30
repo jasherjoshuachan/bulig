@@ -69,7 +69,7 @@ describe('a job that needs one more file', () => {
     expect((await r.k.jobs.get(r.job.id))?.status).toBe('awaiting_approval');
     const card = r.human.requests.at(-1)!.payload as { kind: string; summary: string; scope: string[]; facts: string[] };
     expect(card).toMatchObject({ kind: 'plan', scope: ['src/a.ts', 'test/old.test.ts'] });
-    expect(card.facts.join('\n')).toContain('one more file: test/old.test.ts');
+    expect(card.facts.slice(0, 2)).toEqual([expect.stringContaining('one more file:'), 'New file: test/old.test.ts']);
     expect(card.summary).toContain('The old test expects two.');
     expect(r.scopes().every((s) => !s.includes('test/old.test.ts'))).toBe(true);
     const before = r.scopes().length;
@@ -81,6 +81,24 @@ describe('a job that needs one more file', () => {
     expect(r.scopes().slice(before).every((s) => s.includes('test/old.test.ts'))).toBe(true);
     expect((r.github.find((g) => g.type === 'pr.requested')!.payload as { body: string }).body).toContain('- test/old.test.ts');
     expect((r.human.requests.at(-1)!.payload as { kind: string }).kind).toBe('merge');
+  });
+
+  it('names every new file on a line of its own, so a long list is not cut before the last one', async () => {
+    const files = [...Array.from({ length: 4 }, (_, i) => `packages/checkout/test/integration/${'long-name-'.repeat(12)}${i}.test.ts`), '.github/workflows/deploy.yml'];
+    const r = await start({ test: [`Needs them.\n\nSCOPE:\n${files.join('\n')}\n\nVERDICT: FAIL`, PASS] });
+    const { facts } = r.human.requests.at(-1)!.payload as { facts: string[] };
+    for (const f of files) expect(facts).toContain(`New file: ${f}`);
+    // Both channels cut a fact at 300 characters and show the first 20.
+    expect(facts.every((f) => f.length <= 300)).toBe(true);
+    expect(facts.length).toBeLessThanOrEqual(20);
+  });
+
+  it('does not ask for files that would make the list longer than a commit accepts', async () => {
+    const plan = (n: number) => `Change it.\n\nSCOPE:\n${Array.from({ length: n }, (_, i) => `- src/${i}.ts`).join('\n')}`;
+    const full = await start({ plan: plan(100), test: [ASK, PASS] });
+    expect((full.human.requests.at(-1)!.payload as { kind: string }).kind).toBe('merge');
+    const room = await start({ plan: plan(99), test: [ASK, PASS] });
+    expect((room.human.requests.at(-1)!.payload as { kind: string }).kind).toBe('plan');
   });
 
   it('a no ends the job and commits nothing more', async () => {

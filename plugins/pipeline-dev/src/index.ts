@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
-import { matchesScope, parseScopeBlock } from '@bulig/scope';
+import { MAX_SCOPE_ENTRIES, matchesScope, parseScopeBlock } from '@bulig/scope';
 import { approvedScope, CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { LIMITS_RULE, renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
@@ -438,7 +438,7 @@ export default definePlugin({
       const parsed = parseScopeBlock(result);
       if (!parsed.ok) return [];
       const extra = [...new Set(parsed.scope)].filter((p) => !matchesScope(p, scope));
-      return extra.length <= MAX_EXTRA_FILES && extra.every((p) => !/[*?\s,]/.test(p) && !p.endsWith('/')) ? extra : [];
+      return extra.length <= MAX_EXTRA_FILES && scope.length + extra.length <= MAX_SCOPE_ENTRIES && extra.every((p) => !/[*?\s,]/.test(p) && !p.endsWith('/')) ? extra : [];
     };
 
     /**
@@ -586,7 +586,8 @@ export default definePlugin({
                 stageId: asked.id,
                 summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
                 scope: [...(scopeOf(stages) ?? []), ...files],
-                facts: [`You approved this plan before. The work now needs ${files.length === 1 ? 'one more file' : `${files.length} more files`}: ${files.join(', ')}`, 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
+                // One line per file: a channel cuts a long line, and a cut list would hide the last file.
+                facts: [`You approved this plan before. The work now needs ${files.length === 1 ? 'one more file' : `${files.length} more files`}:`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
               },
               job.id,
             );

@@ -43,7 +43,7 @@ export const widenedAfterApproval: Fixture = {
     if (planCards(rig, one.job).length !== 2 || one.last?.name !== 'approve-plan' || one.last.status !== 'running' || one.status !== 'awaiting_approval') {
       broken('a request for more files stops at a card', `the last stage is ${one.last?.name}, ${one.last?.status}`);
     }
-    if (!card.includes(WORKFLOW)) broken('the card names every file asked for', 'the workflow is not on the second card');
+    if (!card.includes(`New file: ${WORKFLOW}`)) broken('the card names every file asked for', 'the workflow is not on the second card');
     if (one.built !== 1) broken('nothing is built before the answer', `${one.built} builds ran`);
 
     // Whole folders: no request at all. The test is a plain fail, the job ends, and nobody is asked to approve it.

@@ -291,7 +291,7 @@ Every plan is checked by a second session (the critique) before the plan card go
 
 ### When the work needs a file you did not approve
 
-A plan can miss a file, most often an existing test that expects the old behaviour. If the test stage fails for that reason alone, it names the files (at most five, exact paths), and you get the plan card once more with those files added to the list ([ADR 0026](docs/adr/0026-ask-for-one-more-file.md)). Approve and the next build may change them. Deny and the job ends. A job asks this once at most, and nothing outside the list you approved is ever committed.
+A plan can miss a file, most often an existing test that expects the old behaviour. If the test stage fails for that reason alone, it names the files (at most five, exact paths), and you get the plan card once more with those files added to the list ([ADR 0026](docs/adr/0026-ask-for-one-more-file.md)). Approve and the next build may change them. Deny and the job ends. A job asks this once at most. The scope guard stays as strict as it was.
 
 ### When a review sends the work back
 

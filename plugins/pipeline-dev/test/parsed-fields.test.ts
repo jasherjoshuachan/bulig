@@ -50,7 +50,7 @@ const EXPECTED: Record<string, Expected> = {
   'plugins/gate-promise/src/index.ts :: call-with-text :: citedJobs': { n: 1, why: 'CLAIMS: the promise gate, judging an id against live jobs' },
   // Display only.
   'plugins/channel-telegram/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'display only: the progress line after a test or review stage; nothing reads it back' },
-  'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 4, why: 'not a decision, only cut to length: the plan and the critique for the next stage\'s prompt, where renderPrompt fences them as data (ADR 0017 point 3), and the plan and the review for the PR body, unfenced, screened by the github plugin before the push' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 6, why: 'not a decision, only cut to length: the plan and the critique for the next stage\'s prompt, where renderPrompt fences them as data (ADR 0017 point 3), and, for the PR body, unfenced and screened by the github plugin before the push, the plan and the review, and on a hand-over (ADR 0023) the plan and what the failing stage said' },
   // Markers that are not read from model text.
   'plugins/channel-telegram/src/index.ts :: marker-regex :: (ap|dn)': { n: 1, why: 'the data of a button a person taps, not model text' },
   'plugins/channel-telegram/src/index.ts :: marker-regex :: FAILED': { n: 1, why: 'a reason the github plugin writes ("merge failed:"), not model text' },

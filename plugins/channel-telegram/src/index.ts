@@ -384,7 +384,7 @@ export function progressLine(e: BuligEvent): string | undefined {
     case 'worktree.failed':
       return `${tag} could not set up a worktree: ${one(p.error, 300)}`;
     case 'pr.opened':
-      return `${tag} PR opened: ${one(p.url)}`;
+      return `${tag} PR opened${p.draft === true ? ', NOT ready to merge' : ''}: ${one(p.url)}`;
     case 'pr.failed':
       return `${tag} PR failed: ${one(p.error, 300)}`;
     case 'pr.merged':
@@ -419,7 +419,9 @@ export function progressLine(e: BuligEvent): string | undefined {
       if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
       const files = bullets(p.outOfScope, MAX_FILE_LINES);
       // Checks that kept failing on the PR come with their links too.
-      return `${tag} job failed: ${one(p.reason, 300)}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
+      const unfinished = typeof p.unfinished === 'string' && p.unfinished ? `\nThe work so far, NOT ready to merge: ${one(p.unfinished)}` : '';
+      const facts = Array.isArray(p.facts) ? p.facts.slice(0, 20).filter((f): f is string => typeof f === 'string' && f !== '').map((f) => `\n${one(f, 300)}`).join('') : '';
+      return `${tag} job failed: ${one(p.reason, 300)}${unfinished}${facts}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
     }
     case 'job.status':
       return ['done', 'failed', 'cancelled'].includes(String(p.to)) ? `${tag} job ${String(p.to)}` : undefined;

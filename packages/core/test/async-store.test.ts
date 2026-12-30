@@ -20,6 +20,7 @@ const types = (events: { type: string }[], prefix: string) => events.map((e) => 
 const UNEVEN_BEFORE = [9, 1, 6, 2, 8, 1, 4, 0];
 const UNEVEN_AFTER = [1, 7, 0, 5, 2, 6, 0, 3];
 
+// The tests about a deadline turn off the tries a plugin's call gets (storeRetryMs: 0, ADR 0027): they are about what one call does.
 // The queue rules below hold for any adapter, so they run on each one there is: SQLite always, Postgres where a server is
 // available (see pg-throwaway.ts). `make` opens a store on new data; `peek` opens a second store on the same data, for
 // looking at what is really there after the first has been given up on.
@@ -182,7 +183,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300 });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 300 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         slowNext = true;
@@ -212,7 +213,7 @@ for (const adapter of ADAPTERS) {
         let slowOnce = false;
         const store = slowStore(await adapter.make(), { before: (m) => (m === 'getJob' && slowOnce ? ((slowOnce = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 240 });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 240 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         slowOnce = true;
@@ -247,7 +248,7 @@ for (const adapter of ADAPTERS) {
         // The write of x.lost reaches the store and then answers late: past the deadline.
         const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
         box.ctx!.emit('x.lost', null);
@@ -278,7 +279,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
         box.ctx!.emit('x.a', null);
@@ -304,7 +305,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { before: (m) => (m === 'setJobStatus' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeTimeoutMs: 300 });
+        const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeRetryMs: 0, storeTimeoutMs: 300 });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         slowNext = true;
@@ -333,7 +334,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { after: (m) => (m === 'createJob' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [], store, storeTimeoutMs: 300 });
+        const k = kernelWith({ plugins: [], store, storeRetryMs: 0, storeTimeoutMs: 300 });
         await k.start();
         slowNext = true;
         const timedOut = expect(k.jobs.create({ repo: '/r', title: 't' })).rejects.toBeInstanceOf(StoreTimeoutError);
@@ -354,7 +355,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { after: (m) => (m === 'setState' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300 });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 300 });
         await k.start();
         slowNext = true;
         const timedOut = expect(box.ctx!.state.set('offset', 41)).rejects.toBeInstanceOf(StoreTimeoutError);
@@ -391,7 +392,7 @@ for (const adapter of ADAPTERS) {
         const inside = new Promise<void>((r) => (entered = r));
         const store = slowStore(await adapter.make(), { hang: (m) => stuck && m === 'getJob' && (entered(), true) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeTimeoutMs: 240, storeBrokenMs: 960, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+        const k = kernelWith({ plugins: [plugin], grants: { demo: ['jobs.write'] }, store, storeRetryMs: 0, storeTimeoutMs: 240, storeBrokenMs: 960, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         const job = await k.jobs.create({ repo: '/r', title: 't' });
         stuck = true;
@@ -478,7 +479,7 @@ for (const adapter of ADAPTERS) {
         let slowNext = false;
         const store = slowStore(await adapter.make(), { after: (m) => (m === 'appendEvent' && slowNext ? ((slowNext = false), late.hold()) : 0) });
         fakeTimers();
-        const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+        const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
         await k.start();
         slowNext = true;
         const timedOut = expect(box.ctx!.emitCommitted('x.lost', null)).rejects.toBeInstanceOf(StoreTimeoutError);
@@ -543,7 +544,7 @@ describe('when the store itself misbehaves', () => {
     });
     const errors: string[] = [];
     fakeTimers();
-    const k = createKernel({ store, plugins: [watch], enabled: ['w'], storeTimeoutMs: 100, storeBrokenMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+    const k = createKernel({ store, plugins: [watch], enabled: ['w'], storeRetryMs: 0, storeTimeoutMs: 100, storeBrokenMs: 300, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
     await k.start();
     store.commitDelay = 600; // the COMMIT would land at 600 ms, after the queue broke at 300 ms
     const creating = k.jobs.create({ repo: '/r', title: 't' }).then(() => 'ok', (e: unknown) => e);
@@ -609,7 +610,7 @@ describe('when the store itself misbehaves', () => {
     const store = slowStore(new SqliteStore(tempDb()), { hang: (m) => stuck && m === 'getJob' && (entered(), true) });
     const errors: string[] = [];
     fakeTimers();
-    const k = kernelWith({ plugins: [plugin], store, storeTimeoutMs: 180, storeBrokenMs: 540, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
+    const k = kernelWith({ plugins: [plugin], store, storeRetryMs: 0, storeTimeoutMs: 180, storeBrokenMs: 540, logger: { debug() {}, info() {}, warn() {}, error: (m) => void errors.push(m) } });
     await k.start();
     stuck = true;
     const got = box.ctx!.jobs.get('x').catch(() => {});

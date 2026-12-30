@@ -387,6 +387,24 @@ describe('progress', () => {
     ]);
   });
 
+  it('says a draft ended at its PR, and says job done for any other job', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const lines: string[] = [];
+    const end = async (title: string, ...stages: string[]) => {
+      const job = await b.d.ctx.jobs.create({ repo: '/r', title });
+      for (const stage of stages) await b.d.ctx.jobs.finishStage((await b.d.ctx.jobs.startStage(job.id, stage)).id, 'passed', {});
+      await b.d.ctx.jobs.setStatus(job.id, 'done');
+      return `[${job.id.slice(0, 8)}]`;
+    };
+    lines.push(`${await end('[draft] Fix the thing', 'pr')} draft finished: Bulig never merges a draft, so its PR is yours to merge`);
+    lines.push(`${await end('Fix the thing', 'pr')} job done`);
+    lines.push(`${await end('[draft] A pack job that opens no PR')} job done`);
+    lines.push(`${await end('[draft] A pack job that merges its own PR', 'pr', 'merge')} job done`);
+    await until(() => fake.texts().length === 4, 'four lines');
+    expect(fake.texts()).toEqual(lines);
+  });
+
   it('reports a failed pipeline', async () => {
     const fake = await startFake();
     const b = await boot(fake);
@@ -612,6 +630,49 @@ describe('/status, /history, /cancel', () => {
     await until(() => fake.texts(CHAT).some((t) => t.includes('cancelled. A stage')), 'reply');
   });
 
+  it('/cancel never says cancelled while the job is still open, and does not hold up the next command', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, {}, { cancelWaitMs: 2500 });
+    b.d.hooks.deaf = true; // the plugin that runs this job is switched off
+    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'Nobody home' });
+    await b.d.ctx.jobs.setStatus(job.id, 'running');
+    fake.say(CHAT, `/cancel ${job.id.slice(0, 8)}`);
+    fake.say(CHAT, '/status deadbeef');
+    await until(() => fake.texts(CHAT).length === 2, 'both replies');
+    expect(fake.texts(CHAT)[0]).toBe('No job starts with "deadbeef".');
+    expect(fake.texts(CHAT)[1]).toContain(`Job ${job.id.slice(0, 8)} is still open.`);
+    expect(fake.texts(CHAT).some((t) => t.includes('cancelled. A stage'))).toBe(false);
+    expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('running');
+  });
+
+  const MERGED = ['merge', 'passed'] as const;
+  it.each([
+    ['its merge landed first', [MERGED], 'done', 'stopped watching after the merge. The change stays merged, and nothing is reverted. The job ended done.'],
+    ['a revert was under way', [MERGED, ['revert', 'failed', { stopped: true }]], 'done', 'a revert PR may still open on GitHub'],
+    ['a revert PR had opened', [MERGED, ['revert', 'passed']], 'done', 'A revert PR is open on GitHub'],
+    ['a revert hit conflicts', [MERGED, ['revert', 'failed', { error: 'conflicts' }]], 'done', 'The change stays merged, and nothing is reverted.'],
+    ['its merge was already asked for', [['merge', 'running']], 'cancelled', 'cancelled, but its merge was already asked for and may still go through.'],
+    ['its PR was being opened', [['pr', 'running']], 'cancelled', 'cancelled, but its PR was already being opened and may still appear'],
+    ['it finished first with nothing merged', [], 'done', 'was not cancelled: it ended done first.'],
+    ['it failed first', [], 'failed', 'was not cancelled: it ended failed first.'],
+  ] as Array<[string, Array<readonly [string, 'running' | 'passed' | 'failed', Record<string, unknown>?]>, 'done' | 'failed' | 'cancelled', string]>)('/cancel says how the job really ended when %s', async (_why, rows, status, reply) => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const { jobs } = b.d.ctx;
+    const job = await jobs.create({ repo: '/r', title: 'A race' });
+    await jobs.setStatus(job.id, 'running');
+    b.d.hooks.cancel = async () => {
+      for (const [name, state, output] of rows) {
+        const stage = await jobs.startStage(job.id, name);
+        if (state !== 'running') await jobs.finishStage(stage.id, state, output ?? {});
+      }
+      await jobs.setStatus(job.id, status);
+    };
+    fake.say(CHAT, `/cancel ${job.id}`);
+    await until(() => fake.texts(CHAT).some((t) => t.includes(reply)), 'the reply');
+    expect(fake.texts(CHAT).some((t) => t.includes('cancelled. A stage'))).toBe(false);
+  });
+
   it('/cancel on a job waiting for approval takes the deny path', async () => {
     const fake = await startFake();
     const b = await boot(fake);
@@ -631,7 +692,7 @@ describe('/status, /history, /cancel', () => {
     // The driver plays the pipeline and ends the job on cancel.requested; nothing was denied.
     await until(async () => (await b.d.ctx.jobs.get(job.id))!.status === 'cancelled', 'cancel.requested reached the pipeline');
     expect(b.d.seen).toEqual([]);
-    await until(() => fake.texts(CHAT).some((t) => t.includes('stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.')), 'reply');
+    await until(() => fake.texts(CHAT).some((t) => t.includes('stopped watching after the merge. The change stays merged, and nothing is reverted.')), 'reply');
     expect(fake.texts(CHAT).some((t) => t.includes(' cancelled. A stage'))).toBe(false);
   });
 

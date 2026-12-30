@@ -229,7 +229,7 @@ All **experimental**: one producer and one or two consumers each. The memory plu
 | `monitor.stale` | monitor, once a day | `{ count, jobs, summary }`. Each job is `{ id, status, quietHours }`, at most 20. |
 | `monitor.loop` | monitor, once a day | `{ repo, jobs, streak, summary }` |
 
-channel-telegram posts `monitor.changed` to its allowed chats. Nothing posts `memory.upkeep`, `monitor.stale` or `monitor.loop` yet.
+channel-telegram posts `monitor.changed`, and the `summary` of `monitor.stale` and `monitor.loop`, to its allowed chats. Nothing posts `memory.upkeep` yet.
 
 ### Posts from a plugin (ADR 0021)
 

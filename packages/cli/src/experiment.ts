@@ -14,7 +14,7 @@ export interface ExperimentDeps {
 const USAGE = 'usage: bulig experiment <name> [--json]';
 
 const HELD: Record<Guard, string> = {
-  'warned-checks': 'more gate checks warned than with the current wording',
+  'warned-checks': 'more gate checks warned per checked job than with the current wording',
   cost: `the median cost is over ${COST_LIMIT} times the current one`,
   'gates-unknown': 'a gate checked fewer than half of the judged jobs in an arm, so the warned checks cannot be compared',
   'cost-unknown': 'the cost is on record for fewer than half of the judged jobs in an arm, so the costs cannot be compared',
@@ -23,7 +23,7 @@ const HELD: Record<Guard, string> = {
 const pad = (s: string, n: number) => s + ' '.repeat(Math.max(0, n - s.length));
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
-/** `bulig experiment <name>`: compare the two wordings (ADR 0020). It reads, and changes nothing. Exit code 0 only for "promote". */
+/** `bulig experiment <name>`: compare the two wordings (ADR 0020). It writes no job and no event (opening an older SQLite store still updates its tables). Exit code 0 only for "promote". */
 export async function cmdExperiment(args: string[], io: Io, deps: ExperimentDeps): Promise<number> {
   let parsed;
   try {

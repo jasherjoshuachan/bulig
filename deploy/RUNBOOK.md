@@ -531,6 +531,7 @@ The kernel holds its executor lease for 30 s and renews it every 10 s. On a virt
 ```
 
 - **Set both.** `lease` alone keeps the kernel up, but the worker gateway has its own 30 s limit: after a longer freeze it takes the running stage back and starts it again, and it does that only once per stage.
+- The worker takes its own limit from `heartbeatTimeoutMs`, sent with each stage, so there is nothing to set on its side. A worker from before that gives a stage up after 30 s without an answer.
 - The price of `heartbeatTimeoutMs`: a worker that is really dead is noticed that much later.
 - `lease` needs both of its keys. `ttlMs` is 5000 to 600000, `heartbeatMs` 1000 to 60000 and at most half of `ttlMs`.
 - The rule does not change: a kernel that cannot show it holds the lease stops writing at once.

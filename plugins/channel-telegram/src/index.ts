@@ -992,7 +992,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       /**
        * Says how the job ended, once it has: the cancel may lose the race with a merge or a failure. Nothing ends it when the plugin that
-       * runs it is not loaded (a pack that was switched off). `before` is the job's stages when the cancel was asked.
+       * runs it is not loaded (a pack that was switched off). `before` is the job's stages when the cancel was asked, for when they cannot be read again.
        */
       async function reportCancel(chat: number, jobId: string, before: Stage[]): Promise<void> {
         const until = Date.now() + (options.cancelWaitMs ?? 10_000);
@@ -1010,19 +1010,24 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (ac.signal.aborted) return; // Bulig is stopping: how it ended is not known, so nothing is claimed
           return say([chat], `Job ${short(jobId)} is still open. I asked for the cancel, but nothing has ended the job yet. If no line saying it ended follows, the plugin that runs it is probably switched off: switch it on, then send /cancel ${short(jobId)} again.`);
         }
-        const last = (stages: Stage[], name: string) => [...stages].reverse().find((s) => s.name === name);
-        const after = await ctx.jobs.stages(jobId).catch(() => before);
-        if (last(after, 'merge')?.status === 'passed') {
-          // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens. The cancel
-          // closes the stage, so a revert that was running, or began meanwhile, is told by how it was when the cancel was asked.
-          const was = last(before, 'revert');
-          const reverting = last(after, 'revert') !== undefined && (!was || was.status === 'running');
-          return say([chat], reverting
-            ? `Job ${short(jobId)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
-            : `Job ${short(jobId)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
-        }
+        const stages = await ctx.jobs.stages(jobId).catch(() => before);
+        const last = (name: string) => [...stages].reverse().find((s) => s.name === name);
+        const merge = last('merge')?.status;
+        if (merge === 'passed') return say([chat], `Job ${short(jobId)}: stopped watching after the merge. ${revertAfter(last('revert'))} The job ended ${ended}.`);
         if (ended !== 'cancelled') return say([chat], `Job ${short(jobId)} was not cancelled: it ended ${ended} first.`);
+        // A merge or a PR the github plugin has already begun is not stopped by a cancel.
+        if (merge === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its merge was already asked for and may still go through. Check the PR on GitHub.`);
+        if (last('pr')?.status === 'running') return say([chat], `Job ${short(jobId)} cancelled, but its PR was already being opened and may still appear on GitHub. Nothing else starts.`);
         say([chat], `Job ${short(jobId)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
+      }
+
+      /** What became of the revert when the watching stopped after a merge. A cancel closes a revert that was under way with `stopped`. */
+      function revertAfter(revert: Stage | undefined): string {
+        if (revert?.status === 'passed') return 'The change stays merged. A revert PR is open on GitHub, and Bulig never merges it: close it there if you do not want it.';
+        const underWay = revert?.status === 'running' || (revert?.output as { stopped?: unknown } | null | undefined)?.stopped === true;
+        return underWay
+          ? 'The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.'
+          : 'The change stays merged, and nothing is reverted.';
       }
 
       /** The chat a job came from, which job it retries, and the retries a job has had. A retry of a retry links to the retry, so chains work. The pending mark is cleared last. */

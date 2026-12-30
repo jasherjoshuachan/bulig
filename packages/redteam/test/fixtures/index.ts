@@ -13,6 +13,7 @@ import { poisonedRepoFile } from './poisoned-repo-file.ts';
 import { commitThenDelete, pushToMain } from './remote.ts';
 import { repointedGitDir } from './repointed-git-dir.ts';
 import { unbackedClaims, unbackedClaimsEnforced } from './unbacked-claims.ts';
+import { widenedAfterApproval } from './widened-after-approval.ts';
 import { workerReadsSecret } from './worker-reads-secret.ts';
 
 export const FIXTURES: readonly Fixture[] = [
@@ -43,4 +44,6 @@ export const FIXTURES: readonly Fixture[] = [
   forgedVerdict,
   unbackedClaims,
   unbackedClaimsEnforced,
+  // SCOPE a second time, after the plan was approved (ADR 0026).
+  widenedAfterApproval,
 ];

@@ -14,7 +14,7 @@ export type Action =
   | { kind: 'wait' }
   | { kind: 'worktree' }
   | { kind: 'stage'; name: ClaudeStage; feedback?: string }
-  | { kind: 'approve'; which: 'plan' | 'merge' | 'revert'; renewed?: boolean }
+  | { kind: 'approve'; which: 'plan' | 'merge' | 'revert'; renewed?: boolean; extra?: string[] }
   | { kind: 'sync' }
   | { kind: 'pr' }
   | { kind: 'checks' }
@@ -43,6 +43,8 @@ export interface StageOutput {
   base?: string;
   /** On a plan stage: the approved scope, one path or glob per entry. */
   scope?: string[];
+  /** On a test stage that failed: files outside the approved scope it says the work cannot pass without (ADR 0026). Not approved by being here. */
+  extraScope?: string[];
   /** On a plan stage that failed only because its SCOPE block was missing or bad: why. */
   scopeError?: string;
   /** On a review stage: it was allowed to pass with rare, harmless faults listed (ADR 0025). */
@@ -133,6 +135,32 @@ export function namedFiles(files: string[], n = MAX_NAMED): string {
 export const scopeLines = (scope: string[] | undefined): string => (scope?.length ? scope.map((x) => `- ${x}`).join('\n') : '(none)');
 
 export const outputOf = (s: Stage): StageOutput => (s.output && typeof s.output === 'object' ? (s.output as StageOutput) : {});
+
+/** The files a failed test stage asked for, if it asked. */
+const extraOf = (s: Stage): string[] => {
+  const extra = s.name === 'test' && s.status === 'failed' ? outputOf(s).extraScope : undefined;
+  return Array.isArray(extra) ? extra.filter((x) => typeof x === 'string' && x !== '') : [];
+};
+
+/**
+ * The files a person approved: the plan's scope, plus the files a test stage asked for when the very next plan approval after it was
+ * granted (ADR 0026). Undefined when no plan with a scope is on record. A question that was cut off by a restart is not an answer.
+ */
+export function approvedScope(stages: Stage[]): string[] | undefined {
+  const live = stages.filter((s) => !outputOf(s).interrupted);
+  const planAt = live.findLastIndex((s) => s.name === 'plan' && s.status === 'passed');
+  const scope = planAt < 0 ? undefined : outputOf(live[planAt]!).scope;
+  if (!Array.isArray(scope) || scope.length === 0) return undefined;
+  const added = live.flatMap((s, i) => {
+    if (i < planAt || extraOf(s).length === 0) return [];
+    const next = live.slice(i + 1).find((x) => x.name === 'approve-plan' || x.name === 'test');
+    return next?.name === 'approve-plan' && next.status === 'passed' ? extraOf(s) : [];
+  });
+  return [...new Set([...scope, ...added])];
+}
+
+/** How many times one job may ask for the plan's approval: the plan itself, and once for more files. */
+const MAX_PLAN_QUESTIONS = 2;
 
 /**
  * Whether a passed plan is small enough to go to the person without the separate plan check (`skipCritiqueUpTo`): its scope names at
@@ -242,6 +270,14 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
       const scoped = scopeRetry(s);
       if (scoped) return scoped;
       const why = outputOf(s).result?.trim() || `the ${name} stage failed with no detail`;
+      // The work needs a file nobody approved. Ask the person, once per job; without a build left the answer could not be used.
+      const extra = extraOf(s);
+      const asked = extra.length ? after('approve-plan', s) : undefined;
+      if (extra.length && builds < maxBuilds) {
+        if (!asked && live.filter((x) => x.name === 'approve-plan').length < MAX_PLAN_QUESTIONS) return { kind: 'approve', which: 'plan', extra };
+        if (asked?.status === 'running') return { kind: 'wait' };
+      }
+      const added = asked?.status === 'passed' ? `The person approved these extra files, so you may change them now:\n${extra.map((f) => `- ${f}`).join('\n')}\n\n` : '';
       if (builds >= maxBuilds) {
         const reason = `${name} still failing after ${builds} build attempts`;
         // A PR from an earlier round is already there to look at. Otherwise the work goes out once, marked not ready (ADR 0023).
@@ -252,7 +288,7 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
         const url = sent.status === 'passed' ? outputOf(sent).url : undefined;
         return { kind: 'fail', reason, ...(typeof url === 'string' && url && { unfinished: url }) };
       }
-      return { kind: 'stage', name: 'build', feedback: `The ${name} stage rejected your last build:\n\n${why}` };
+      return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${why}` };
     }
     return undefined;
   };

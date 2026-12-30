@@ -1,6 +1,6 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
-import { parseScopeBlock } from '@bulig/scope';
-import { CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
+import { matchesScope, parseScopeBlock } from '@bulig/scope';
+import { approvedScope, CLAUDE_STAGES, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { LIMITS_RULE, renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
 import { eyesFor, parseEyes } from './eyes.ts';
@@ -101,6 +101,8 @@ const EYES_STAGES = new Set(['deploy', 'live', 'approve-revert', 'revert']);
 const SHA40 = /^[0-9a-f]{40}$/;
 const STRONG = new Set<ClaudeStage>(['plan', 'critique', 'review']);
 const MAX_PROMPT_TEXT = 12_000;
+/** The most files one job may ask for after its plan was approved (ADR 0026). */
+const MAX_EXTRA_FILES = 5;
 
 const clip = (s: string, n = MAX_PROMPT_TEXT) => (s.length > n ? `${clipText(s, n)}\n[cut: ${s.length - n} more characters]` : s);
 /** One line, no hidden characters, cut at n. */
@@ -424,11 +426,19 @@ export default definePlugin({
       }
     }
 
-    /** The scope the person approved with the plan. Undefined if the plan on record has none. */
-    const scopeOf = (stages: Stage[]): string[] | undefined => {
-      const plan = [...stages].reverse().find((s) => s.name === 'plan' && s.status === 'passed');
-      const scope = plan ? outputOf(plan).scope : undefined;
-      return Array.isArray(scope) && scope.length > 0 ? scope : undefined;
+    /** The files the person approved, with the plan or after it (ADR 0026). Undefined if the plan on record has none. */
+    const scopeOf = approvedScope;
+
+    /**
+     * The files a failed test stage says the work cannot pass without, from a SCOPE block in its reply. Only exact paths the scope does
+     * not cover yet, and only a few: this asks for one more file, not for a new plan. Anything else is no request, and the stage is a
+     * plain fail. No spaces or commas either, since the card names them in one of Bulig's own lines. It gives nothing by itself: the files become part of the scope only when a person approves them.
+     */
+    const extraFiles = (result: string, scope: string[]): string[] => {
+      const parsed = parseScopeBlock(result);
+      if (!parsed.ok) return [];
+      const extra = [...new Set(parsed.scope)].filter((p) => !matchesScope(p, scope));
+      return extra.length <= MAX_EXTRA_FILES && extra.every((p) => !/[*?\s,]/.test(p) && !p.endsWith('/')) ? extra : [];
     };
 
     /**
@@ -565,7 +575,23 @@ export default definePlugin({
           const stageName = `approve-${action.which}`;
           const asked = await ctx.jobs.startStage(job.id, stageName);
           await ctx.jobs.setStatus(job.id, 'awaiting_approval');
-          if (action.which === 'plan') {
+          if (action.which === 'plan' && action.extra) {
+            // A second question about the same plan. The files are parsed paths, as on the first card; the reason is model text.
+            const files = action.extra;
+            await announce(
+              'approval.requested',
+              {
+                jobId: job.id,
+                kind: 'plan',
+                stageId: asked.id,
+                summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
+                scope: [...(scopeOf(stages) ?? []), ...files],
+                facts: [`You approved this plan before. The work now needs ${files.length === 1 ? 'one more file' : `${files.length} more files`}: ${files.join(', ')}`, 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
+              },
+              job.id,
+            );
+            await markAsked(job.id, asked.id);
+          } else if (action.which === 'plan') {
             // `summary` is all model text (the plan, the critique, the evidence lines made from what they said). `facts` is Bulig's own: built
             // from stored fields, never from model text. The channels put the summary in a marked block and the facts after it (ADR 0017 point 4).
             const checked = lastOf(stages, 'critique') !== undefined;
@@ -976,6 +1002,10 @@ export default definePlugin({
           if (verdict !== 'PASS') {
             status = 'failed';
             if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a usable VERDICT line, so it counts as a fail.)`;
+            if (p.stage === 'test' && verdict === 'FAIL') {
+              const extra = extraFiles(result, scopeOf(await stagesOf(e.jobId)) ?? []);
+              if (extra.length) out.extraScope = extra;
+            }
           }
         }
         // Until the stage is closed below, a failed read or write here would fail the job and leave the stage running.

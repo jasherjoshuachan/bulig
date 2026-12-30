@@ -163,3 +163,13 @@ If a replayed run emits the same type at the same position with other content (p
 18. **The key is kept in plugin state, not in a new column.** A `cause_key` column on `stages` would be tidier, but it changes the record that the copy-over tool (PR-E) reads, and it needs a migration on both stores. Moving it later is a one-off copy.
 19. **A replay that writes other content is logged as an error and not written, not written over the first.** The first content is what the subscribers heard. Overwriting it would make the log say something nobody was told.
 20. **The comparison is on payload and job id.** The source is the plugin's name either way, and the type is part of the id. Content that differs only by a lone surrogate or a NUL (the stores rewrite those) may be logged as different when it is not. That costs a log line and nothing else.
+
+## Addendum, 30 Dec 2026: the lease's length is a setting
+
+The first server is a virtual machine on a shared computer. When that computer ran out of memory, the machine stopped for up to 38 s, longer than the 30 s lease, and the kernel restarted.
+
+- The config takes `lease: { ttlMs, heartbeatMs }`. Left out, nothing changes: 30 s, renewed every 10 s.
+- The rule is the same. A refused, failed or late renewal ends the kernel, with no retry.
+- A longer lease means a longer wait after a crash, up to `ttlMs`. A clean stop still hands the lease back at once.
+- The lease only keeps the kernel up. A stage on a remote worker also needs a longer `heartbeatTimeoutMs` in the worker gateway, or the gateway takes it back after the freeze.
+- `heartbeatMs` is at most 60 s, because `health.sh` has to see a renewal within its wait.

@@ -104,3 +104,26 @@ describe('where the config comes from', () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 });
+
+describe('the lease setting', () => {
+  const load = (lease: unknown) => {
+    const root = mkdtempSync(join(tmpdir(), 'bulig-cfglease-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'bulig.config.json'), JSON.stringify({ lease }));
+    return () => loadConfig(root, root, {}).config.lease;
+  };
+  it('is read when it is there and left out when it is not', () => {
+    expect(load({ ttlMs: 120_000, heartbeatMs: 30_000 })()).toEqual({ ttlMs: 120_000, heartbeatMs: 30_000 });
+    expect(load({ ttlMs: 120_000, heartbeatMs: 60_000 })()).toEqual({ ttlMs: 120_000, heartbeatMs: 60_000 });
+    expect(load(undefined)()).toBeUndefined();
+  });
+  it('is refused when a missed beat would lose the lease, a key is missing or unknown, or a number is out of range', () => {
+    expect(load({ ttlMs: 30_000, heartbeatMs: 15_001 })).toThrow(/heartbeatMs must be at most half of ttlMs/);
+    expect(load({ ttlMs: 120_000 })).toThrow(/heartbeatMs/);
+    expect(load({ ttlMs: 120_000, heartbeatMs: 30_000, waitMs: 1 })).toThrow(/waitMs/);
+    expect(load({ ttlMs: 4_999, heartbeatMs: 1_000 })).toThrow(/ttlMs/);
+    expect(load({ ttlMs: 600_001, heartbeatMs: 30_000 })).toThrow(/ttlMs/);
+    expect(load({ ttlMs: 600_000, heartbeatMs: 60_001 })).toThrow(/heartbeatMs/);
+    expect(load({ ttlMs: 120_000.5, heartbeatMs: 30_000 })).toThrow(/ttlMs/);
+  });
+});

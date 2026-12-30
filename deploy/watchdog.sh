@@ -9,8 +9,8 @@
 #                 as the bulig role over the unix socket; the password goes in through a PGPASSFILE in the unit's private RuntimeDirectory.
 #   watchdog-env  /etc/bulig/watchdog.env (root, 0600): BULIG_WATCHDOG_ALERT and the optional settings below. Read line by line, never
 #                 sourced; only the names in BULIG_WATCHDOG_KEYS are accepted.
-# Fresh means the lease row is live (expires_at is after the database's clock_timestamp()). The kernel renews it every 10 s for 30 s, so a
-# live row proves a renewal in the last 30 s.
+# Fresh means the lease row is live (expires_at is after the database's clock_timestamp()). By default the kernel renews it every 10 s for
+# 30 s, so a live row proves a renewal in the last 30 s. A longer `lease` in the config makes a dead kernel show that much later.
 # Debounce: the state ("up" or "down <epoch> <utc>") is kept in the unit's StateDirectory. One alert when an outage starts, one when it ends,
 # nothing in between. A miss is checked again after BULIG_WATCHDOG_GRACE_S (default 45: the 30 s lease plus a restart) before it counts, so
 # a kernel that restarts on its own is not an outage. If the alert command fails, the state is not moved on, so the next run tries again.

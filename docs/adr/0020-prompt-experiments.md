@@ -33,7 +33,7 @@ job got, and nobody wrote down beforehand what "better" would mean.
    it is left out and the command says how many: the good result may belong to the other wording. A job that would not read as clean stays counted against the arm it started in.
    - `not enough jobs yet`;
    - `promote`: the new wording went through clean more often, by a one-sided exact test at 0.05, and neither guard is worse;
-   - `held by a guard`: better on the measure, but more gate checks warned in its jobs (one per warned verdict, not per claim; marks of "false"
+   - `held by a guard`: better on the measure, but more gate checks warned per checked job (one per warned verdict, not per claim; marks of "false"
      taken off), or its median cost is over 1.25 times the other's, or the record is too thin to compare. A job's cost is known only when every
      model stage try has one, and the median is over those jobs. With the cost known for fewer than half of the judged jobs in either arm, it is held
      (`cost-unknown`). When a gate checked some judged jobs but fewer than half of either arm, it is held too (`gates-unknown`);

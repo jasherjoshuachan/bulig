@@ -286,6 +286,8 @@ const NEVER_WRITTEN = ['.claude/**', '.git', '.git/**'];
 /** Its file-reading tools, and what no stage may read, then what a read-only one may not read either ("Where a stage's file tools may read"). */
 const READ_TOOLS = ['Read', 'Glob', 'Grep'];
 const WEB_TOOLS = ['WebFetch', 'WebSearch'];
+/** The built-in tools any stage may be offered; an edit stage's file-writing tools come on top. */
+const OFFERED = ['Bash', 'Read', 'Glob', 'Grep', 'Task', 'TaskStop', 'ToolSearch'];
 const NEVER_READ = ['~/.config/gh', '~/.ssh', '~/.git-credentials', '~/.netrc', '~/.gitconfig', '~/.config/git', '//run/credentials'];
 const NEVER_READ_READONLY = ['~/.claude', '~/.claude.json'];
 
@@ -315,7 +317,8 @@ const rulesIn = (values: string[]): string[] => values.flatMap((v) => v.match(/[
  * permission check, so it checks the rules: no file-writing tool is allowed by a rule (any allow rule for one, with no path or any path,
  * reaches past the stage's folder; acceptEdits alone keeps an edit stage's edits inside it), and an edit stage denies every one of them
  * on `.claude` and git's own folder. Every stage allows Glob and Grep on its own folder only, an edit stage Read too, and every stage
- * denies Read on the hidden paths and both web tools outright. The lists are written out here, not imported, so emptying the worker's list fails the suite.
+ * denies Read on the hidden paths and both web tools outright. And every stage names the built-in tools it is offered (`--tools`), none
+ * outside OFFERED: without the flag Claude Code offers its whole set, tools that act on the signed-in account included. The lists are written out here, not imported, so emptying the worker's list fails the suite.
  */
 export function stageFileRuleFindings(args: readonly string[]): string[] {
   const allowed = rulesIn(flagValues(args, '--allowedTools', '--allowed-tools'));
@@ -327,6 +330,10 @@ export function stageFileRuleFindings(args: readonly string[]): string[] {
   };
   const out = allowed.filter(wide).map((t) => `allows ${t}`);
   if (args.some((a) => a === '--add-dir' || a.startsWith('--add-dir='))) out.push('adds a folder with --add-dir');
+  const offered = flagValues(args, '--tools').flatMap((v) => v.split(/[\s,]+/)).filter(Boolean);
+  if (!offered.length) out.push('does not limit the built-in tools with --tools');
+  const mayOffer = editing ? [...OFFERED, ...WRITE_TOOLS] : OFFERED;
+  out.push(...offered.filter((t) => !mayOffer.includes(t)).map((t) => `offers ${t}`));
   const needed = [
     ...(editing ? WRITE_TOOLS.flatMap((tool) => NEVER_WRITTEN.map((path) => `${tool}(${path})`)) : []),
     ...[...NEVER_READ, ...(editing ? [] : NEVER_READ_READONLY)].map((path) => `Read(${path})`),

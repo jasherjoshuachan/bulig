@@ -98,7 +98,7 @@ describe('the wire', () => {
     expect(sent.every((c) => (c.params.link_preview_options as { is_disabled?: boolean } | undefined)?.is_disabled === true)).toBe(true);
   });
 
-  it('is subscribed last, so no other handler\'s number (part of the event ids) moves', async () => {
+  it('is subscribed after the older handlers, with the daily reports behind it, so no handler\'s number (part of the event ids) moves', async () => {
     const fake = await startFake();
     const patterns: string[] = [];
     const plugin = createTelegramChannel();
@@ -108,7 +108,7 @@ describe('the wire', () => {
       config: { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0, resendCardsEverySec: 0 },
     } as unknown as PluginContext);
     await plugin.stop?.();
-    expect(patterns.indexOf('channel.post.requested')).toBe(patterns.length - 1);
+    expect(patterns.slice(-3)).toEqual(['channel.post.requested', 'monitor.stale', 'monitor.loop']);
   });
 });
 

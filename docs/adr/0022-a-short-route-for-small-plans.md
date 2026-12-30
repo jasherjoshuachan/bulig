@@ -17,4 +17,4 @@ Every job runs a second strong-model session over the plan (the critique) before
 ## Consequences
 
 - A small plan with a wrong idea is now caught by the person, the tests or the review, not before the build. That can cost a build round.
-- The skip is worked out from the recorded stages, so a restart lands on the same answer. A critique that already ran, or is running, still counts if the setting changes in between.
+- The skip is worked out from the recorded stages, so a restart lands on the same answer. A critique that already ran still counts if the setting changes in between. One that was running when Bulig restarted is dropped, and the new setting decides whether it runs again.

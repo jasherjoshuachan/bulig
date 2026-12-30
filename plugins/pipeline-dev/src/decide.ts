@@ -45,6 +45,8 @@ export interface StageOutput {
   scope?: string[];
   /** On a plan stage that failed only because its SCOPE block was missing or bad: why. */
   scopeError?: string;
+  /** On a review stage: it was allowed to pass with rare, harmless faults listed (ADR 0025). */
+  mayListLimits?: boolean;
   /** On an edit stage whose commit was refused: the files outside the approved scope. */
   outOfScope?: string[];
   /** On an edit stage that was committed in warn mode: the files that were outside the approved scope. */

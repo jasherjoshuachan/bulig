@@ -1531,13 +1531,31 @@ describe('a second PR request after a rebuild', () => {
     const { sha } = (await h.waitFor('commit.done', 2)).payload as { sha: string };
     // GitHub says the PR for this branch already exists.
     h.setState({ log: join(h.root, 'gh.log'), createExists: true });
-    h.fire('pr.requested', { cwd: first.cwd, branch: first.branch, title: 'Add new.txt', body: 'because', expectSha: sha });
+    h.fire('pr.requested', { cwd: first.cwd, branch: first.branch, title: 'Add new.txt', body: '@round two\nits review', expectSha: sha });
     const second = (await h.waitFor('pr.opened', 2)).payload as { url: string; number: number; headSha: string };
     expect(second).toEqual({ url: first.url, number: first.number, headSha: sha });
     expect(h.seen.some((e) => e.type === 'pr.failed')).toBe(false);
     // origin's branch moved forward: the first head is still in its history, so nothing was rewritten.
     expect(git(h.origin, 'rev-parse', first.branch)).toBe(sha);
     expect(() => git(h.origin, 'merge-base', '--is-ancestor', first.headSha, first.branch)).not.toThrow();
+    // The PR's text is the new round's: the old one held a review of code that is no longer the head. Raw, so a leading @ is not a file.
+    const edits = h.calls().filter((c) => c.args.includes('PATCH'));
+    expect(edits.map((c) => c.args)).toEqual([['api', '--method', 'PATCH', 'repos/{owner}/{repo}/pulls/7', '--raw-field', 'body=@round two\nits review', '--silent']]);
+  });
+
+  it('fails the step when the PR text cannot be replaced, so an old review never stands over new code', async () => {
+    const h = await setup();
+    h.setState({ log: join(h.root, 'gh.log'), createExists: true, editExit: 1 });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-8' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-8', title: 'T', body: 'new', expectSha: git(cwd, 'rev-parse', 'HEAD') });
+    expect(((await h.waitFor('pr.failed')).payload as { error: string }).error).toMatch(/update the PR text/);
+  });
+
+  it('a new PR is opened with its text and not edited after', async () => {
+    const h = await setup();
+    await openPr(h);
+    expect(h.calls().some((c) => c.args.includes('PATCH'))).toBe(false);
   });
 });
 

@@ -80,6 +80,12 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
   pages.forEach((p, i) => {
     if (i !== state.dropPage) console.log(JSON.stringify([total, p]));
   });
+} else if (group === 'api' && args.includes('PATCH') && args.some((a) => /^repos\/\{owner\}\/\{repo\}\/pulls\/\d+$/.test(a))) {
+  // A new body for an open PR. The call is in the log; editExit makes it fail.
+  if (state.editExit) {
+    console.error('HTTP 403: Resource not accessible by integration');
+    process.exit(state.editExit);
+  }
 } else if (group === 'pr' && sub === 'list') {
   // prList: [{ number, url, headRefOid, state, head }]. Filtered by --head, as gh does.
   const want = args[args.indexOf('--head') + 1];

@@ -293,7 +293,7 @@ Every plan is checked by a second session (the critique) before the plan card go
 
 The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number.
 
-Set `limitsFromBuild` to a build number and, from that build on, the reviewer may pass a change whose only faults are both rare and harmless, with each one listed under `KNOWN LIMITS` ([ADR 0025](docs/adr/0025-rare-harmless-faults-are-listed.md)). A leaked secret, lost data, a weakened check or a fault in normal use still fails it. The merge card and the PR say that this rule applied. Default `0`: never; the example configs use `2`.
+Set `limitsFromBuild` to a build number and, from that build on, once a review has sent the work back, the reviewer may pass a change whose only faults are both rare and harmless, with each one listed under `KNOWN LIMITS` ([ADR 0025](docs/adr/0025-rare-harmless-faults-are-listed.md)). A leaked secret, lost data, a weakened check or a fault in normal use still fails it. The merge card and the PR say that this rule applied; a PR that is already open gets its text replaced with the new round's. Default `0`: never; the example configs use `2`.
 
 ### When a job runs out of build attempts
 

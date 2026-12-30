@@ -35,7 +35,7 @@ export const AT_NOTE = `Every at sign in this prompt is written as the full-widt
  * and harmless. It fills the `{{limits}}` slot, and is Bulig's own text.
  */
 export const LIMITS_RULE = `
-This change has already been sent back and rebuilt, so one kind of fault no longer fails it: one that is both rare and harmless. This overrides the first two rules above for that kind of fault, and nothing else.
+An earlier review sent this change back and it was rebuilt, so one kind of fault no longer fails it: one that is both rare and harmless. This overrides the first two rules above for that kind of fault, and nothing else.
 
 - Rare: someone using the change the way the task describes would not run into it. An input, name or case the task mentions is never rare.
 - Harmless: when it happens, nothing is lost, damaged, exposed or wrongly allowed, the person can see it or carry on, and nothing that worked before the change breaks in normal use.

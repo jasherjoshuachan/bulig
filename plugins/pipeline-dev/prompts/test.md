@@ -19,7 +19,7 @@ Do this:
 
 Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe the input instead: name the constant, the length, the break point, and what was left over.
 
-Finish with the failing output if anything failed, then a final line that is exactly one of:
+Finish with the failing output if anything failed, with any such value taken out of it, then a final line that is exactly one of:
 
 VERDICT: PASS
 VERDICT: FAIL

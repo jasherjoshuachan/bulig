@@ -64,12 +64,13 @@ describe('prompt templates and data blocks', () => {
     const review = templateOf('review');
     expect(review).toMatch(/FAIL when you have shown.*breaks something the task details ask for/);
     expect(review).toContain('the plan cannot ask for less than the task does');
+    expect(review).toMatch(/FAIL for a secret, debug output or a stray file left in.*test removed, skipped or weakened.*neither asks for nor needs/);
     expect(review).toMatch(/cannot both be met.*That alone is not a FAIL/);
     expect(review.trimEnd()).toMatch(/VERDICT: PASS\nVERDICT: FAIL$/);
   });
 
-  it('the judges are told to describe a secret-shaped input, since the screen refuses a reply that holds one', () => {
-    for (const name of ['review', 'test']) expect(templateOf(name), name).toMatch(/Never put a secret, a token, or an encoded form of one in your reply/);
+  it('the stages that see test inputs are told to describe a secret-shaped input, since the screen refuses a reply that holds one', () => {
+    for (const name of ['build', 'review', 'test']) expect(templateOf(name), name).toMatch(/Never put a secret, a token, or an encoded form of one in your reply/);
   });
 
   it('the rule is in the ADR words, with no em dash', () => {

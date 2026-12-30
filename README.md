@@ -285,6 +285,10 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
+### When a review sends the work back
+
+The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number.
+
 ### Base sync and checks before the merge card
 
 CI runs on the PR merged with its base, not on the branch alone, and the base can move while a job runs. So two steps run without Claude ([ADR 0014](docs/adr/0014-sync-the-base-and-wait-for-checks.md)):

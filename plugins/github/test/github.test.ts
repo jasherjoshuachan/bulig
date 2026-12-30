@@ -2766,8 +2766,8 @@ describe('the github door', () => {
       await new Promise((r) => setTimeout(r, 15));
     }
   };
-  const answered = async (h: H, types: string[]) => {
-    const end = Date.now() + 10_000;
+  const answered = async (h: H, types: string[], ms = 10_000) => {
+    const end = Date.now() + ms;
     for (;;) {
       const hit = h.seen.find((e) => types.includes(e.type));
       if (hit) return hit;
@@ -3105,7 +3105,7 @@ describe('the github door', () => {
       git(r.cwd, 'update-ref', `refs/heads/${r.branch}`, tip);
       git(r.cwd, 'reset', '-q', '--hard');
       open(h, { ...r, sha: tip });
-      const out = await answered(h, ['pr.opened', 'pr.failed']);
+      const out = await answered(h, ['pr.opened', 'pr.failed'], 45_000); // 20,001 objects: about 4 s on a quiet machine, over 10 on a busy one
       expect(out.type).toBe('pr.failed');
       expect((out.payload as { error: string }).error).toMatch(/too many to screen/);
       expect(pushed(h)).toEqual([]);

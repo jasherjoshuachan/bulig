@@ -584,11 +584,13 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       // ----- what Bulig tells you -----
 
-      /** A draft job (ADR 0019) that ended at its open PR. "job done" would read as merged. A record that cannot be read counts as no. */
+      /** A draft job (ADR 0019) that ended at its PR. "job done" would read as merged. A record that cannot be read counts as no. */
       const endedAsDraft = async (jobId: string): Promise<boolean> => {
         try {
           const job = await ctx.jobs.get(jobId);
-          return !!job && isDraftTitle(job.title) && (await ctx.jobs.stages(jobId)).some((s) => s.name === 'pr' && s.status === 'passed');
+          if (!job || !isDraftTitle(job.title)) return false;
+          const passed = (await ctx.jobs.stages(jobId)).filter((s) => s.status === 'passed').map((s) => s.name);
+          return passed.includes('pr') && !passed.includes('merge');
         } catch {
           return false;
         }
@@ -623,7 +625,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
           if (!line) return;
           const ended = e.type === 'job.status' && (e.payload as { to?: string } | null)?.to === 'done' && e.jobId;
-          sayJob(e.jobId, ended ? async () => ((await endedAsDraft(ended)) ? `[${short(ended)}] draft finished: its PR is open, and merging it is up to you` : line) : line);
+          sayJob(e.jobId, ended ? async () => ((await endedAsDraft(ended)) ? `[${short(ended)}] draft finished: Bulig never merges a draft, so its PR is yours to merge` : line) : line);
         });
       }
 
@@ -983,29 +985,43 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           ctx.emit('cancel.requested', { jobId: job.id }, job.id);
         }
         // Not awaited: the wait must not hold up the next command or tap.
-        void reportCancel(chat, job.id, stages, merged).catch((err: unknown) => {
+        void reportCancel(chat, job.id, stages).catch((err: unknown) => {
           ctx.log.warn(`channel-telegram: could not say how the cancel of job ${job.id} went: ${err instanceof Error ? err.message : String(err)}`);
         });
       }
 
-      /** Says a job was stopped only once it has ended. Nothing ends it when the plugin that runs it is not loaded (a pack that was switched off). */
-      async function reportCancel(chat: number, jobId: string, stages: Stage[], merged: boolean): Promise<void> {
+      /**
+       * Says how the job ended, once it has: the cancel may lose the race with a merge or a failure. Nothing ends it when the plugin that
+       * runs it is not loaded (a pack that was switched off). `before` is the job's stages when the cancel was asked.
+       */
+      async function reportCancel(chat: number, jobId: string, before: Stage[]): Promise<void> {
         const until = Date.now() + (options.cancelWaitMs ?? 10_000);
-        let ended = false;
-        while (!(ended = ENDED.includes(String((await ctx.jobs.get(jobId))?.status))) && Date.now() < until && !ac.signal.aborted) {
+        // A read that fails is tried again: it says nothing about the job.
+        const endedAs = async () => {
+          const status = (await ctx.jobs.get(jobId).catch(() => undefined))?.status;
+          return status && ENDED.includes(status) ? status : undefined;
+        };
+        let ended = await endedAs();
+        while (!ended && Date.now() < until && !ac.signal.aborted) {
           await defaultSleep(100, ac.signal);
+          ended = await endedAs();
         }
         if (!ended) {
           if (ac.signal.aborted) return; // Bulig is stopping: how it ended is not known, so nothing is claimed
-          return say([chat], `Job ${short(jobId)} is still open. I asked for the cancel, but nothing has ended the job yet. If no "job cancelled" follows, the plugin that runs it is probably switched off: switch it on, then send /cancel ${short(jobId)} again.`);
+          return say([chat], `Job ${short(jobId)} is still open. I asked for the cancel, but nothing has ended the job yet. If no line saying it ended follows, the plugin that runs it is probably switched off: switch it on, then send /cancel ${short(jobId)} again.`);
         }
-        if (merged) {
-          // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens.
-          const reverting = [...stages].reverse().find((s) => s.name === 'revert')?.status === 'running';
+        const last = (stages: Stage[], name: string) => [...stages].reverse().find((s) => s.name === name);
+        const after = await ctx.jobs.stages(jobId).catch(() => before);
+        if (last(after, 'merge')?.status === 'passed') {
+          // A revert already handed to the github plugin can still open its PR: say so rather than promise nothing happens. The cancel
+          // closes the stage, so a revert that was running, or began meanwhile, is told by how it was when the cancel was asked.
+          const was = last(before, 'revert');
+          const reverting = last(after, 'revert') !== undefined && (!was || was.status === 'running');
           return say([chat], reverting
             ? `Job ${short(jobId)}: stopped watching after the merge, and the job ends done. The revert was already asked for, so a revert PR may still open on GitHub. Bulig never merges it: close it there if you do not want it.`
             : `Job ${short(jobId)}: stopped watching after the merge. The change stays merged, nothing is reverted, and the job ends done.`);
         }
+        if (ended !== 'cancelled') return say([chat], `Job ${short(jobId)} was not cancelled: it ended ${ended} first.`);
         say([chat], `Job ${short(jobId)} cancelled. A stage that is running is being stopped, and nothing else starts.`);
       }
 

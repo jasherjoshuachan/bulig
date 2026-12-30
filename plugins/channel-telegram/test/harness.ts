@@ -48,7 +48,7 @@ export function driver() {
   const box: { ctx?: PluginContext } = {};
   const seen: BuligEvent[] = [];
   /** Set by a test to act the moment the kernel announces a new job, before the call that created it has returned. */
-  const hooks: { created?: (e: BuligEvent) => void; /** Set to play a job whose plugin is not loaded: nothing answers a cancel. */ deaf?: boolean } = {};
+  const hooks: { created?: (e: BuligEvent) => void; /** Set to play a job whose plugin is not loaded: nothing answers a cancel. */ deaf?: boolean; /** What happens to the job when a cancel is asked, in place of the usual end. */ cancel?: () => Promise<void> } = {};
   const plugin: Plugin = definePlugin({
     manifest: {
       name: 'driver',
@@ -66,6 +66,7 @@ export function driver() {
       ctx.on('approval.denied', (e) => void seen.push(e));
       // Plays the pipeline, which is the one plugin allowed to end a job.
       ctx.on('cancel.requested', async (e) => {
+        if (hooks.cancel) return hooks.cancel();
         if (e.jobId && !hooks.deaf) await ctx.jobs.setStatus(e.jobId, 'cancelled');
       });
     },

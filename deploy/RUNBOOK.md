@@ -426,7 +426,7 @@ A pack is a private plugin in a folder of its own. A release does not carry it a
 
 **Why not readable by everyone.** A pack is there because it is private: its prompts and rules are not for the other users on the host, and `bulig-worker`, which runs Claude, is one of them. Only the kernel reads a pack, so only its group may.
 
-**Take one out.** End its jobs while it still runs: with the pack off nothing ends them, and `/cancel` says a job is cancelled while it stays open.
+**Take one out.** End its jobs while it still runs: with the pack off nothing ends them, and `/cancel` can only tell you that the job is still open.
 
 1. Take the chat's alias for its repository out of `channel-telegram`'s `repos` and restart, so no new job starts. Do not `/retry` one of its old jobs either.
 2. Check with `/status` that none of its jobs is open, and `/cancel` the ones that are.

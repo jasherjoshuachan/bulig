@@ -57,7 +57,7 @@ const ANSWERS = [
 async function setup(
   config: Record<string, unknown> = {},
   grants = ['git.push', 'gh.pr'],
-  kernelExtra: { store?: (inner: Store) => Store; storeTimeoutMs?: number } = {},
+  kernelExtra: { store?: (inner: Store) => Store; storeTimeoutMs?: number; storeRetryMs?: number } = {},
 ) {
   const { root, origin, repo } = repos();
   const log = join(root, 'gh.log');
@@ -88,6 +88,7 @@ async function setup(
   const k = createKernel({
     ...(kernelExtra.store ? { store: kernelExtra.store(new SqliteStore(join(root, 'db.sqlite'))) } : { dbPath: join(root, 'db.sqlite') }),
     ...(kernelExtra.storeTimeoutMs !== undefined && { storeTimeoutMs: kernelExtra.storeTimeoutMs }),
+    ...(kernelExtra.storeRetryMs !== undefined && { storeRetryMs: kernelExtra.storeRetryMs }),
     plugins: [github, driver],
     enabled: ['github', 'driver'],
     grants: { github: grants, driver: ['merge.request', 'revert.request'] },
@@ -952,6 +953,7 @@ describe('merge.requested', () => {
       // that the ordinary calls before it cannot miss it on a busy machine.
       store: (inner) => slowStore(inner, { before: (m) => (stuck && m === 'getJob' ? ((stuck = false), 2600) : 0) }),
       storeTimeoutMs: 2000,
+      storeRetryMs: 0,
     });
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }] });

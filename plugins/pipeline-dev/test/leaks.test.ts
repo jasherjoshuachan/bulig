@@ -27,7 +27,7 @@ describe('R1: a timed-out store call must not leave a stage running', () => {
     });
     const github: { type: string; payload: unknown }[] = [];
     const human = fakeHuman();
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(github), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(github), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => human.requests.length === 1, 'the plan question');
@@ -45,7 +45,7 @@ describe('R1: a timed-out store call must not leave a stage running', () => {
     let finishes = 0;
     const store = slowStore(new SqliteStore(newDb()), { after: (m) => (m === 'finishStage' && ++finishes === 2 ? 300 : 0) });
     const worker: Sent[] = [];
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, worker), fakeGithub([]), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(async () => (await k.jobs.get(job.id))!.status === 'failed', 'the job to fail');
@@ -61,7 +61,7 @@ describe('R1: a timed-out store call must not leave a stage running', () => {
     let finishes = 0;
     const store = slowStore(new SqliteStore(newDb()), { after: (m) => (m === 'finishStage' && ++finishes === 1 ? 300 : 0) });
     const github: { type: string; payload: unknown }[] = [];
-    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(github), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(github), fakeHuman().plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(async () => (await k.jobs.get(job.id))!.status === 'failed', 'the job to fail');
@@ -83,7 +83,7 @@ describe('R2: a lost worktree.cleanup.requested is asked for again on the next s
     });
     const first: { type: string; payload: unknown }[] = [];
     const human = fakeHuman();
-    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(first), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000 });
+    const k1 = boot(newDb(), [fakeWorker({ test: PASS, review: PASS }, []), fakeGithub(first), human.plugin], {}, { store, storeTimeoutMs: 100, storeBrokenMs: 5000, storeRetryMs: 0 });
     await k1.start();
     const job = await k1.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await until(() => human.requests.length === 1, 'the plan question');

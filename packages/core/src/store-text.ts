@@ -1,4 +1,5 @@
 import { wellFormed } from '@bulig/text';
+import { StoreInputError } from './store.ts';
 
 /**
  * Rules about text that every adapter applies before a value reaches its engine, so both engines accept and refuse the same things.
@@ -16,12 +17,12 @@ import { wellFormed } from '@bulig/text';
  *   the order of keys.
  */
 export function text<T extends string>(what: string, value: T): T {
-  if (value.includes('\u0000')) throw new Error(`${what} contains a NUL character, which the store does not accept`);
+  if (value.includes('\u0000')) throw new StoreInputError(`${what} contains a NUL character, which the store does not accept`);
   return wellFormed(value) as T;
 }
 
 /** The `afterSeq` of eventsAfter: an event number. Anything else is refused the same way on every engine, before any SQL. */
 export function eventSeq(afterSeq: number): number {
-  if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error('afterSeq must be a non-negative safe integer');
+  if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new StoreInputError('afterSeq must be a non-negative safe integer');
   return afterSeq;
 }

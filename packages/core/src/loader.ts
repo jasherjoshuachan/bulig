@@ -18,6 +18,7 @@ import {
   type StateApi,
 } from '@bulig/plugin-sdk';
 import type { Bus } from './bus.ts';
+import { untilStored } from './retry.ts';
 import { JOBS_WRITE, TERMINAL_STATUSES, effectiveCapabilities, isApprovalStage } from './capabilities.ts';
 
 /**
@@ -53,6 +54,8 @@ export interface LoadOptions {
     delete(plugin: string, key: string): Promise<boolean>;
   };
   logger: Logger;
+  /** How long a plugin's store call is tried again after it fails (KernelOptions.storeRetryMs). */
+  retryMs: number;
   /** The executor-lease generation of this kernel (ADR 0010). Plugins read it as `ctx.generation`. */
   generation: number;
 }
@@ -138,6 +141,38 @@ function gateJobs(name: string, caps: ReadonlySet<string>, jobs: KernelJobs): Jo
 export function buildContext(manifest: Manifest, opts: Omit<LoadOptions, 'plugins' | 'enabled'>): PluginContext {
   const caps = effectiveCapabilities(manifest, opts.grants);
   const name = manifest.name;
+  /** The newest write asked for per state key, job and stage, while one is on its way. */
+  const newest = new Map<string, object>();
+  /**
+   * A store call of this plugin rides out a short outage (ADR 0027), whichever plugin it is and whether or not it thought of one.
+   * `writes` names what the call changes, so a late try never lands on top of a newer write to the same thing.
+   */
+  const patient = <T>(what: string, call: () => Promise<T>, writes?: string): Promise<T> => {
+    const me = {};
+    if (writes !== undefined) newest.set(writes, me);
+    const work = untilStored(
+      opts.retryMs,
+      call,
+      (err) => opts.logger.warn(`Plugin "${name}": ${what} failed, trying again for up to ${opts.retryMs} ms: ${err instanceof Error ? err.message : String(err)}`),
+      () => writes !== undefined && newest.get(writes) !== me,
+    ).finally(() => {
+      if (writes !== undefined && newest.get(writes) === me) newest.delete(writes);
+    });
+    opts.bus.track(work);
+    return work;
+  };
+  /** Emit with tries. The checks throw here, in the caller's own call, because the first try is made at once. */
+  const emit = (type: string, payload: unknown, jobId: string | undefined) => {
+    const place = {};
+    const write = () => opts.bus.emitFrom(name, caps, { type, payload, jobId }, { report: false, place });
+    let first: ReturnType<typeof write> | undefined = write();
+    return patient(`emit ${type}`, () => {
+      const now = first ?? write();
+      first = undefined;
+      return now;
+    });
+  };
+  const jobs = gateJobs(name, caps, opts.jobs);
   return {
     on(pattern: string, handler: EventHandler) {
       if (!patternCovered(manifest.subscribes, pattern)) {
@@ -149,14 +184,14 @@ export function buildContext(manifest: Manifest, opts: Omit<LoadOptions, 'plugin
       if (!manifest.emits.includes(type)) {
         throw new UndeclaredEventError(`Plugin "${name}" did not declare emitting "${type}"`);
       }
-      opts.bus.emitFrom(name, caps, { type, payload, jobId });
+      void emit(type, payload, jobId).catch((err: unknown) => opts.bus.lost(err, { type, source: name, payload, jobId }));
     },
     // Same checks, thrown at once (this is not an async function). Then the caller waits for the commit.
     emitCommitted(type, payload, jobId) {
       if (!manifest.emits.includes(type)) {
         throw new UndeclaredEventError(`Plugin "${name}" did not declare emitting "${type}"`);
       }
-      return opts.bus.emitFrom(name, caps, { type, payload, jobId }, { report: false }).then(() => undefined);
+      return emit(type, payload, jobId).then(() => undefined);
     },
     generation: opts.generation,
     can: (cap) => caps.has(cap),
@@ -166,15 +201,23 @@ export function buildContext(manifest: Manifest, opts: Omit<LoadOptions, 'plugin
         throw new CapabilityDeniedError(`Plugin "${name}" was denied "${cap}" (${why})`);
       }
     },
-    jobs: gateJobs(name, caps, opts.jobs),
+    jobs: {
+      create: (input) => patient('jobs.create', () => jobs.create(input)),
+      get: (id) => patient('jobs.get', () => jobs.get(id)),
+      list: (filter) => patient('jobs.list', () => jobs.list(filter)),
+      stages: (jobId) => patient('jobs.stages', () => jobs.stages(jobId)),
+      setStatus: (id, status) => patient('jobs.setStatus', () => jobs.setStatus(id, status), `job:${id}`),
+      startStage: (jobId, stage) => patient('jobs.startStage', () => jobs.startStage(jobId, stage)),
+      finishStage: (id, status, output) => patient('jobs.finishStage', () => jobs.finishStage(id, status, output), `stage:${id}`),
+    },
     state: {
-      get: async (key: string) => opts.state.get(name, key),
+      get: async (key: string) => patient('state.get', () => opts.state.get(name, key)),
       set: async (key: string, value: unknown) => {
-        await opts.state.set(name, key, value);
+        await patient('state.set', () => opts.state.set(name, key, value), `state:${key}`);
       },
       // The kernel fills in the plugin name, so a plugin lists and deletes only its own keys.
-      list: async (prefix: string) => opts.state.list(name, prefix),
-      delete: async (key: string) => opts.state.delete(name, key),
+      list: async (prefix: string) => patient('state.list', () => opts.state.list(name, prefix)),
+      delete: async (key: string) => patient('state.delete', () => opts.state.delete(name, key), `state:${key}`),
     } as StateApi,
     log: opts.logger,
     config: opts.pluginConfig[name] ?? {},

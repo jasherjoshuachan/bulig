@@ -1029,7 +1029,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
 
           // Looks at the PR itself. True means it is open and still at the approved commit.
           const gate = async (): Promise<boolean> => {
-            const head = JSON.parse(must('gh pr view', await runGh(cwd, ['pr', 'view', n, '--json', 'headRefOid,state,baseRefName'], wait.signal))) as {
+            const head = JSON.parse(must('gh pr view', await again(() => runGh(cwd, ['pr', 'view', n, '--json', 'headRefOid,state,baseRefName'], wait.signal), wait.signal))) as {
               headRefOid: string;
               state: string;
               baseRefName?: string;

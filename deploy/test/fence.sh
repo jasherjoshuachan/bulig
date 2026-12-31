@@ -1107,7 +1107,8 @@ expect_fail_msg "a timeout that is not a number is refused" "is a number of seco
 
 # fence-check.sh end to end: five sets, each ~180 deny probes that are dropped, run side by side
 n_listeners=180
-for n in $(seq 1 "$n_listeners"); do printf 'LISTEN 0 5 127.0.0.1:%s 0.0.0.0:*\n' "$((50000 + n))"; done >"$log/ss-tcp"
+# Below the range the system hands out ports from (32768 and up on Linux, 49152 on a Mac), so the allowed stand-in at $http_port is never one of them.
+for n in $(seq 1 "$n_listeners"); do printf 'LISTEN 0 5 127.0.0.1:%s 0.0.0.0:*\n' "$((20000 + n))"; done >"$log/ss-tcp"
 printf 'allow worker,kernel,build,cli-worker,cli-kernel gw http http://127.0.0.1:%s/healthz\n' "$http_port" >"$work/fc-speed.txt"
 reset_accepts
 : >"$log/runs"

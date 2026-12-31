@@ -34,7 +34,7 @@ export interface Store {
   /**
    * Stop whatever is in flight so that nothing can commit afterwards. The kernel calls it once, when it gives up on the
    * store because a call never came back. Optional: an adapter whose commit cannot be in flight when this is called (a
-   * synchronous one) may leave it out or make it a no-op, and says why.
+   * synchronous one) may leave it out or make it a no-op, and says why. Only `releaseLease` and `close` may follow it.
    */
   abort?(): void | Promise<void>;
 

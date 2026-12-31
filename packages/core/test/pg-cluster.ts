@@ -40,6 +40,8 @@ export interface PgServer {
   stop(): Promise<void>;
   /** The folder of the cluster this server made. Absent when the server was given by BULIG_PG_TEST_URL. */
   dir?: string;
+  /** Take this cluster's server down and bring it up again, for a test about an outage. Absent when the server was given by BULIG_PG_TEST_URL. */
+  power?: { off(): void; on(): void };
 }
 
 const withClient = async <T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> => {
@@ -56,9 +58,9 @@ const withClient = async <T>(url: string, fn: (c: pg.Client) => Promise<T>): Pro
 /** Run one query on a database and hand back the rows. For looking at what a test left behind. */
 export const queryRows = <T = Record<string, unknown>>(url: string, sql: string): Promise<T[]> => withClient(url, async (c) => (await c.query(sql)).rows as T[]);
 
-function serverOn(adminUrl: string, onStop: () => Promise<void>, dir?: string): PgServer {
+function serverOn(adminUrl: string, onStop: () => Promise<void>, own?: Pick<PgServer, 'dir' | 'power'>): PgServer {
   return {
-    ...(dir && { dir }),
+    ...own,
     async newDatabase() {
       const name = `bulig_test_${randomBytes(6).toString('hex')}`;
       await withClient(adminUrl, (c) => c.query(`CREATE DATABASE ${name}`));
@@ -234,6 +236,7 @@ export async function startPgServer(): Promise<PgServer> {
   live.add(cleanup);
   installSignalHandlers();
   process.on('exit', cleanup);
+  const powerOn = () => run(pgCtl, ['-D', data, '-l', join(dir, 'server.log'), '-w', '-t', '60', 'start']);
   const forget = () => {
     live.delete(cleanup);
     process.off('exit', cleanup);
@@ -258,7 +261,7 @@ export async function startPgServer(): Promise<PgServer> {
       ].join('\n'),
     );
     started = true; // from here a cleanup also stops the postmaster, even if start fails halfway
-    run(pgCtl, ['-D', data, '-l', join(dir, 'server.log'), '-w', '-t', '60', 'start']);
+    powerOn();
   } catch (err) {
     cleanup();
     forget();
@@ -272,6 +275,6 @@ export async function startPgServer(): Promise<PgServer> {
       cleanup();
       forget();
     },
-    dir,
+    { dir, power: { off: () => run(pgCtl, ['-D', data, '-m', 'fast', '-w', 'stop']), on: powerOn } },
   );
 }

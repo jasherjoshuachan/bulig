@@ -510,7 +510,7 @@ Everything above was checked as text, with `systemd-analyze verify` (which reads
 ## Things to know
 
 - **Depends on PR #50:** the kernel reads `$CREDENTIALS_DIRECTORY/config` first, the `github` plugin reads the `gh-token` credential (`tokenCredential`, default `gh-token`; a credential wins over `tokenEnv`), `urlCredential`, the `worker-gateway` plugin and `bulig worker`. As of #50's head `a567db8` all of these are there. The kit puts no secret in a unit's environment, so a build without them would not start.
-- Both services are `Restart=always`. A lost lease makes `serve` exit non-zero and systemd starts it again within 5 seconds.
+- Both services are `Restart=always`. A lost lease makes `serve` exit non-zero and systemd starts it again within 5 seconds. So does a store the kernel gave up on (`gave up on the record` in the journal, ADR 0027). If the starts after it fail with `Another Bulig kernel is already writing`, Postgres still has the old session. After 10 failed starts in 5 minutes systemd leaves the unit down: end the session as in `docs/postgres.md`, then `systemctl reset-failed bulig.service` and start it.
 - `bulig serve` refuses to start with no channel, so the VPS config enables `channel-cli` and leaves `channel-telegram` out. The config also leaves `worker-claude-code` out of `enabled`: the kernel has no in-process worker here, all work goes through `bulig-worker`.
 - `/opt/bulig` is read-only to both services on purpose. A release is built and checked by root and never handed to a Bulig user.
 - The kernel unit's caps (1G, 100%, 256 tasks) are assumed in ADR 0011 (item 13), not measured. The worker's (6G, 500%, 1024 for its 4 slots: 1.5 GB, 1.25 CPUs and 256 tasks per slot) are the ADR's (update of 17 Dec 2026).

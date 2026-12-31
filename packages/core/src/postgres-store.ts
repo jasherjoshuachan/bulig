@@ -84,7 +84,8 @@ export interface PostgresStoreOptions {
   /**
    * After the connection was lost: how long opening a new one may go on failing, counted from the first failure, before the store gives up
    * for good with StoreFatalError. Without an end the kernel would go on holding its lease and never write again. Default 20 seconds, two
-   * heartbeats of the lease. A plugin's call is tried again for 5 seconds more (ADR 0027), so it is still being made when the store gives up.
+   * heartbeats of the lease. A plugin's call is tried again for 5 seconds more (ADR 0027), so it is usually still being made when the store
+   * gives up. When each attempt hangs until its 10 second limit the call can end first, and then the next call finds out.
    */
   awayMs?: number;
 }
@@ -149,6 +150,8 @@ export class PostgresStore implements Store {
   private fence: { holder: string; generation: number } | undefined;
   /** The connection of the open transaction. Its calls go there and nowhere else: on a new connection they would each commit by themselves. */
   private txClient: pg.Client | undefined;
+  /** Whether the open transaction sent anything but a plain SELECT. Only then can a lost COMMIT leave a write in doubt. */
+  private wrote = false;
 
   constructor(private readonly connectionString: string, options: PostgresStoreOptions = {}) {
     if (!connectionString) throw new Error('PostgresStore needs a connection string');
@@ -258,6 +261,7 @@ export class PostgresStore implements Store {
 
   /** One statement at a time, in the order they were asked for. Calls made without waiting for each other still go out in order. */
   private send<R extends pg.QueryResultRow = pg.QueryResultRow>(client: pg.Client, text: string, params?: unknown[]): Promise<pg.QueryResult<R>> {
+    if (client === this.txClient && !/^\s*SELECT\b/i.test(text)) this.wrote = true;
     const go = () => (this.ended ? Promise.reject(new Error(`PostgresStore was ${this.ended}, so no call can follow`)) : client.query<R>(text, params));
     const run = this.tail.then(go, go).catch((err: unknown) => {
       // The server's goodbye can come as the answer to a statement, before the connection itself closes.
@@ -324,7 +328,8 @@ export class PostgresStore implements Store {
    * That only stays true while nothing else uses this store until it ends, which the kernel's queue guarantees.
    *
    * A COMMIT that fails is treated like a ROLLBACK that fails: the answer may have been lost on the way, so nothing can be
-   * said about what the record holds. That throws StoreFatalError and the kernel stops using the store.
+   * said about what the record holds. That throws StoreFatalError and the kernel stops using the store. When the transaction only
+   * read, there is nothing to be in doubt about: it rejects with an ordinary error, and the next call opens a new connection.
    *
    * A connection lost before the COMMIT was sent is different: the server undoes the transaction, so this rejects with an ordinary
    * error and the caller may ask again. `fn` is never run a second time here.
@@ -333,6 +338,7 @@ export class PostgresStore implements Store {
     const client = await this.connected();
     await this.send(client, 'BEGIN');
     this.txClient = client;
+    this.wrote = false;
     this.fence = undefined;
     let result: T;
     try {
@@ -351,6 +357,10 @@ export class PostgresStore implements Store {
     try {
       committed = await this.send(client, 'COMMIT');
     } catch (commitErr) {
+      if (!this.wrote) {
+        this.dropped(client);
+        throw new Error(`COMMIT failed (${commitErr instanceof Error ? commitErr.message : String(commitErr)}) after a transaction that only read, so nothing is in doubt`, { cause: commitErr });
+      }
       await this.rollback(client, commitErr, 'COMMIT failed');
       throw new StoreFatalError(`COMMIT failed (${commitErr instanceof Error ? commitErr.message : String(commitErr)}), so what the record holds is unknown`, { cause: commitErr });
     }

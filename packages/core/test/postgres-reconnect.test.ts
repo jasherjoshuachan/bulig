@@ -172,6 +172,28 @@ describePg('PostgresStore when its main connection is lost', () => {
       });
     }
 
+    for (const [loss, oneSided] of [['landed', false], ['not landed', false], ['landed', true], ['not landed', true]] as [Loss, boolean][]) {
+      it(`the connection dies at the COMMIT of a transaction that only read (${loss}${oneSided ? ', and the server does not hear of it' : ''}): not fatal, and the next call works`, async () => {
+        const db = await freshDb();
+        const via = await relayTo(db.url);
+        via.oneSided = oneSided;
+        const s = await open(via.url);
+        await s.acquireLease('k', 60_000);
+        await s.createJob({ repo: 'r', title: 'before' });
+        via.loseCommit(loss);
+        const got = await settled(s.transaction(async (tx) => (await tx.assertLease('k', 1), tx.listJobs())));
+        expect(via.lost).toBe(true);
+        expect((got as { err: Error }).err).not.toBeInstanceOf(StoreFatalError);
+        expect((got as { err: Error }).err.message).toMatch(/only read/);
+        // The mark is per transaction: a write after it is in doubt again when its COMMIT is lost.
+        await s.transaction((tx) => tx.createJob({ repo: 'r', title: 'after' }));
+        expect(await titles(db.url)).toEqual(['before', 'after']);
+        via.loseCommit(loss);
+        const write = await settled(s.transaction(async (tx) => (await tx.createJob({ repo: 'r', title: 'in doubt' }), tx.listJobs())));
+        expect((write as { err: Error }).err).toBeInstanceOf(StoreFatalError);
+      });
+    }
+
     it('the lease still fences writes on the new connection', async () => {
       const db = await freshDb();
       const s = await open(db.url);
@@ -409,6 +431,18 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(await titles(db.url)).toEqual(['one']);
       expect(await queryRows(db.url, "SELECT type FROM events WHERE type = 'job.created'")).toHaveLength(1);
       expect(lost).toEqual([]);
+    });
+
+    it('loses the COMMIT of a call that only reads: the call is made again, and the kernel does not give up on the store', async () => {
+      const db = await freshDb();
+      const via = await relayTo(db.url);
+      const { ctx, broken, lost } = await running(via.url);
+      const job = await ctx.jobs.create({ repo: '/r', title: 'one' });
+      via.loseCommit('landed');
+      expect((await ctx.jobs.list()).map((j) => j.id)).toEqual([job.id]);
+      expect(via.lost).toBe(true);
+      await ctx.jobs.setStatus(job.id, 'running');
+      expect([broken, lost]).toEqual([[], []]);
     });
 
     it('loses the answer to a COMMIT: the call is not made again, and the caller hears that it may have been kept', async () => {

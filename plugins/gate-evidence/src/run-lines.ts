@@ -379,6 +379,24 @@ export const testRunBacks = (command: string): boolean => backs(command, 'test')
 /** When this command exits 0, did a build, typecheck or lint run and pass? */
 export const buildRunBacks = (command: string): boolean => backs(command, 'build');
 
+/**
+ * What this command deleted when it exited 0, or undefined when the gate cannot say. The same guest list as above: the line is plain
+ * commands joined by `&&`, it starts with `rm` (after `cd` at most), and whatever follows is another `rm`, a run or a known-safe step,
+ * so nothing on it can put a file back or skip the `rm`.
+ */
+export function removedBy(command: string): string[] | undefined {
+  const removed: string[] = [];
+  for (const words of readLine(command) ?? []) {
+    const plain = words.map((w) => w.text);
+    if (plain[0] === 'rm') {
+      const [flags, paths] = [plain.slice(1).filter((w) => w.startsWith('-')), plain.slice(1).filter((w) => !w.startsWith('-'))];
+      if (!paths.length || !flags.every((f) => /^-[rRfdv]+$/.test(f))) return undefined;
+      removed.push(...paths);
+    } else if (!(plain[0] === 'cd' || removed.length) || !kindsOf(plain)) return undefined;
+  }
+  return removed.length ? removed : undefined;
+}
+
 /** Only this much of a command is looked at for a runner's name: a record's target is no longer, but for the ` &` of a background command. */
 const NAME_IN = 300;
 const EDGE = String.raw`(?=$|[\s;&|)"'\`,>])`;

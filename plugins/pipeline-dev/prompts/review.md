@@ -18,6 +18,7 @@ The change is committed. What you are reviewing is `HEAD` in this folder, and it
 - `git diff {{base}} HEAD` shows the whole change.
 - `git log --oneline {{base}}..HEAD` lists the commits.
 - Read any file you need in full, with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used.
+- When you run the project's checks, run each as a plain command (`npm test`), alone or after `cd` with `&&`. No pipe (`| tail`), `;`, `||` or `bash -c` around it, and nothing else on the line: those can hide a failure, so Bulig counts no run and marks your result as unproven.
 
 Check:
 

@@ -41,6 +41,8 @@ Two more things came out of the same jobs:
 3. **A change claim about ignored or untracked folders is not a change claim.** A sentence that says something was removed, created or
    cleaned up, and names only a path git ignores (such as `node_modules`), is not flagged. A change to a tracked file still needs an
    Edit record or the kernel's diff.
+   *Added 1 Jan 2027:* a claim that the stage deleted something, and changed nothing else, is also backed by a successful `rm` of it,
+   on a line the gate can read whole. The live record held ten such warnings, each with its `rm`.
 4. **A piped test run counts only if the pipe keeps its failure.** A test command followed by a plain `|` backs a pass claim only when
    the command also sets `pipefail`. `||`, `;` and `&&` are not pipes and keep their meaning.
    *Changed 26 Dec 2026 (Jasher):* a test, build or lint run backs a claim only on a line the gate can read whole: the command alone, or
@@ -66,4 +68,6 @@ Two more things came out of the same jobs:
   which the worker already allows.
 - A stage that pipes its tests into `tail`, with `pipefail` or without, now gets "the only test run this turn failed" or "no record of
   a test run". The prompts say to run checks without a pipe.
+- *1 Jan 2027:* the review prompt never had that rule, so reviews kept piping `npm test` into `tail` and their "all tests pass" was
+  rightly marked. It has the rule now.
 - The joined `git diff` (1 warning) is left for a later decision.

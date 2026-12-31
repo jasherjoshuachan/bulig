@@ -4,7 +4,7 @@
  * It does not understand language: see the README for what it cannot catch.
  */
 import { clipText, parseVerdict } from '@bulig/text';
-import { buildRunBacks, namesBuildRun, namesTestRun, testRunBacks, type RunKind } from './run-lines.ts';
+import { buildRunBacks, namesBuildRun, namesTestRun, removedBy, testRunBacks, type RunKind } from './run-lines.ts';
 
 /** One thing Claude did in a turn. Built by the worker from the tool-use stream, never from the model's text. */
 export interface EvidenceRecord {
@@ -38,6 +38,8 @@ export interface Claim {
    * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
    */
   absent?: string[];
+  /** For a change claim: what it says it deleted, when that is the only change it claims. Successful `rm` lines back it, as an edit does. */
+  removes?: Removal;
 }
 
 /**
@@ -255,7 +257,7 @@ const OBJECT_VERB = '(?:added|updated|removed|deleted|renamed|created|wrote|writ
  * the "no" can be part of a word ("no-op code"), or the first verb can have its own object ("the parser, which I rewrote and added no tests for").
  */
 const JOINED_NONE = new RegExp(
-  String.raw`(^[\s*>-]*|[,;:] ?|\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
+  String.raw`(^[\s*>-]*|[,;:] ?|:\*\* |\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
   'gi',
 );
 
@@ -337,6 +339,50 @@ function aboutIgnoredOnly(before: string, after: string): boolean {
   const open = before.lastIndexOf('(');
   const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).replace(/\s*\([^()]*\)\s*$/, '');
   return IGNORED_SUBJECT.test(subject);
+}
+
+/** One name in backticks: a path, or a file name. */
+const QUOTED_NAME = String.raw`\`[\w@./-]{1,120}\``;
+/** One to six of them: "`a.log`", "`a.log` and `b.log`", "`a.log`, `b.log`, and `c.log`". */
+const QUOTED_NAMES = String.raw`${QUOTED_NAME}(?:(?:, and |, | and )${QUOTED_NAME}){0,5}`;
+/**
+ * "I deleted `check.log`", "I removed my log files", "I removed the one scratch file I created (`out.log`)". The object is names in
+ * backticks, or files of the stage's own that are plainly not the project's (log, scratch, temporary). What follows must end the
+ * object, so "I deleted the log file handling" and "I removed my log file and src/a.ts" are not read here, and stay claims of an edit.
+ */
+const REMOVED_OWN = new RegExp(
+  String.raw`\b((?:I|we)(?:['\u2019]ve| have)? |(?:and|then) )(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |my |both |all )?(${QUOTED_NAMES})(?: (?:files?|folders?|artifacts))?|(?:the |my |all my |all the |both )(?:own |one |two |only )?(log|scratch|temp|temporary) files?)(?:,? (?:(?:that|which) )?I (?:had )?(?:created|made|wrote)|, the only files? I (?:created|made|wrote))?(?: \((${QUOTED_NAMES})\))?(?: (?:again|afterwards?|too))?(?=\s*(?:[.;!]|$)|,? (?:and|but|so) (?:(?:I|we|it|no|nothing) |(?:changed|edited|created|added|removed|deleted|fixed|updated|wrote|rewrote|modified|implemented|refactored|renamed|replaced) ))`,
+  'gi',
+);
+
+/** What a sentence says it deleted, when deleting its own files is the only change it claims. `log` is a log file it does not name. */
+export interface Removal {
+  names: string[];
+  log?: boolean;
+}
+
+/** The removal a sentence claims and nothing else, or undefined when any other change is claimed in it. */
+function onlyRemoves(sentence: string): Removal | undefined {
+  const names: string[] = [];
+  let log = false;
+  let found = false;
+  // The subject stays behind, so "I deleted my log file and fixed the parser" still reads as "I and fixed the parser".
+  const rest = sentence.replace(REMOVED_OWN, (_, subject: string, quoted?: string, own?: string, beside?: string) => {
+    found = true;
+    const here = [quoted, beside].flatMap((q) => [...(q ?? '').matchAll(/`([^`]+)`/g)].map((m) => m[1]!));
+    names.push(...here);
+    if (own?.toLowerCase() === 'log' && !here.length) log = true;
+    return subject;
+  });
+  if (!found || claimsChange(rest, CHANGE_PATTERNS)) return undefined;
+  return { names, ...(log ? { log } : {}) };
+}
+
+/** Did successful `rm` lines delete everything this sentence says it deleted? */
+function removalBacked(said: Removal, runs: readonly EvidenceRecord[]): boolean {
+  const gone = runs.filter((r) => r.ok).flatMap((r) => removedBy(r.target) ?? []).map((p) => normal(p).replace(/\/+$/, ''));
+  if (said.log && !gone.some((p) => p.endsWith('.log'))) return false;
+  return gone.length > 0 && said.names.every((n) => gone.some((p) => samePath(p, normal(n).replace(/\/+$/, ''))));
 }
 
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
@@ -525,7 +571,10 @@ export function findClaims(text: string, stage: string): Claim[] {
       seen.add(p.kind);
       found.push({ kind: p.kind, text: show, paths: [] });
     }
-    if (claimsChange(s, CHANGE_PATTERNS)) found.push({ kind: 'changed', text: show, paths: [] });
+    if (claimsChange(s, CHANGE_PATTERNS)) {
+      const removes = onlyRemoves(s);
+      found.push({ kind: 'changed', text: show, paths: [], ...(removes ? { removes } : {}) });
+    }
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
       const mentions = [...s.matchAll(PATH)].filter((m) => !/^https?:/i.test(m[0]) && (saysRead || !PLACEHOLDER_PATH.test(m[0])) && !notAFile(s, m, stage, saysRead));
@@ -709,6 +758,7 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
         break;
       }
       case 'changed':
+        if (claim.removes && removalBacked(claim.removes, runs)) break;
         if (!records.some((r) => r.kind === 'edit' && r.ok)) out.push({ claim, reason: 'no record of a file edit this turn' });
         break;
       case 'looked':

@@ -39,7 +39,7 @@ const EXPECTED: Record<string, Expected> = {
   'packages/scope/src/index.ts :: marker-regex :: SCOPE': { n: 1, why: 'SCOPE: parseScopeBlock finds the block head' },
   'packages/text/src/index.ts :: marker-regex :: VERDICT': { n: 2, why: 'VERDICT: parseVerdict, the verdict line and the check that a PASS is on it' },
   'plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT': { n: 1, why: 'CLAIMS: a "VERDICT: PASS" claim with no test run behind it' },
-  'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 5, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
+  'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
   'plugins/gate-evidence/src/run-lines.ts :: new-regexp :: RegExp': { n: 2, why: 'the names of test and build runners, built from fixed pieces and matched on a recorded command, to pick the words of a warning' },
   'plugins/gate-promise/src/promises.ts :: new-regexp :: RegExp': { n: 6, why: 'CLAIMS: promise patterns built from fixed pieces, not from text' },
   'plugins/gate-evidence/src/claims.ts :: call-with-text :: parseVerdict': { n: 1, why: 'CLAIMS: the gate claims whatever the pipeline takes as a PASS; it can only add a card line or a refusal' },

@@ -293,7 +293,7 @@ done <<EOF2
 EOF2
 # user lookup: real users resolve through files, so the lookup must work for them; for the build's DynamicUser it is a documented known limit
 if [ "$(grep -E "^allow .* pwd " "$P" | awk '{print $2}')" = "worker,kernel,cli-worker,cli-kernel" ] && [ "$(grep -E "^known .* pwd " "$P" | awk '{print $2}')" = "build" ]; then ok "user-lookup: required for the worker, kernel and CLI sets, a known limit for the build (a DynamicUser needs the varlink socket, which needs AF_UNIX)"; else bad "user-lookup lines: $(grep ' pwd ' "$P")"; fi
-if grep -E "^allow +build " "$P" | grep -q "node-homedir"; then ok "and the build is shown not to need it: node's homedir() works from the HOME the build sets"; else bad "no build node-homedir probe"; fi
+if grep -q "node-homedir" <<<"$(grep -E "^allow +build " "$P")"; then ok "and the build is shown not to need it: node's homedir() works from the HOME the build sets"; else bad "no build node-homedir probe"; fi
 if grep -E "^allow +worker,cli-worker .* node .*api\.anthropic\.com" "$P" >/dev/null && grep -E "^known +worker,cli-worker .* node .*networkInterfaces" "$P" >/dev/null && grep -E "^allow +worker,cli-worker .* exec +claude --version" "$P" >/dev/null; then ok "worker sets run real node (https to api.anthropic.com, os.networkInterfaces as a known probe) and claude --version"; else bad "worker node/claude probes missing"; fi
 for kind in dns https pwd socketpair spawn; do
   if grep -qE "^allow +[a-z,-]+ +[a-z-]+ +$kind " "$P"; then ok "must-work probe present: $kind"; else bad "no allow probe of kind $kind"; fi
@@ -305,7 +305,7 @@ for s in worker kernel build cli-worker cli-kernel; do
   if grep -vE '^#|^$' "$P" | awk -v s="$s" '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == s) c++ } END { exit !(c >= 8) }'; then ok "$s has at least 8 published probes"; else bad "$s has fewer than 8 published probes"; fi
 done
 if awk '!/^#/ && NF && NF < 5 { print "line " NR ": " $0; bad = 1 } END { exit bad }' "$P" >"$work/cols" 2>&1; then ok "every probe line has at least five columns (the last one may hold spaces)"; else bad "malformed probe lines: $(cat "$work/cols")"; fi
-if ! grep -vE '^#' "$P" | grep -E '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -qvE '127\.0\.0\.53|127\.74\.3\.1|198\.18\.74\.1|tcp-self +127\.0\.0\.1$'; then ok "the published list names no address but the resolver stub, the gateways and the worker's own loopback"; else bad "an address in the published list"; fi
+if [ -z "$(grep -vE '^#' "$P" | grep -E '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -vE '127\.0\.0\.53|127\.74\.3\.1|198\.18\.74\.1|tcp-self +127\.0\.0\.1$')" ]; then ok "the published list names no address but the resolver stub, the gateways and the worker's own loopback"; else bad "an address in the published list"; fi
 
 echo "probes derived from the machine"
 cat >"$work/d-tcp" <<'DATA'
@@ -428,6 +428,9 @@ echo "fence-check.sh"
 # the hung probe's marker: `sleep 40.<this run's pid>`, matched whole (so 40.12 never matches 40.123), found and killed by this run only
 export STUB_HANG_SECS="40.$$"
 hang_left() { pgrep -f "^sleep ${STUB_HANG_SECS//./\\.}\$" >/dev/null 2>&1; }
+# hang_gone: the sleeper is gone, looked at for up to 5 s: a stopped process can take a moment to go on a busy machine. One that was never
+# stopped sleeps far longer than that, so it still fails the check.
+hang_gone() { local n; sleep 0.3; for n in $(seq 1 50); do hang_left || return 0; sleep 0.1; done; ! hang_left; }
 hang_kill() { pkill -f "^sleep ${STUB_HANG_SECS//./\\.}\$" 2>/dev/null || true; }
 # stand-in for systemd-run: records the arguments, then runs what comes after "--" here (the probe, with python3 in place of /usr/bin/python3)
 cat >"$stubs/systemd-run" <<'STUB'
@@ -1151,8 +1154,7 @@ if [ "$rc" -eq 1 ] && grep -q "^FAIL kernel timeout the set did not finish withi
 if grep -q "^ok worker http works" "$work/fc-hang.out" && grep -q "^ok build http works" "$work/fc-hang.out"; then ok "  the sets that finished still report their lines"; else bad "  other sets lost: $(cat "$work/fc-hang.out")"; fi
 if [ "$hang_secs" -le 12 ]; then ok "  and the cap is the total (about 5 s, not 5 s per set): ${hang_secs}s"; else bad "  hang took ${hang_secs}s"; fi
 if grep -q "^systemctl stop bulig-fence-kernel-[0-9]*.service" "$log/systemctl"; then ok "  the hung unit is stopped"; else bad "  no stop of the hung unit: $(cat "$log/systemctl")"; fi
-sleep 0.3
-if ! hang_left; then ok "  and nothing is left running"; else bad "  a hung probe is still running"; hang_kill; fi
+if hang_gone; then ok "  and nothing is left running"; else bad "  a hung probe is still running"; hang_kill; fi
 # the same, with a probe that really is waiting inside a set (deny timeout 10 s, cap 5 s): the partial result is shown
 for n in $(seq 1 8); do printf 'LISTEN 0 5 127.0.0.1:%s 0.0.0.0:*\n' "$((51000 + n))"; done >"$log/ss-tcp"
 rc=0
@@ -1167,8 +1169,7 @@ rm -f "$SD/bulig.service"
 rc=0
 STUB_RUN_HANG=worker BULIG_FENCE_PROBES="$work/fc-clean.txt" bash "$deploy/fence-check.sh" worker kernel >"$work/fc-early.out" 2>&1 || rc=$?
 cp "$work/kernel.unit.keep" "$SD/bulig.service"
-sleep 0.3
-if [ "$rc" -ne 0 ] && grep -q "bulig.service is not installed" "$work/fc-early.out" && grep -q "^systemctl stop bulig-fence-worker-[0-9]*.service" "$log/systemctl" && ! hang_left; then ok "if the check stops early, the probe units already started are stopped and nothing is left running"; else bad "early exit rc=$rc: $(cat "$work/fc-early.out") $(cat "$log/systemctl")"; hang_kill; fi
+if [ "$rc" -ne 0 ] && grep -q "bulig.service is not installed" "$work/fc-early.out" && grep -q "^systemctl stop bulig-fence-worker-[0-9]*.service" "$log/systemctl" && hang_gone; then ok "if the check stops early, the probe units already started are stopped and nothing is left running"; else bad "early exit rc=$rc: $(cat "$work/fc-early.out") $(cat "$log/systemctl")"; hang_kill; fi
 kill "$second_pid" 2>/dev/null || true
 wait "$second_pid" 2>/dev/null || true
 

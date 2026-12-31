@@ -67,7 +67,7 @@
       "quietDays": 30
     },
     "pipeline-dev": {
-      "models": { "strong": "opus", "standard": "sonnet" },
+      "models": { "strong": "opus", "build": "opus", "standard": "sonnet" },
       "maxBuildAttempts": 4,
       "limitsFromBuild": 2,
       "handOverUnfinished": true,

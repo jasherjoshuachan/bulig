@@ -19,6 +19,9 @@ The approved scope. These are the only files you may create, change or delete:
 Rules:
 
 - Make the change and write its tests.
+- Look for the cause before you write. If the same fault can happen in several places, fix it where they meet, so a path nobody listed is covered too. A fix that adds one exception per reported case is a sign that the approach is wrong.
+- Before you stop, try to break your own change, the way an independent reviewer with the task and a shell will. Take each promise in the task and each case in the plan, and look for a path, an input or a moment where the change does not keep it. Run those, do not reason about them. Fix what you find, add it to the tests, and look again until a round finds nothing.
+- When a stage rejected an earlier build, each fault it names is an example of a kind of fault. Fix the kind: find what the examples have in common, search the rest of the change for more of it, and replace the approach when it needed a patch in the last round as well.
 - Touch no file outside the scope. If a command you run leaves files behind (test results, caches, reports), delete them before you stop.
 - Open files with the Read tool, not `cat`, `head` or `sed`. Bulig checks what you say about a file against the tools you used, and a file printed by a shell command counts as not read.
 - The note from Bulig at the end of this prompt says whether the packages were installed for you. If they were not, install what you need yourself. Leave `node_modules` and any other folder git ignores alone: it is not part of the change.

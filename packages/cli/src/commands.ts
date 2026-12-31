@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createCliChannel, type CliChannel } from '@bulig/channel-cli';
 import telegram, { sendControl, type ControlRequest } from '@bulig/channel-telegram';
-import { assertPostgresUrl, createKernel, PostgresStore, SchemaNotReadyError, SqliteStore, type Kernel, type Store } from '@bulig/core';
+import { assertPostgresUrl, createKernel, PostgresStore, SchemaNotReadyError, SqliteStore, type Kernel, type KernelOptions, type Store } from '@bulig/core';
 import gate from '@bulig/gate-evidence';
 import gatePromise from '@bulig/gate-promise';
 import github from '@bulig/github';
@@ -289,7 +289,7 @@ async function openSession(
   resume: 'all' | false | string[],
   onlyJob?: string,
   pluginsFor: (channel: CliChannel) => Plugin[] = terminalPlugins,
-  onLeaseLost?: (reason: string) => void,
+  onEnd?: Pick<KernelOptions, 'onLeaseLost' | 'onStoreBroken'>,
 ): Promise<Session> {
   const channel = createCliChannel({ write: (l) => io.out(l), ...(onlyJob && { onlyJob }) });
   const plugins = pluginsFor(channel);
@@ -308,7 +308,8 @@ async function openSession(
   const lease = io.lease ?? config.lease;
   try {
     // The kernel's Postgres store is the writer: it holds the writer lock on the database while it is open (see PostgresStoreOptions).
-    const store = io.openStore ? io.openStore(config.dbPath) : postgresUrl ? new PostgresStore(postgresUrl, { mode: 'writer' }) : undefined;
+    // It gives up on a lost connection after two heartbeats: a plugin's call is tried again for a little longer than that (storeRetryWindow).
+    const store = io.openStore ? io.openStore(config.dbPath) : postgresUrl ? new PostgresStore(postgresUrl, { mode: 'writer', ...(lease && { awayMs: lease.heartbeatMs * 2 }) }) : undefined;
     kernel = createKernel({
       dbPath: config.dbPath,
       ...(store && { store }),
@@ -318,7 +319,7 @@ async function openSession(
       eventCapabilities: config.eventCapabilities,
       pluginConfig,
       ...(lease && { leaseTtlMs: lease.ttlMs, leaseHeartbeatMs: lease.heartbeatMs }),
-      ...(onLeaseLost && { onLeaseLost }),
+      ...onEnd,
       logger: {
         debug() {},
         info() {},
@@ -568,7 +569,12 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
   }
   let stop: () => void = () => {};
   const stopped = new Promise<void>((resolve) => (stop = resolve));
-  let leaseLost = false;
+  let gaveUp = false;
+  const giveUp = (why: string) => {
+    gaveUp = true;
+    io.err(`bulig: ${why} Stopping the workers and exiting with an error so a supervisor restarts serve. The next start resumes from the record.`);
+    stop();
+  };
   const session = await openSession(
     config,
     io,
@@ -576,13 +582,9 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
     undefined,
     // The monitor and self-diagnosis go last: their timers start in register, so every other plugin is already up when one first reports.
     (channel) => (io.servePlugins ? [...io.servePlugins, ...packs] : [telegram, gateway, channel.plugin, ...CORE_PLUGINS, ...packs, monitor, selfDiagnosis]),
-    (reason) => {
-      // Lost lease means stop writing at once (ADR 0010). The kernel has already stopped writing. Stop the workers too, and
-      // end non-zero so a supervisor restarts serve; the next start resumes from the record.
-      leaseLost = true;
-      io.err(`bulig: lost the executor lease (${reason}). Stopping the workers and exiting with an error so a supervisor restarts serve. The next start resumes from the record.`);
-      stop();
-    },
+    // A lost lease means stop writing at once (ADR 0010), and a store the kernel gave up on takes no more writes (ADR 0027). The kernel has
+    // already stopped writing. Stop the workers too, and end non-zero so a supervisor restarts serve; the next start resumes from the record.
+    { onLeaseLost: (reason) => giveUp(`lost the executor lease (${reason}).`), onStoreBroken: (reason) => giveUp(`gave up on the record. ${reason}`) },
   );
   // The soak clock (step 5) starts the first time a kernel with a gate runs on a record. A failure here must not take serve down.
   await ensureSoakStarted(session.kernel, config).catch((err: unknown) => io.err(`warn: could not record the soak start: ${err instanceof Error ? err.message : String(err)}`));
@@ -590,19 +592,19 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
   io.out(`bulig: serving with ${config.enabled.join(', ')}. Stop with Ctrl-C.`);
   try {
     await stopped;
-    if (!leaseLost) io.out('bulig: stopping. Unfinished jobs pick up again on the next serve.');
+    if (!gaveUp) io.out('bulig: stopping. Unfinished jobs pick up again on the next serve.');
   } finally {
     forget?.();
-    // Closing stops every plugin, which ends the running Claude processes. After a lost lease, do not let a stuck close keep the process alive.
-    if (leaseLost) {
-      let giveUp: NodeJS.Timeout | undefined;
-      await Promise.race([session.close().catch(() => {}), new Promise<void>((r) => (giveUp = setTimeout(r, 20_000)))]);
-      clearTimeout(giveUp);
+    // Closing stops every plugin, which ends the running Claude processes. Once the kernel gave up, do not let a stuck close keep the process alive.
+    if (gaveUp) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([session.close().catch(() => {}), new Promise<void>((r) => (timer = setTimeout(r, 20_000)))]);
+      clearTimeout(timer);
     } else {
       await session.close();
     }
   }
-  return leaseLost ? 1 : 0;
+  return gaveUp ? 1 : 0;
 }
 
 // ---------- reading ----------

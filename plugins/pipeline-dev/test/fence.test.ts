@@ -69,6 +69,18 @@ describe('prompt templates and data blocks', () => {
     expect(review.trimEnd()).toMatch(/VERDICT: PASS\nVERDICT: FAIL$/);
   });
 
+  it('a document the change makes false is asked for by the test stage and never fails a review that cannot get it changed (ADR 0026)', () => {
+    const test = templateOf('test');
+    expect(test).toMatch(/README and the docs.*the change makes false/);
+    expect(test).toContain('That alone is not a FAIL');
+    expect(test).toMatch(/A person is asked only once per job.*list all of them/);
+    expect(test).not.toContain('Do not ask for a file the change can do without');
+    expect(templateOf('docs')).toMatch(/the change makes false/);
+    const review = templateOf('review');
+    expect(review).toMatch(/document the approved scope does not list.*not a FAIL.*list it first/i);
+    expect(review).toMatch(/unless the task asks for that document/);
+  });
+
   it('the stages that see test inputs are told to describe a secret-shaped input, since the screen refuses a reply that holds one', () => {
     for (const name of ['build', 'review', 'test']) expect(templateOf(name), name).toMatch(/Never put a secret, a token, or an encoded form of one in your reply/);
   });

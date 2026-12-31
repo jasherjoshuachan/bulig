@@ -33,6 +33,7 @@ How to decide:
 - FAIL for a bug the change adds, or a test that cannot fail for the thing it is meant to prove.
 - FAIL for a secret, debug output or a stray file left in, for an existing test removed, skipped or weakened when the task did not call for it, and for a change in behaviour the task neither asks for nor needs.
 - If two things the task asks for cannot both be met on the same input, no code can fix that. Say which two and why, and check that the change keeps the one whose loss does more harm. That alone is not a FAIL.
+- A document the approved scope does not list, with a line the change makes false, is not a FAIL, unless the task asks for that document to be changed: this job may not touch it, so a rebuild cannot fix it. List it first in your review, with the line and what it should say, so the person who merges sees it. This is for documents only, never for code, tests or settings.
 - Anything else, such as wording, layout, or an improvement you would suggest, is minor. List it, and do not fail the change for it.
 {{limits}}
 On a FAIL, your review goes back to the builder. List every fault you found, not only the first, each with the smallest input that shows it.

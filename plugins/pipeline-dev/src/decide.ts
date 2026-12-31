@@ -43,7 +43,7 @@ export interface StageOutput {
   base?: string;
   /** On a plan stage: the approved scope, one path or glob per entry. */
   scope?: string[];
-  /** On a test stage that failed: files outside the approved scope it says the work cannot pass without (ADR 0026). Not approved by being here. */
+  /** On a test stage: files outside the approved scope it asks for, because the checks need them or the change makes them false (ADR 0026). Not approved by being here. */
   extraScope?: string[];
   /** On a plan stage that failed only because its SCOPE block was missing or bad: why. */
   scopeError?: string;
@@ -136,9 +136,9 @@ export const scopeLines = (scope: string[] | undefined): string => (scope?.lengt
 
 export const outputOf = (s: Stage): StageOutput => (s.output && typeof s.output === 'object' ? (s.output as StageOutput) : {});
 
-/** The files a failed test stage asked for, if it asked. */
+/** The files a test stage asked for, if it asked. */
 const extraOf = (s: Stage): string[] => {
-  const extra = s.name === 'test' && s.status === 'failed' ? outputOf(s).extraScope : undefined;
+  const extra = s.name === 'test' ? outputOf(s).extraScope : undefined;
   return Array.isArray(extra) ? extra.filter((x) => typeof x === 'string' && x !== '') : [];
 };
 
@@ -280,6 +280,12 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
     return broke(sync) ?? { kind: 'fail', reason: 'sync failed' };
   }
 
+  /** The work needs files nobody approved: ask the person, once per job. */
+  const askMore = (s: Stage): Action | undefined => {
+    const extra = extraOf(s);
+    return extra.length && !after('approve-plan', s) && live.filter((x) => x.name === 'approve-plan').length < MAX_PLAN_QUESTIONS ? { kind: 'approve', which: 'plan', extra } : undefined;
+  };
+
   // Order: build, sync, test, docs, review. Each edit stage ends in a commit, so review judges the last one and nothing edits the code after it.
   const judged = (name: 'test' | 'review'): Action | undefined => {
     const s = after(name);
@@ -291,14 +297,11 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
       const scoped = scopeRetry(s);
       if (scoped) return scoped;
       const why = outputOf(s).result?.trim() || `the ${name} stage failed with no detail`;
-      // The work needs a file nobody approved. Ask the person, once per job; without a build left the answer could not be used.
+      // Without a build left the answer could not be used. An open or denied question was handled above, with the plan's own.
+      const ask = builds < maxBuilds ? askMore(s) : undefined;
+      if (ask) return ask;
       const extra = extraOf(s);
-      const asked = extra.length ? after('approve-plan', s) : undefined;
-      if (extra.length && builds < maxBuilds) {
-        if (!asked && live.filter((x) => x.name === 'approve-plan').length < MAX_PLAN_QUESTIONS) return { kind: 'approve', which: 'plan', extra };
-        if (asked?.status === 'running') return { kind: 'wait' };
-      }
-      const added = asked?.status === 'passed' ? `The person approved these extra files, so you may change them now:\n${extra.map((f) => `- ${f}`).join('\n')}\n\n` : '';
+      const added = extra.length && after('approve-plan', s) ? `The person approved these extra files, so you may change them now:\n${extra.map((f) => `- ${f}`).join('\n')}\n\n` : '';
       if (builds >= maxBuilds) {
         const reason = `${name} still failing after ${builds} build attempts`;
         // A PR from an earlier round is already there to look at. Otherwise the work goes out once, marked not ready (ADR 0023).
@@ -311,7 +314,8 @@ export function decide(job: Pick<Job, 'status'> & Partial<Pick<Job, 'title'>>, a
       }
       return { kind: 'stage', name: 'build', feedback: `${added}The ${name} stage rejected your last build:\n\n${clip(why)}${earlierRejections(live, s)}` };
     }
-    return undefined;
+    // The checks passed, but a document outside the scope is now wrong. The docs stage comes next and can use the answer, so no build is needed.
+    return askMore(s);
   };
   const tested = judged('test');
   if (tested) return tested;

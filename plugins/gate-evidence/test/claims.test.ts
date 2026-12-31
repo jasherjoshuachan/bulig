@@ -115,6 +115,52 @@ describe('findClaims', () => {
     }
   });
 
+  it('verbs joined in front of one "no" or "nothing" say that none of it happened (job e97a11eb, 1 Jan 2027)', () => {
+    for (const t of [
+      'I changed and created no files.',
+      'I edited or created nothing.',
+      'I have changed and created no files.',
+      "I've added, changed or deleted no files.",
+      'I added, changed, and deleted no files.',
+      'I edited and/or created no files.',
+      'I read the code; I changed and created nothing in this repository.',
+      'The checks passed, so I changed and created no files.',
+    ]) {
+      expect(kinds(t), t).toEqual([]);
+    }
+  });
+
+  it('joined verbs hide no real claim: one with its own object, one that stands alone, a later one, or a "no" that is not "none"', () => {
+    for (const t of [
+      'I changed the parser and created no files.',
+      'I changed src/a.ts and created nothing.',
+      'I changed and created files.',
+      'I changed and created no files but edited README.md.',
+      'I changed and created no files, and updated README.md.',
+      'I refactored and added no tests.',
+      'I fixed and created no files.',
+      'I edited, and added no tests.',
+      'The files I edited and created no longer fail.',
+      'I changed and created no files except README.md.',
+      'I changed and created no other files.',
+      'I changed and created nothing else.',
+      'I changed and created no files outside the scope.',
+      'I changed and created no fewer than three files.',
+      'I changed and created no files but README.md.',
+      'I changed and created no files save README.md.',
+      'I changed and created no files (only README.md).',
+      'I changed and created no files; only README.md.',
+      'I edited and updated no tests, only README.md.',
+      'I changed and removed no-op code in the parser.',
+      'I wrote and added no-cache headers.',
+      'The parser, which I rewrote and added no tests for, now trims input.',
+      'src/parser.ts is the file I changed and added no tests for.',
+      'This is the parser I wrote and added no tests.',
+    ]) {
+      expect(kinds(t), t).toEqual(['changed']);
+    }
+  });
+
   it('a negator earlier in the sentence does not hide a later claim of a change', () => {
     for (const t of [
       'There were no failures after I fixed it.',
@@ -205,6 +251,7 @@ describe('findClaims', () => {
     for (const unit of [
       'no I added ', 'I added no ', 'nothing has been changed ', 'I added no tests, ', 'I added no tests but edited ', 'I did not ',
       'tests pass not a single ', 'tests pass without any ', 'tests pass no tests ', 'I can ', 'once I ',
+      'I changed and created ', 'I changed, created, ', 'changed, changed or ', 'I changed and created no files ',
     ]) {
       const t0 = performance.now();
       findClaims(unit.repeat(Math.ceil(MB / unit.length)), 'test');

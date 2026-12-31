@@ -432,9 +432,10 @@ export default definePlugin({
     const scopeOf = approvedScope;
 
     /**
-     * The files a failed test stage says the work cannot pass without, from a SCOPE block in its reply. Only exact paths the scope does
-     * not cover yet, and only a few: this asks for one more file, not for a new plan. Anything else is no request, and the stage is a
-     * plain fail. No spaces or commas either, since the card names them in one of Bulig's own lines. It gives nothing by itself: the files become part of the scope only when a person approves them.
+     * The files a test stage asks for, from a SCOPE block in its reply: the checks need them, or the change makes them false. Only
+     * exact paths the scope does not cover yet, and only a few: this asks for one more file, not for a new plan. Anything else is no
+     * request, and the stage is a plain pass or fail. No spaces or commas either, since the card names them in one of Bulig's own lines.
+     * It gives nothing by itself: the files become part of the scope only when a person approves them.
      */
     const extraFiles = (result: string, scope: string[]): string[] => {
       const parsed = parseScopeBlock(result);
@@ -580,6 +581,8 @@ export default definePlugin({
           if (action.which === 'plan' && action.extra) {
             // A second question about the same plan. The files are parsed paths, as on the first card; the reason is model text.
             const files = action.extra;
+            const count = files.length === 1 ? 'one more file' : `${files.length} more files`;
+            const why = lastOf(stages, 'test')?.status === 'passed' ? `The tests passed, but the test stage says the change makes ${count} wrong:` : `The work now needs ${count}:`;
             await announce(
               'approval.requested',
               {
@@ -589,7 +592,7 @@ export default definePlugin({
                 summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
                 scope: [...(scopeOf(stages) ?? []), ...files],
                 // One line per file: a channel cuts a long line, and a cut list would hide the last file.
-                facts: [`You approved this plan before. The work now needs ${files.length === 1 ? 'one more file' : `${files.length} more files`}:`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
+                facts: [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
               },
               job.id,
             );
@@ -1006,10 +1009,10 @@ export default definePlugin({
           if (verdict !== 'PASS') {
             status = 'failed';
             if (!verdict) out.result = `${result}\n\n(The ${p.stage} stage did not end with a usable VERDICT line, so it counts as a fail.)`;
-            if (p.stage === 'test' && verdict === 'FAIL') {
-              const extra = extraFiles(result, scopeOf(await stagesOf(e.jobId)) ?? []);
-              if (extra.length) out.extraScope = extra;
-            }
+          }
+          if (p.stage === 'test' && verdict) {
+            const extra = extraFiles(result, scopeOf(await stagesOf(e.jobId)) ?? []);
+            if (extra.length) out.extraScope = extra;
           }
         }
         // Until the stage is closed below, a failed read or write here would fail the job and leave the stage running.

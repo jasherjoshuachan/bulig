@@ -291,11 +291,11 @@ Every plan is checked by a second session (the critique) before the plan card go
 
 ### When the work needs a file you did not approve
 
-A plan can miss a file, most often an existing test that expects the old behaviour. If the test stage fails for that reason alone, it names the files (at most five, exact paths), and you get the plan card once more with those files added to the list ([ADR 0026](docs/adr/0026-ask-for-one-more-file.md)). Approve and the next build may change them. Deny and the job ends. A job asks this once at most. The scope guard stays as strict as it was.
+A plan can miss a file, most often an existing test that expects the old behaviour. Or the checks pass, but a line in a README outside the list is now false. The test stage then names the files (at most five, exact paths), and you get the plan card once more with those files added to the list ([ADR 0026](docs/adr/0026-ask-for-one-more-file.md)). Approve and the job may change them: the next build after failed checks, or the docs stage, with no new build, when the checks passed. Deny and the job ends. A job asks this once at most. The scope guard stays as strict as it was.
 
 ### When a review sends the work back
 
-The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number.
+The reviewer fails a change when it has shown that the change breaks something the task asks for, however rare the input and whatever the plan accepted ([ADR 0024](docs/adr/0024-a-shown-break-of-the-task-fails-the-review.md)). The review goes back to the build stage, up to `maxBuildAttempts` builds in all: `2` by default, `4` in the example configs. Failed tests, failed checks and files outside the scope count against the same number. A document you did not approve, with a line the change made false, does not send the work back unless the task asks for that document: the job may not touch it, so the review lists it for you to read before you merge.
 
 A build sent back by failed tests or by the review is told what the newest rejection says and what up to three earlier ones said, so it does not bring an old fault back. `models.build` sets the model of the build stage alone ([ADR 0028](docs/adr/0028-a-stronger-build-stage.md)). Left out, it is `models.standard`; the example configs use `opus`, which finishes more jobs and costs more.
 

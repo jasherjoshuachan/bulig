@@ -41,9 +41,6 @@ Two more things came out of the same jobs:
 3. **A change claim about ignored or untracked folders is not a change claim.** A sentence that says something was removed, created or
    cleaned up, and names only a path git ignores (such as `node_modules`), is not flagged. A change to a tracked file still needs an
    Edit record or the kernel's diff.
-   *Added 1 Jan 2027:* "I deleted my log file", said alone, is not marked when the kernel's list of changed files has no `.log` on it:
-   the stage's own log is no part of the change. Reading the `rm` command instead was tried and dropped. Three reviews each found new
-   ways for a command to exit 0 with the file still there.
 4. **A piped test run counts only if the pipe keeps its failure.** A test command followed by a plain `|` backs a pass claim only when
    the command also sets `pipefail`. `||`, `;` and `&&` are not pipes and keep their meaning.
    *Changed 26 Dec 2026 (Jasher):* a test, build or lint run backs a claim only on a line the gate can read whole: the command alone, or
@@ -71,4 +68,6 @@ Two more things came out of the same jobs:
   a test run". The prompts say to run checks without a pipe.
 - *1 Jan 2027:* the review prompt never had that rule, so reviews kept piping `npm test` into `tail` and their "all tests pass" was
   rightly marked. It has the rule now.
+- *1 Jan 2027:* "I deleted my log file" is still marked, and it is a false warning. Four versions of a rule for it were tried in PR #216
+  and dropped: each let some sentence or command hide a real edit. In `warn` the false mark costs a line on a card.
 - The joined `git diff` (1 warning) is left for a later decision.

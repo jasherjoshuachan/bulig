@@ -38,8 +38,6 @@ export interface Claim {
    * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
    */
   absent?: string[];
-  /** For a change claim: all it says is that the stage deleted its own log files. The kernel's list of changed files settles it, with no `.log` on it. */
-  ownLogs?: true;
 }
 
 /**
@@ -257,7 +255,7 @@ const OBJECT_VERB = '(?:added|updated|removed|deleted|renamed|created|wrote|writ
  * the "no" can be part of a word ("no-op code"), or the first verb can have its own object ("the parser, which I rewrote and added no tests for").
  */
 const JOINED_NONE = new RegExp(
-  String.raw`(^[\s*>-]*|[,;:] ?|^[-*•>] \*\*(?:clean-?up|files):\*\* |\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
+  String.raw`(^[\s*>-]*|[,;:] ?|\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
   'gi',
 );
 
@@ -340,20 +338,6 @@ function aboutIgnoredOnly(before: string, after: string): boolean {
   const subject = (open > before.lastIndexOf(')') ? before.slice(0, open) : before).replace(/\s*\([^()]*\)\s*$/, '');
   return IGNORED_SUBJECT.test(subject);
 }
-
-/** A log file by name, in backticks. */
-const QUOTED_LOG = String.raw`\`[\w@./-]{1,120}\.log\``;
-/**
- * A whole sentence that says the stage deleted its own log files and nothing else: "I deleted `check.log`, the only file I created.",
- * "- **Cleanup:** I deleted my log file, and no tracked files changed.", "I installed the packages with pnpm and deleted my log files."
- *
- * This is a guest list. The sentence is matched from its first character to its last, so any other word in it, whatever the verb
- * ("I moved the parser and deleted my log file"), leaves it a claim that needs an edit. To let another wording count, add it here.
- */
-const ONLY_OWN_LOGS = new RegExp(
-  String.raw`^(?:[-*•>] )?(?:\*\*(?:clean-?up|files):\*\* )?(?:I|we)(?:['\u2019]ve| have)? (?:installed the packages(?: with (?:npm|pnpm|yarn|bun))? and )?(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |both |my )?${QUOTED_LOG}(?:(?:, and |, | and )${QUOTED_LOG}){0,5}|(?:my |all my |both my )log files?)(?:,? (?:which|that) I created|, the only files? I created)?(?: (?:again|afterwards?|too))?(?:, and no (?:tracked |other )?files (?:were )?changed)?\.?$`,
-  'i',
-);
 
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
 
@@ -541,9 +525,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       seen.add(p.kind);
       found.push({ kind: p.kind, text: show, paths: [] });
     }
-    if (claimsChange(s, CHANGE_PATTERNS)) {
-      found.push({ kind: 'changed', text: show, paths: [], ...(s.length < 1000 && ONLY_OWN_LOGS.test(s) ? { ownLogs: true as const } : {}) });
-    }
+    if (claimsChange(s, CHANGE_PATTERNS)) found.push({ kind: 'changed', text: show, paths: [] });
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
       const mentions = [...s.matchAll(PATH)].filter((m) => !/^https?:/i.test(m[0]) && (saysRead || !PLACEHOLDER_PATH.test(m[0])) && !notAFile(s, m, stage, saysRead));
@@ -712,9 +694,8 @@ function runMissing(runs: readonly EvidenceRecord[], kind: RunKind): string | un
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
  * `changedPaths` is the kernel's list of files the job has changed. Without it no `git diff` header backs a file.
- * `changedCut` says that list was too long and lost its end, so a file missing from it proves nothing.
  */
-export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts, changedPaths?: readonly string[], changedCut = false): Finding[] {
+export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts, changedPaths?: readonly string[]): Finding[] {
   const runs = records.filter((r) => r.kind === 'run');
   const changed = changedPaths && new Set(changedPaths);
   const all: Finding[] = [];
@@ -728,8 +709,6 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
         break;
       }
       case 'changed':
-        // The list is read from the disk after the run: a log left behind, or a log of the project's that is gone, would be on it.
-        if (claim.ownLogs && changedPaths && !changedCut && !changedPaths.some((p) => /\.log$/i.test(p))) break;
         if (!records.some((r) => r.kind === 'edit' && r.ok)) out.push({ claim, reason: 'no record of a file edit this turn' });
         break;
       case 'looked':

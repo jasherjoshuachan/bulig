@@ -249,11 +249,13 @@ const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 /** Verbs that need an object, so two of them side by side share the one that follows. "I refactored and added no tests" is not such a pair. */
 const OBJECT_VERB = '(?:added|updated|removed|deleted|renamed|created|wrote|written|changed|edited|modified|rewrote|replaced)';
 /**
- * "I changed and created no files", "I added, changed or deleted nothing": the verbs in front of the last one share its "no". Not when
- * the "no" leaves something over ("no longer", "nothing else", "no files except README.md"): that sentence is still a claim.
+ * "I changed and created no files", "I added, changed or deleted nothing": the verbs in front of the last one share its "no".
+ * Only this plain shape counts: "I" or "we" opens the clause, and the sentence ends right after "nothing" or "no files" (or
+ * "... in this repository"). Any other wording is still a claim, because the rest can take the "no" back ("no files but README.md"),
+ * the "no" can be part of a word ("no-op code"), or the first verb can have its own object ("the parser, which I rewrote and added no tests for").
  */
 const JOINED_NONE = new RegExp(
-  String.raw`\b${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:no|nothing|none)\b(?!.{0,200}\b(?:longer|fewer|less|more|else|other|except|besides|beyond|outside|apart|aside)\b))`,
+  String.raw`(^[\s*>-]*|[,;:] ?|\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
   'gi',
 );
 
@@ -270,7 +272,7 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
   // A change to an ignored folder is no claim, unless the sentence lists it with something that may be tracked.
   const ignoring = sentence.includes('node_modules') && !ignoredInAList(sentence);
   // Joined verbs that share one "no" are read as the last verb alone, before the split puts them in clauses of their own.
-  for (const raw of sentence.replace(JOINED_NONE, '').split(CLAUSE_BREAK)) {
+  for (const raw of sentence.replace(JOINED_NONE, '$1$2').split(CLAUSE_BREAK)) {
     const clause = raw.trim();
     if (!clause) continue;
     const bare = firstPerson && BARE_CHANGE.exec(clause);

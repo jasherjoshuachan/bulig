@@ -124,6 +124,7 @@ describe('findClaims', () => {
       'I added, changed, and deleted no files.',
       'I edited and/or created no files.',
       'I read the code; I changed and created nothing in this repository.',
+      'The checks passed, so I changed and created no files.',
     ]) {
       expect(kinds(t), t).toEqual([]);
     }
@@ -145,6 +146,16 @@ describe('findClaims', () => {
       'I changed and created nothing else.',
       'I changed and created no files outside the scope.',
       'I changed and created no fewer than three files.',
+      'I changed and created no files but README.md.',
+      'I changed and created no files save README.md.',
+      'I changed and created no files (only README.md).',
+      'I changed and created no files; only README.md.',
+      'I edited and updated no tests, only README.md.',
+      'I changed and removed no-op code in the parser.',
+      'I wrote and added no-cache headers.',
+      'The parser, which I rewrote and added no tests for, now trims input.',
+      'src/parser.ts is the file I changed and added no tests for.',
+      'This is the parser I wrote and added no tests.',
     ]) {
       expect(kinds(t), t).toEqual(['changed']);
     }

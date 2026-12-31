@@ -384,6 +384,16 @@ const REMOVED_PATH = /^[\w@./-]+$/;
 /** An output that goes to a file. It could put back what the line removed. */
 const WRITES_FILE = />(?!&[12](?:\s|$)| ?\/dev\/null(?:\s|$))/;
 
+/** `git status`, `ls`, `pwd` and `true`: they show things and change no file. */
+const isLook = ([program, ...args]: readonly string[]): boolean =>
+  program === 'ls' || program === 'pwd' || program === 'true' || (program === 'git' && args[0] === 'status');
+
+/** Is this whole command a look, with no output sent to a file? */
+export function looksOnly(command: string): boolean {
+  const line = WRITES_FILE.test(command) ? undefined : readLine(command);
+  return !!line && line.every((words) => isLook(words.map((w) => w.text)));
+}
+
 /**
  * What this command deleted when it exited 0, or undefined when the gate cannot say. The same guest list as above: plain commands
  * joined by `&&`, the first of them `rm` with paths written out, the rest another `rm`, `git status`, `ls`, `pwd` or `true`, and
@@ -398,7 +408,7 @@ export function removedBy(command: string): string[] | undefined {
       const paths = args.filter((w) => !w.startsWith('-'));
       if (!paths.length || !paths.every((p) => REMOVED_PATH.test(p)) || !args.every((w) => !w.startsWith('-') || /^-[rRfdv]+$/.test(w))) return undefined;
       removed.push(...paths);
-    } else if (!removed.length || !(program === 'ls' || program === 'pwd' || program === 'true' || (program === 'git' && args[0] === 'status'))) return undefined;
+    } else if (!removed.length || !isLook(words.map((w) => w.text))) return undefined;
   }
   return removed.length ? removed : undefined;
 }

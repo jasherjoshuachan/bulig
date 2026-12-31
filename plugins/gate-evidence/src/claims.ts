@@ -4,7 +4,7 @@
  * It does not understand language: see the README for what it cannot catch.
  */
 import { clipText, parseVerdict } from '@bulig/text';
-import { buildRunBacks, namesBuildRun, namesTestRun, removedBy, testRunBacks, type RunKind } from './run-lines.ts';
+import { buildRunBacks, looksOnly, namesBuildRun, namesTestRun, removedBy, testRunBacks, type RunKind } from './run-lines.ts';
 
 /** One thing Claude did in a turn. Built by the worker from the tool-use stream, never from the model's text. */
 export interface EvidenceRecord {
@@ -257,7 +257,7 @@ const OBJECT_VERB = '(?:added|updated|removed|deleted|renamed|created|wrote|writ
  * the "no" can be part of a word ("no-op code"), or the first verb can have its own object ("the parser, which I rewrote and added no tests for").
  */
 const JOINED_NONE = new RegExp(
-  String.raw`(^[\s*>-]*|[,;:] ?|:\*\* |\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
+  String.raw`(^[\s*>-]*|[,;:] ?|^[-*•>] \*\*(?:clean-?up|files):\*\* |\b(?:and|but|so) )((?:I|we)(?: have|['\u2019]ve)? )${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:nothing|no (?:files?|tests?|code|docs?|documentation))(?: in (?:this|the) (?:repo|repository))?[.!]?\s*$)`,
   'gi',
 );
 
@@ -374,15 +374,17 @@ const plainPath = (p: string) => normal(p).replace(/\/+$/, '');
 
 /**
  * Did successful `rm` lines delete everything this sentence says it deleted? The path must be the same one, not the end of another.
- * A removal does not count when a later command or edit names the path again: it may have put the file back.
+ * Only the end of the run counts: after an edit, or a command that is not itself an `rm` line or a plain look (`looksOnly`), a file
+ * may be back, so every removal before it is forgotten. A `cd` anywhere before moves what a path means, so nothing counts after one.
  */
 function removalBacked(said: Removal, records: readonly EvidenceRecord[]): boolean {
   const gone = new Set<string>();
   for (const r of records) {
-    if (r.kind !== 'run' && r.kind !== 'edit') continue;
+    if (r.kind === 'read' || r.kind === 'search') continue;
+    if (r.kind === 'run' && /\b(?:cd|pushd|popd)\b/.test(r.target)) return false;
     const removed = r.kind === 'run' && r.ok ? removedBy(r.target) : undefined;
     if (removed) for (const p of removed) gone.add(plainPath(p));
-    else for (const p of gone) if (r.target.includes(p)) gone.delete(p);
+    else if (r.kind !== 'run' || !looksOnly(r.target)) gone.clear();
   }
   return said.names.length ? said.names.every((n) => gone.has(plainPath(n))) : [...gone].some((p) => p.endsWith('.log'));
 }

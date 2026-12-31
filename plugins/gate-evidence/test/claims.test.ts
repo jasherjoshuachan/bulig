@@ -1716,6 +1716,21 @@ describe('a claim that the stage deleted its own files (ten stored warnings, 1 J
     }
   });
 
+  it('is not backed when a later command it cannot read as harmless ran, or a cd', () => {
+    for (const [text, ...commands] of [
+      ['I deleted my log file.', 'rm /work/repo/check.log', 'npm test > check.log 2>&1'],
+      ['I deleted `logs/check.log`.', 'rm logs/check.log', 'cd logs && npm test > check.log'],
+      ['I deleted `src/old.ts`.', 'rm src/old.ts', 'git checkout -- .'],
+      ['I deleted `src/old.ts`.', 'rm src/old.ts', 'git reset --hard'],
+      ['I deleted `src/old.ts`.', 'rm src/old.ts', 'git stash'],
+      ['I deleted `src/old.ts`.', 'rm src/old.ts', 'ls > src/old.ts'],
+      ['I deleted `src/old.ts`.', 'rm src/old.ts', 'npm test'],
+      ['I deleted `src/old.ts`.', 'cd /tmp/x', 'rm src/old.ts'],
+    ] as const) expect(flagged(text, commands.map((c) => run(c))), commands.join(' ; ')).toEqual(NO_EDIT);
+    expect(flagged('I deleted `src/old.ts`.', [run('rm src/old.ts'), { tool: 'Task', kind: 'other', target: 'x', ok: true }])).toEqual(NO_EDIT);
+    expect(flagged('I deleted `src/old.ts`.', [run('npm test'), run('rm src/old.ts'), read('src/a.ts'), run('git status --short && ls'), run('rm b.log')])).toEqual([]);
+  });
+
   it('does not excuse any other change in the sentence', () => {
     const rm = [run('rm check.log src/a.ts')];
     for (const t of [
@@ -1754,4 +1769,6 @@ describe('a claim that the stage deleted its own files (ten stored warnings, 1 J
 it('reads a bold label in front of "I created and changed no files" (job c4056956)', () => {
   expect(findClaims('- **Files:** I created and changed no files.', 'test')).toEqual([]);
   expect(findClaims('- **Files:** I changed the parser and created no files.', 'test')).toHaveLength(1);
+  expect(findClaims('- **Fixed the off-by-one in `src/clamp.js`:** I created and changed no files.', 'test')).toHaveLength(1);
+  expect(findClaims('- **Other than the fix in `src/clamp.js`:** I created and changed no files.', 'test')).toHaveLength(1);
 });

@@ -1048,8 +1048,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
        * A retry job is created first and linked after, in separate writes, so a crash between them leaves a job nobody
        * links to the one it retries, and a second /retry would start another. Before a retry begins it leaves a
        * `retry-pending` mark. If the mark is still there, look for the job it was about to link: one made since the mark
-       * with the same repo, title and text that nothing links yet. Link it. No such job means the crash came before the
-       * job was created, and the mark is just cleared.
+       * with the same repo, title and text that nothing links yet and no chat has claimed. Link it. No such job means the
+       * crash came before the job was created, and the mark is just cleared.
        */
       async function adoptUnlinkedRetry(old: Job): Promise<void> {
         const pending = await ctx.state.get<{ at: string; chat: number } | null>(`retry-pending:${old.id}`);
@@ -1061,7 +1061,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         for (const j of await ctx.jobs.list()) {
           if (j.id === old.id || j.createdAt < pending.at || j.repo !== old.repo || j.title !== old.title || j.body !== old.body) continue;
           const of = await ctx.state.get(`retry-of:${j.id}`);
-          if (of === undefined || of === old.id) {
+          // A chat but no link means it was started with /dev: linkRetry writes the link before the chat.
+          if (of === old.id || (of === undefined && (await ctx.state.get(`chat:${j.id}`)) === undefined)) {
             orphan = j;
             break;
           }

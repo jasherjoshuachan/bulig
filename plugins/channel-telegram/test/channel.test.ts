@@ -1552,6 +1552,54 @@ describe('/retry does not start a second job for the same one', () => {
       expect(await b.d.ctx.jobs.list()).toHaveLength(4);
     });
 
+    for (const restart of [false, true]) {
+      it(`a /dev job with the same text, started after a retry that never got its job, is not taken for the retry${restart ? ', also after a restart' : ''}`, async () => {
+        const { fake, repo, b, old } = await failedJob();
+        // The mark is left behind with no job: create fails, and so does clearing the mark (a crash there looks the same).
+        const create = vi.spyOn(SqliteStore.prototype, 'createJob').mockImplementationOnce(() => {
+          throw new Error('simulated failure of create');
+        });
+        const originalSet = SqliteStore.prototype.setState;
+        let marks = 0;
+        vi.spyOn(SqliteStore.prototype, 'setState').mockImplementation(function (this: SqliteStore, plugin: string, key: string, value: unknown) {
+          if (key.startsWith('retry-pending:') && ++marks === 2) throw new Error('simulated failure to clear the mark');
+          return originalSet.call(this, plugin, key, value);
+        });
+        fake.say(CHAT, `/retry ${old.id}`);
+        await until(() => replies(fake).length === 1, 'failure reply');
+        expect(marks).toBe(2);
+        create.mockRestore();
+        await nextMs();
+        fake.say(CHAT, `/dev app ${old.title}`);
+        await until(() => replies(fake).length === 2, 'the /dev job');
+        const own = (await b.d.ctx.jobs.list()).find((j) => j.id !== old.id)!;
+        let live = b;
+        if (restart) {
+          await shutdown(b);
+          live = await boot(fake, { repos: { app: repo }, allowedChatIds: [CHAT, 5151] }, { dbPath: b.dbPath });
+        }
+        fake.say(CHAT, `/retry ${old.id}`);
+        await until(() => replies(fake).length === 3, 'the retry');
+        expect(replies(fake)[2]).toContain(`started from ${old.id.slice(0, 8)}`);
+        expect(await live.d.ctx.jobs.list()).toHaveLength(3);
+        expect(await live.d.ctx.jobs.get(own.id)).toBeTruthy();
+      });
+    }
+
+    it('with a /dev job of the same text beside it, the cut-short retry is still the one that is found', async () => {
+      const { fake, b, old } = await failedJob();
+      breakLinkOnce('retries:');
+      fake.say(CHAT, `/retry ${old.id}`);
+      await until(() => replies(fake).length === 1, 'failure reply');
+      const orphan = (await b.d.ctx.jobs.list()).find((j) => j.id !== old.id)!;
+      fake.say(CHAT, `/dev app ${old.title}`);
+      await until(() => replies(fake).length === 2, 'the /dev job');
+      fake.say(CHAT, `/retry ${old.id}`);
+      await until(() => replies(fake).length === 3, 'refusal');
+      expect(replies(fake)[2]).toContain(`Job ${orphan.id.slice(0, 8)} already retried this one`);
+      expect(await b.d.ctx.jobs.list()).toHaveLength(3);
+    });
+
     it('an unrelated job with the same title, made before the failed attempt, is not taken for the retry', async () => {
       const { fake, b, old } = await failedJob();
       const lookalike = await b.d.ctx.jobs.create({ repo: old.repo, title: old.title });

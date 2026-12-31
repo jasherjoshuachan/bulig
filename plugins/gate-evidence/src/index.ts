@@ -65,7 +65,7 @@ export default definePlugin({
     const sources = new Set(cfg.evidenceSources ?? ['worker-claude-code']);
 
     ctx.on('stage.completed', (e: BuligEvent) => {
-      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown; changedPaths?: unknown; screen?: unknown };
+      const p = (e.payload ?? {}) as { stage?: unknown; result?: unknown; sessionId?: unknown; costUsd?: unknown; evidence?: unknown; repoFacts?: unknown; changedPaths?: unknown; changedPathsCut?: unknown; screen?: unknown };
       const stage = String(p.stage ?? '');
       const result = typeof p.result === 'string' ? p.result : '';
       // The worker's screen note (ADR 0017 point 5), carried on as it came: pipeline-dev cleans it and enforces it.
@@ -81,7 +81,7 @@ export default definePlugin({
       // The worktree facts are believed only from a trusted source, the same rule as the records: the in-process worker, or the gateway,
       // which emits a remote worker's result only after its token and the stage's lease check out. Without facts every path needs a record.
       // The kernel's list of changed files gets the same rule: only a header for a file on it backs a claim, and with no list no header does.
-      const findings = checkClaims(findClaims(result, stage), records, trusted ? parseRepoFacts(p.repoFacts) : undefined, trusted ? parseChangedPaths(p.changedPaths) : undefined);
+      const findings = checkClaims(findClaims(result, stage), records, trusted ? parseRepoFacts(p.repoFacts) : undefined, trusted ? parseChangedPaths(p.changedPaths) : undefined, p.changedPathsCut !== undefined);
       const shown = findings.slice(0, MAX_SHOWN).map(line);
       if (findings.length > MAX_SHOWN) shown.push(`Unverified: ... and ${findings.length - MAX_SHOWN} more claims with no record`);
       const summary = evidenceSummary(records);

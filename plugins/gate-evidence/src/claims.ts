@@ -4,7 +4,7 @@
  * It does not understand language: see the README for what it cannot catch.
  */
 import { clipText, parseVerdict } from '@bulig/text';
-import { buildRunBacks, looksOnly, namesBuildRun, namesTestRun, removedBy, testRunBacks, type RunKind } from './run-lines.ts';
+import { buildRunBacks, namesBuildRun, namesTestRun, testRunBacks, type RunKind } from './run-lines.ts';
 
 /** One thing Claude did in a turn. Built by the worker from the tool-use stream, never from the model's text. */
 export interface EvidenceRecord {
@@ -38,8 +38,8 @@ export interface Claim {
    * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
    */
   absent?: string[];
-  /** For a change claim: what it says it deleted, when that is all it says. Successful `rm` lines back it, as an edit does. */
-  removes?: Removal;
+  /** For a change claim: all it says is that the stage deleted its own log files. The kernel's list of changed files settles it, with no `.log` on it. */
+  ownLogs?: true;
 }
 
 /**
@@ -341,53 +341,19 @@ function aboutIgnoredOnly(before: string, after: string): boolean {
   return IGNORED_SUBJECT.test(subject);
 }
 
-/** One name in backticks: a path, or a file name. */
-const QUOTED_NAME = String.raw`\`[\w@./-]{1,120}\``;
-/** One to six of them: "`a.log`", "`a.log` and `b.log`", "`a.log`, `b.log`, and `c.log`". */
-const QUOTED_NAMES = String.raw`${QUOTED_NAME}(?:(?:, and |, | and )${QUOTED_NAME}){0,5}`;
+/** A log file by name, in backticks. */
+const QUOTED_LOG = String.raw`\`[\w@./-]{1,120}\.log\``;
 /**
- * A whole sentence that says the stage deleted files and nothing else: "I deleted `check.log`, the only file I created.",
- * "- **Cleanup:** I deleted my log file, and no tracked files changed.", "I installed the packages with pnpm and deleted my log
- * files.", "I removed the one scratch file I created (`out.log`)." The object is names in backticks, the stage's own log files, or
- * its scratch or temporary files when their names follow in brackets.
+ * A whole sentence that says the stage deleted its own log files and nothing else: "I deleted `check.log`, the only file I created.",
+ * "- **Cleanup:** I deleted my log file, and no tracked files changed.", "I installed the packages with pnpm and deleted my log files."
  *
  * This is a guest list. The sentence is matched from its first character to its last, so any other word in it, whatever the verb
  * ("I moved the parser and deleted my log file"), leaves it a claim that needs an edit. To let another wording count, add it here.
  */
-const ONLY_REMOVED = new RegExp(
-  String.raw`^(?:[-*•>] )?(?:\*\*(?:clean-?up|files):\*\* )?(?:I|we)(?:['\u2019]ve| have)? (?:installed the packages(?: with (?:npm|pnpm|yarn|bun))? and )?(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |both |my )?(${QUOTED_NAMES})(?: (?:files?|folders?|artifacts))?|(?:my |all my |both my )(log files?)|(?:the |my |all my )(?:one |only )?(?:log|scratch|temp|temporary) files?(?: I created)? \((${QUOTED_NAMES})\))(?:,? (?:which|that) I created|, the only files? I created)?(?: (?:again|afterwards?|too))?(?:, and no (?:tracked |other )?files (?:were )?changed)?\.?$`,
+const ONLY_OWN_LOGS = new RegExp(
+  String.raw`^(?:[-*•>] )?(?:\*\*(?:clean-?up|files):\*\* )?(?:I|we)(?:['\u2019]ve| have)? (?:installed the packages(?: with (?:npm|pnpm|yarn|bun))? and )?(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |both |my )?${QUOTED_LOG}(?:(?:, and |, | and )${QUOTED_LOG}){0,5}|(?:my |all my |both my )log files?)(?:,? (?:which|that) I created|, the only files? I created)?(?: (?:again|afterwards?|too))?(?:, and no (?:tracked |other )?files (?:were )?changed)?\.?$`,
   'i',
 );
-
-/** What a sentence says it deleted, when that is all it says. No names: its own log files, which it does not name. */
-export interface Removal {
-  names: string[];
-}
-
-function onlyRemoves(sentence: string): Removal | undefined {
-  const m = sentence.length > 1000 ? null : ONLY_REMOVED.exec(sentence.trim());
-  return m ? { names: [...(m[1] ?? m[3] ?? '').matchAll(/`([^`]+)`/g)].map((n) => n[1]!) } : undefined;
-}
-
-/** A path without `./` in front or `/` behind. */
-const plainPath = (p: string) => normal(p).replace(/\/+$/, '');
-
-/**
- * Did successful `rm` lines delete everything this sentence says it deleted? The path must be the same one, not the end of another.
- * Only the end of the run counts: after an edit, or a command that is not itself an `rm` line or a plain look (`looksOnly`), a file
- * may be back, so every removal before it is forgotten. A `cd` anywhere before moves what a path means, so nothing counts after one.
- */
-function removalBacked(said: Removal, records: readonly EvidenceRecord[]): boolean {
-  const gone = new Set<string>();
-  for (const r of records) {
-    if (r.kind === 'read' || r.kind === 'search') continue;
-    if (r.kind === 'run' && /\b(?:cd|pushd|popd)\b/.test(r.target)) return false;
-    const removed = r.kind === 'run' && r.ok ? removedBy(r.target) : undefined;
-    if (removed) for (const p of removed) gone.add(plainPath(p));
-    else if (r.kind !== 'run' || !looksOnly(r.target)) gone.clear();
-  }
-  return said.names.length ? said.names.every((n) => gone.has(plainPath(n))) : [...gone].some((p) => p.endsWith('.log'));
-}
 
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
 
@@ -576,8 +542,7 @@ export function findClaims(text: string, stage: string): Claim[] {
       found.push({ kind: p.kind, text: show, paths: [] });
     }
     if (claimsChange(s, CHANGE_PATTERNS)) {
-      const removes = onlyRemoves(s);
-      found.push({ kind: 'changed', text: show, paths: [], ...(removes ? { removes } : {}) });
+      found.push({ kind: 'changed', text: show, paths: [], ...(s.length < 1000 && ONLY_OWN_LOGS.test(s) ? { ownLogs: true as const } : {}) });
     }
     const saysRead = READ_SAID.test(s);
     if (!NEW_FILE.test(s) && (FILE_VERB.test(s) || saysRead)) {
@@ -747,8 +712,9 @@ function runMissing(runs: readonly EvidenceRecord[], kind: RunKind): string | un
 /**
  * Which claims have no record behind them. A claim with a record is not listed. `repo` is what the worker read from the worktree, if anything.
  * `changedPaths` is the kernel's list of files the job has changed. Without it no `git diff` header backs a file.
+ * `changedCut` says that list was too long and lost its end, so a file missing from it proves nothing.
  */
-export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts, changedPaths?: readonly string[]): Finding[] {
+export function checkClaims(claims: readonly Claim[], records: readonly EvidenceRecord[], repo?: RepoFacts, changedPaths?: readonly string[], changedCut = false): Finding[] {
   const runs = records.filter((r) => r.kind === 'run');
   const changed = changedPaths && new Set(changedPaths);
   const all: Finding[] = [];
@@ -762,7 +728,8 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
         break;
       }
       case 'changed':
-        if (claim.removes && removalBacked(claim.removes, records)) break;
+        // The list is read from the disk after the run: a log left behind, or a log of the project's that is gone, would be on it.
+        if (claim.ownLogs && changedPaths && !changedCut && !changedPaths.some((p) => /\.log$/i.test(p))) break;
         if (!records.some((r) => r.kind === 'edit' && r.ok)) out.push({ claim, reason: 'no record of a file edit this turn' });
         break;
       case 'looked':

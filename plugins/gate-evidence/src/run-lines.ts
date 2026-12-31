@@ -379,20 +379,26 @@ export const testRunBacks = (command: string): boolean => backs(command, 'test')
 /** When this command exits 0, did a build, typecheck or lint run and pass? */
 export const buildRunBacks = (command: string): boolean => backs(command, 'build');
 
+/** A path as `rm` was given it: no wildcard, which a quoted word would hand over as it stands. */
+const REMOVED_PATH = /^[\w@./-]+$/;
+/** An output that goes to a file. It could put back what the line removed. */
+const WRITES_FILE = />(?!&[12](?:\s|$)| ?\/dev\/null(?:\s|$))/;
+
 /**
- * What this command deleted when it exited 0, or undefined when the gate cannot say. The same guest list as above: the line is plain
- * commands joined by `&&`, it starts with `rm` (after `cd` at most), and whatever follows is another `rm`, a run or a known-safe step,
- * so nothing on it can put a file back or skip the `rm`.
+ * What this command deleted when it exited 0, or undefined when the gate cannot say. The same guest list as above: plain commands
+ * joined by `&&`, the first of them `rm` with paths written out, the rest another `rm`, `git status`, `ls`, `pwd` or `true`, and
+ * nothing on the line written to a file.
  */
 export function removedBy(command: string): string[] | undefined {
+  if (WRITES_FILE.test(command)) return undefined;
   const removed: string[] = [];
   for (const words of readLine(command) ?? []) {
-    const plain = words.map((w) => w.text);
-    if (plain[0] === 'rm') {
-      const [flags, paths] = [plain.slice(1).filter((w) => w.startsWith('-')), plain.slice(1).filter((w) => !w.startsWith('-'))];
-      if (!paths.length || !flags.every((f) => /^-[rRfdv]+$/.test(f))) return undefined;
+    const [program, ...args] = words.map((w) => w.text);
+    if (program === 'rm') {
+      const paths = args.filter((w) => !w.startsWith('-'));
+      if (!paths.length || !paths.every((p) => REMOVED_PATH.test(p)) || !args.every((w) => !w.startsWith('-') || /^-[rRfdv]+$/.test(w))) return undefined;
       removed.push(...paths);
-    } else if (!(plain[0] === 'cd' || removed.length) || !kindsOf(plain)) return undefined;
+    } else if (!removed.length || !(program === 'ls' || program === 'pwd' || program === 'true' || (program === 'git' && args[0] === 'status'))) return undefined;
   }
   return removed.length ? removed : undefined;
 }

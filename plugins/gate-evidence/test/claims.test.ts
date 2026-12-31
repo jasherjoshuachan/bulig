@@ -1685,9 +1685,9 @@ describe('a claim that the stage deleted its own files (ten stored warnings, 1 J
       ['I removed my log files.', 'rm -f install.log check.log deploy.log type.log github.log'],
       ['I installed the packages with pnpm and deleted my log files.', 'rm -f check.log install.log two.log suidprobe && git status --porcelain --untracked-files=no && ls'],
       ['- **Cleanup:** I deleted my log file, and no tracked files changed.', 'rm -f check.log verify.log && git status --porcelain --untracked-files=no && ls'],
-      ["I removed the one scratch file I created (`verify_output.log`); the repo's untracked-file list matches its state before.", 'rm -f verify_output.log && git status'],
+      ['I removed the one scratch file I created (`verify_output.log`).', 'rm -f verify_output.log && git status'],
       ['I removed the `test-results/` artifacts.', 'rm -rf test-results playwright-report && git status --short --ignored=no -- src tests package.json'],
-      ['I deleted `src/old.ts` and `test/old.test.ts`.', 'cd /work/repo && rm src/old.ts test/old.test.ts'],
+      ['I deleted `src/old.ts` and `test/old.test.ts`.', 'rm ./src/old.ts test/old.test.ts'],
     ] as const) {
       expect(flagged(text, [run(command)]), text).toEqual([]);
       expect(flagged(text), text).toEqual(NO_EDIT);
@@ -1700,6 +1700,20 @@ describe('a claim that the stage deleted its own files (ten stored warnings, 1 J
     expect(flagged('I deleted `a.log` and `src/a.ts`.', [run('rm a.log')])).toEqual(NO_EDIT);
     expect(flagged('I removed my log file.', [run('rm -rf dist')])).toEqual(NO_EDIT);
     expect(flagged('I deleted `a.ts`.', [run('rm data.ts')])).toEqual(NO_EDIT);
+    expect(flagged('I removed `lodash`.', [run('rm -rf node_modules/lodash')])).toEqual(NO_EDIT);
+    expect(flagged('I deleted `src/old.ts`.', [run('rm -rf dist/src/old.ts')])).toEqual(NO_EDIT);
+    expect(flagged('I deleted `src/old.ts`.', [run('cd /tmp/x && rm src/old.ts')])).toEqual(NO_EDIT);
+    expect(flagged('I removed my scratch files.', [run('rm src/index.ts')])).toEqual(NO_EDIT);
+    expect(flagged('I removed all the temporary files.', [run('rm package-lock.json')])).toEqual(NO_EDIT);
+  });
+
+  it('is not backed when something later may have put the file back', () => {
+    const rm = run('rm check.log && git status --short');
+    for (const later of [run('npm test > check.log 2>&1'), run('npm test > check.log 2>&1', false), run('git checkout check.log'), edit('/work/repo/check.log', false)]) {
+      expect(flagged('I deleted `check.log`.', [rm, later]), later.target).toEqual(NO_EDIT);
+      expect(flagged('I deleted my log file.', [rm, later]), later.target).toEqual(NO_EDIT);
+      expect(flagged('I deleted `check.log`.', [later, rm]), later.target).toEqual([]);
+    }
   });
 
   it('does not excuse any other change in the sentence', () => {
@@ -1715,12 +1729,17 @@ describe('a claim that the stage deleted its own files (ten stored warnings, 1 J
       'I removed `check.log` and the debug line in src/b.ts.',
       'I removed the old parser.',
       'I updated my log file.',
+      'I simplified src/parse.ts and deleted my log file.',
+      'I moved the parser into src/b.ts and deleted my log file.',
+      'I corrected the off-by-one in `src/clamp.js` and removed my log file.',
+      'I deleted `check.log`; the parser in src/a.ts is fixed.',
+      '**Fixed the parser:** I deleted my log file and `src/a.ts` was simplified.',
       'My log file has been deleted and the parser has been fixed.',
     ]) expect(flagged(t, rm), t).toEqual(NO_EDIT);
   });
 
   it('counts only an rm the gate can read whole', () => {
-    for (const c of ['rm check.log || true', 'rm check.log; ls', 'echo rm check.log', 'exit 0 && rm check.log', 'true && rm check.log', 'rm check.log && git checkout check.log', 'rm -i check.log', 'rm *.log', 'rm "$X" check.log', 'npm run rm check.log', 'rm']) {
+    for (const c of ['rm check.log || true', 'rm check.log; ls', 'echo rm check.log', 'exit 0 && rm check.log', 'true && rm check.log', 'rm check.log && git checkout check.log', 'rm -i check.log', 'rm *.log', 'rm -f "*.log" check.log', 'rm check.log && npm test > check.log 2>&1', 'rm check.log && echo hi > check.log', 'rm check.log && echo hi >> check.log', 'rm check.log && npm test', 'rm "$X" check.log', 'npm run rm check.log', 'rm']) {
       expect(flagged('I deleted `check.log`.', [run(c)]), c).toEqual(NO_EDIT);
     }
   });

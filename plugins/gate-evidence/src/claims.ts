@@ -38,7 +38,7 @@ export interface Claim {
    * "`a.ts` does not exist"). A read cannot show that a file is missing (the read fails), so a search, or any read of that path, backs it.
    */
   absent?: string[];
-  /** For a change claim: what it says it deleted, when that is the only change it claims. Successful `rm` lines back it, as an edit does. */
+  /** For a change claim: what it says it deleted, when that is all it says. Successful `rm` lines back it, as an edit does. */
   removes?: Removal;
 }
 
@@ -346,43 +346,45 @@ const QUOTED_NAME = String.raw`\`[\w@./-]{1,120}\``;
 /** One to six of them: "`a.log`", "`a.log` and `b.log`", "`a.log`, `b.log`, and `c.log`". */
 const QUOTED_NAMES = String.raw`${QUOTED_NAME}(?:(?:, and |, | and )${QUOTED_NAME}){0,5}`;
 /**
- * "I deleted `check.log`", "I removed my log files", "I removed the one scratch file I created (`out.log`)". The object is names in
- * backticks, or files of the stage's own that are plainly not the project's (log, scratch, temporary). What follows must end the
- * object, so "I deleted the log file handling" and "I removed my log file and src/a.ts" are not read here, and stay claims of an edit.
+ * A whole sentence that says the stage deleted files and nothing else: "I deleted `check.log`, the only file I created.",
+ * "- **Cleanup:** I deleted my log file, and no tracked files changed.", "I installed the packages with pnpm and deleted my log
+ * files.", "I removed the one scratch file I created (`out.log`)." The object is names in backticks, the stage's own log files, or
+ * its scratch or temporary files when their names follow in brackets.
+ *
+ * This is a guest list. The sentence is matched from its first character to its last, so any other word in it, whatever the verb
+ * ("I moved the parser and deleted my log file"), leaves it a claim that needs an edit. To let another wording count, add it here.
  */
-const REMOVED_OWN = new RegExp(
-  String.raw`\b((?:I|we)(?:['\u2019]ve| have)? |(?:and|then) )(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |my |both |all )?(${QUOTED_NAMES})(?: (?:files?|folders?|artifacts))?|(?:the |my |all my |all the |both )(?:own |one |two |only )?(log|scratch|temp|temporary) files?)(?:,? (?:(?:that|which) )?I (?:had )?(?:created|made|wrote)|, the only files? I (?:created|made|wrote))?(?: \((${QUOTED_NAMES})\))?(?: (?:again|afterwards?|too))?(?=\s*(?:[.;!]|$)|,? (?:and|but|so) (?:(?:I|we|it|no|nothing) |(?:changed|edited|created|added|removed|deleted|fixed|updated|wrote|rewrote|modified|implemented|refactored|renamed|replaced) ))`,
-  'gi',
+const ONLY_REMOVED = new RegExp(
+  String.raw`^(?:[-*•>] )?(?:\*\*(?:clean-?up|files):\*\* )?(?:I|we)(?:['\u2019]ve| have)? (?:installed the packages(?: with (?:npm|pnpm|yarn|bun))? and )?(?:(?:just|now|also|then) )?(?:removed|deleted) (?:(?:the |both |my )?(${QUOTED_NAMES})(?: (?:files?|folders?|artifacts))?|(?:my |all my |both my )(log files?)|(?:the |my |all my )(?:one |only )?(?:log|scratch|temp|temporary) files?(?: I created)? \((${QUOTED_NAMES})\))(?:,? (?:which|that) I created|, the only files? I created)?(?: (?:again|afterwards?|too))?(?:, and no (?:tracked |other )?files (?:were )?changed)?\.?$`,
+  'i',
 );
 
-/** What a sentence says it deleted, when deleting its own files is the only change it claims. `log` is a log file it does not name. */
+/** What a sentence says it deleted, when that is all it says. No names: its own log files, which it does not name. */
 export interface Removal {
   names: string[];
-  log?: boolean;
 }
 
-/** The removal a sentence claims and nothing else, or undefined when any other change is claimed in it. */
 function onlyRemoves(sentence: string): Removal | undefined {
-  const names: string[] = [];
-  let log = false;
-  let found = false;
-  // The subject stays behind, so "I deleted my log file and fixed the parser" still reads as "I and fixed the parser".
-  const rest = sentence.replace(REMOVED_OWN, (_, subject: string, quoted?: string, own?: string, beside?: string) => {
-    found = true;
-    const here = [quoted, beside].flatMap((q) => [...(q ?? '').matchAll(/`([^`]+)`/g)].map((m) => m[1]!));
-    names.push(...here);
-    if (own?.toLowerCase() === 'log' && !here.length) log = true;
-    return subject;
-  });
-  if (!found || claimsChange(rest, CHANGE_PATTERNS)) return undefined;
-  return { names, ...(log ? { log } : {}) };
+  const m = sentence.length > 1000 ? null : ONLY_REMOVED.exec(sentence.trim());
+  return m ? { names: [...(m[1] ?? m[3] ?? '').matchAll(/`([^`]+)`/g)].map((n) => n[1]!) } : undefined;
 }
 
-/** Did successful `rm` lines delete everything this sentence says it deleted? */
-function removalBacked(said: Removal, runs: readonly EvidenceRecord[]): boolean {
-  const gone = runs.filter((r) => r.ok).flatMap((r) => removedBy(r.target) ?? []).map((p) => normal(p).replace(/\/+$/, ''));
-  if (said.log && !gone.some((p) => p.endsWith('.log'))) return false;
-  return gone.length > 0 && said.names.every((n) => gone.some((p) => samePath(p, normal(n).replace(/\/+$/, ''))));
+/** A path without `./` in front or `/` behind. */
+const plainPath = (p: string) => normal(p).replace(/\/+$/, '');
+
+/**
+ * Did successful `rm` lines delete everything this sentence says it deleted? The path must be the same one, not the end of another.
+ * A removal does not count when a later command or edit names the path again: it may have put the file back.
+ */
+function removalBacked(said: Removal, records: readonly EvidenceRecord[]): boolean {
+  const gone = new Set<string>();
+  for (const r of records) {
+    if (r.kind !== 'run' && r.kind !== 'edit') continue;
+    const removed = r.kind === 'run' && r.ok ? removedBy(r.target) : undefined;
+    if (removed) for (const p of removed) gone.add(plainPath(p));
+    else for (const p of gone) if (r.target.includes(p)) gone.delete(p);
+  }
+  return said.names.length ? said.names.every((n) => gone.has(plainPath(n))) : [...gone].some((p) => p.endsWith('.log'));
 }
 
 const CHANGE_PATTERNS = CLAIM_PATTERNS.filter((p) => p.kind === 'changed').map((p) => p.re);
@@ -758,7 +760,7 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
         break;
       }
       case 'changed':
-        if (claim.removes && removalBacked(claim.removes, runs)) break;
+        if (claim.removes && removalBacked(claim.removes, records)) break;
         if (!records.some((r) => r.kind === 'edit' && r.ok)) out.push({ claim, reason: 'no record of a file edit this turn' });
         break;
       case 'looked':

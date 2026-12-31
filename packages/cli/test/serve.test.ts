@@ -125,7 +125,8 @@ const approvalMessage = (fake: FakeTelegram, kind: string) =>
   fake.of('sendMessage').find((c) => String(c.params.text).includes(`approval needed: ${kind}`))?.params;
 
 async function tapApprove(fake: FakeTelegram, kind: string) {
-  await until(() => approvalMessage(fake, kind) !== undefined, `${kind} approval message`);
+  // Several stages with real git run before a card. On a busy machine beside the whole suite that has passed the usual 5 seconds.
+  await until(() => approvalMessage(fake, kind) !== undefined, `${kind} approval message`, 20_000);
   const m = approvalMessage(fake, kind)!;
   const data = m.reply_markup.inline_keyboard[0][0].callback_data as string;
   fake.press(CHAT, m.__id, m.text, data, { id: OWNER, username: 'owner' });
@@ -140,7 +141,7 @@ describe('bulig serve', () => {
     w.fake.say(CHAT, '/dev app Add multiply function\nAdd src/multiply.js exporting multiply(a,b).', OWNER);
     await tapApprove(w.fake, 'plan');
     await tapApprove(w.fake, 'merge');
-    await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line');
+    await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line', 20_000);
 
     const texts = w.fake.texts(CHAT);
     const at = (needle: string) => texts.findIndex((t) => t.includes(needle));
@@ -383,7 +384,7 @@ describePg('bulig serve on Postgres, when its main connection is lost', { timeou
         await until(() => second.out.some((l) => l.includes('serving')), 'the second serve');
         expect(second.err).toEqual([]); // it would have said so if it had waited for the lease
         await tapApprove(w.fake, 'merge');
-        await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line');
+        await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line', 20_000);
         second.stop();
         expect(await second.done).toBe(0);
         expect(await queryRows(db.url, 'SELECT status FROM jobs')).toEqual([{ status: 'done' }]);

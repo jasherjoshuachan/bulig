@@ -246,6 +246,17 @@ const NEGATED_RELATIVE =
 /** "I added no tests", "I changed nothing": the verb is followed straight away by a word that says there was none. */
 const NEGATOR_AFTER = /^\s+(?:no|nothing|none|zero|nobody|neither)\b/i;
 
+/** Verbs that need an object, so two of them side by side share the one that follows. "I refactored and added no tests" is not such a pair. */
+const OBJECT_VERB = '(?:added|updated|removed|deleted|renamed|created|wrote|written|changed|edited|modified|rewrote|replaced)';
+/**
+ * "I changed and created no files", "I added, changed or deleted nothing": the verbs in front of the last one share its "no". Not when
+ * the "no" leaves something over ("no longer", "nothing else", "no files except README.md"): that sentence is still a claim.
+ */
+const JOINED_NONE = new RegExp(
+  String.raw`\b${OBJECT_VERB}(?:(?:, ${OBJECT_VERB}){1,8},?)? (?:and|or|and/or) (?=${OBJECT_VERB} (?:no|nothing|none)\b(?!.{0,200}\b(?:longer|fewer|less|more|else|other|except|besides|beyond|outside|apart|aside)\b))`,
+  'gi',
+);
+
 /**
  * Does the sentence say something was changed? "I added no tests" and "nothing has been changed" say the opposite
  * and are not a claim. The sentence is cut into clauses first, so a negation in one ("I added no tests") does not
@@ -258,7 +269,8 @@ export function claimsChange(sentence: string, res: readonly RegExp[]): boolean 
   let firstPerson = false;
   // A change to an ignored folder is no claim, unless the sentence lists it with something that may be tracked.
   const ignoring = sentence.includes('node_modules') && !ignoredInAList(sentence);
-  for (const raw of sentence.split(CLAUSE_BREAK)) {
+  // Joined verbs that share one "no" are read as the last verb alone, before the split puts them in clauses of their own.
+  for (const raw of sentence.replace(JOINED_NONE, '').split(CLAUSE_BREAK)) {
     const clause = raw.trim();
     if (!clause) continue;
     const bare = firstPerson && BARE_CHANGE.exec(clause);

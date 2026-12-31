@@ -95,7 +95,7 @@ if [ ! -s "$work/hout" ] && grep -q "empty or not a token" "$work/herr"; then ok
 printf '%s\n' "$tok" >"$creds/github-read-token"
 # shellcheck disable=SC2016
 if ! grep -qE 'echo|printf' <(grep -nE '>&2' "$helper" | grep -E '\$token|\$\{token'); then ok "no line of the helper sends the token to stderr"; else bad "the helper writes \$token to stderr"; fi
-if grep -v '^#' "$helper" | grep -q '/etc/bulig'; then bad "the helper reads from /etc/bulig (root's folder) instead of only the unit's credentials folder"; else ok "the helper reads only \$CREDENTIALS_DIRECTORY, never /etc/bulig"; fi
+if grep -q '/etc/bulig' <<<"$(grep -v '^#' "$helper")"; then bad "the helper reads from /etc/bulig (root's folder) instead of only the unit's credentials folder"; else ok "the helper reads only \$CREDENTIALS_DIRECTORY, never /etc/bulig"; fi
 if grep -nE '(^|[^a-z])(curl|wget|logger|tee|ps)([^a-z]|$)' <(grep -v '^#' "$helper") >/dev/null; then bad "the helper calls a program that could carry the token out"; else ok "the helper calls no program that could carry the token out"; fi
 
 echo "with real git"
@@ -116,6 +116,6 @@ echo "the RUNBOOK"
 if grep -qF 'credential.https://github.com.helper "/usr/local/lib/bulig/current/git-credential-bulig-read github-read-token"' "$deploy/RUNBOOK.md" && grep -qF 'bulig-cli.sh --as worker --exec git config --global' "$deploy/RUNBOOK.md"; then ok "the RUNBOOK sets the worker's helper as the worker, with --exec git config --global"; else bad "RUNBOOK: no worker helper line"; fi
 if grep -qF 'credential.https://github.com.helper "/usr/local/lib/bulig/current/git-credential-bulig-read gh-token"' "$deploy/RUNBOOK.md" && grep -qF 'bulig-cli.sh --as kernel --exec git config --global' "$deploy/RUNBOOK.md"; then ok "the RUNBOOK sets the kernel's helper as the kernel, reading gh-token"; else bad "RUNBOOK: no kernel helper line"; fi
 if grep -qF 'security find-generic-password -s bulig-worker-read-token -w | ssh bulig-host' "$deploy/RUNBOOK.md" && grep -qF -- '--credential github-read-token' "$deploy/RUNBOOK.md"; then ok "the RUNBOOK stores the token from the Keychain item bulig-worker-read-token over stdin"; else bad "RUNBOOK: no step 4 line for the read token"; fi
-if sed -n '/^## Known limits/,/^## Must be proven/p' "$deploy/RUNBOOK.md" | grep -q 'can read the worker.s own read-only token'; then ok "the RUNBOOK's Known limits say the worker's Claude sessions can read the worker's read-only token"; else bad "RUNBOOK: the read-token limit is missing"; fi
+if grep -q 'can read the worker.s own read-only token' <<<"$(sed -n '/^## Known limits/,/^## Must be proven/p' "$deploy/RUNBOOK.md")"; then ok "the RUNBOOK's Known limits say the worker's Claude sessions can read the worker's read-only token"; else bad "RUNBOOK: the read-token limit is missing"; fi
 
 finish

@@ -293,7 +293,7 @@ done <<EOF2
 EOF2
 # user lookup: real users resolve through files, so the lookup must work for them; for the build's DynamicUser it is a documented known limit
 if [ "$(grep -E "^allow .* pwd " "$P" | awk '{print $2}')" = "worker,kernel,cli-worker,cli-kernel" ] && [ "$(grep -E "^known .* pwd " "$P" | awk '{print $2}')" = "build" ]; then ok "user-lookup: required for the worker, kernel and CLI sets, a known limit for the build (a DynamicUser needs the varlink socket, which needs AF_UNIX)"; else bad "user-lookup lines: $(grep ' pwd ' "$P")"; fi
-if grep -E "^allow +build " "$P" | grep -q "node-homedir"; then ok "and the build is shown not to need it: node's homedir() works from the HOME the build sets"; else bad "no build node-homedir probe"; fi
+if grep -q "node-homedir" <<<"$(grep -E "^allow +build " "$P")"; then ok "and the build is shown not to need it: node's homedir() works from the HOME the build sets"; else bad "no build node-homedir probe"; fi
 if grep -E "^allow +worker,cli-worker .* node .*api\.anthropic\.com" "$P" >/dev/null && grep -E "^known +worker,cli-worker .* node .*networkInterfaces" "$P" >/dev/null && grep -E "^allow +worker,cli-worker .* exec +claude --version" "$P" >/dev/null; then ok "worker sets run real node (https to api.anthropic.com, os.networkInterfaces as a known probe) and claude --version"; else bad "worker node/claude probes missing"; fi
 for kind in dns https pwd socketpair spawn; do
   if grep -qE "^allow +[a-z,-]+ +[a-z-]+ +$kind " "$P"; then ok "must-work probe present: $kind"; else bad "no allow probe of kind $kind"; fi
@@ -305,7 +305,7 @@ for s in worker kernel build cli-worker cli-kernel; do
   if grep -vE '^#|^$' "$P" | awk -v s="$s" '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == s) c++ } END { exit !(c >= 8) }'; then ok "$s has at least 8 published probes"; else bad "$s has fewer than 8 published probes"; fi
 done
 if awk '!/^#/ && NF && NF < 5 { print "line " NR ": " $0; bad = 1 } END { exit bad }' "$P" >"$work/cols" 2>&1; then ok "every probe line has at least five columns (the last one may hold spaces)"; else bad "malformed probe lines: $(cat "$work/cols")"; fi
-if ! grep -vE '^#' "$P" | grep -E '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -qvE '127\.0\.0\.53|127\.74\.3\.1|198\.18\.74\.1|tcp-self +127\.0\.0\.1$'; then ok "the published list names no address but the resolver stub, the gateways and the worker's own loopback"; else bad "an address in the published list"; fi
+if [ -z "$(grep -vE '^#' "$P" | grep -E '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -vE '127\.0\.0\.53|127\.74\.3\.1|198\.18\.74\.1|tcp-self +127\.0\.0\.1$')" ]; then ok "the published list names no address but the resolver stub, the gateways and the worker's own loopback"; else bad "an address in the published list"; fi
 
 echo "probes derived from the machine"
 cat >"$work/d-tcp" <<'DATA'

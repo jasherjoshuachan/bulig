@@ -648,6 +648,10 @@ if [ "$big_rc" = 0 ] && [ "$big_out" = "active running" ]; then ok "a unit near 
 # feed such checks from a here-string instead (comments and the tests left out).
 pipe_hits="$(cd "$deploy" && grep -nE '(printf|echo) [^|#]*\| *(grep -[A-Za-z]*q|head )' ./*.sh lib/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
 if [ -z "$pipe_hits" ]; then ok "no printf or echo piped into grep -q or head in the kit's scripts (here-strings, safe under pipefail)"; else bad "a printf or echo piped into grep -q or head: $pipe_hits"; fi
+# The tests too, where one command reads a whole file or section and the next one stops at its first match. Such a line failed CI at random
+# (31 Dec 2026), and one that looks for something bad would have passed for the same reason. A single short line in a pipe is safe.
+file_hits="$(cd "$deploy" && grep -nE '[^<]"\$[A-Za-z_]+(/[^"]*)?" *\| *grep -[A-Za-z]*q' ./*.sh lib/*.sh test/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|tail -n 1 ')"
+if [ -z "$file_hits" ]; then ok "no file read piped into grep -q in the kit's scripts and tests"; else bad "a file read piped into grep -q: $file_hits"; fi
 
 
 finish

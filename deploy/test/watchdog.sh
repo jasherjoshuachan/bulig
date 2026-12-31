@@ -99,7 +99,7 @@ if [ "$(rc)" = 1 ] && [ "$(alerts)" = 1 ] && grep -q '^down|' "$log/alerts"; the
 if grep -qF "the executor lease is stale: it ran out 120 s ago (holder kernel-1, generation 7)" "$log/alerts"; then ok "the alert says how long ago it ran out, the holder and the generation"; else bad "stale message: $(cat "$log/alerts")"; fi
 if grep -q '^sleep 45$' "$log/sleep" && [ "$(cat "$log/psql-n")" = 2 ]; then ok "it looked again after the 45 s grace before it counted the miss"; else bad "grace: sleep '$(cat "$log/sleep" 2>&1)', reads $(cat "$log/psql-n")"; fi
 case "$(state)" in "down "[0-9]*) ok "the state is down, with when" ;; *) bad "state: $(state)" ;; esac
-if grep -q '^down|.*|.*DOWN since' "$log/alerts" && awk -F'|' '$1 == "down" && $2 != "" && $2 == $3' "$log/alerts" | grep -q .; then ok "the alert command got the message as \$1 and on stdin, with BULIG_WATCHDOG_EVENT=down"; else bad "alert args: $(cat "$log/alerts")"; fi
+if grep -q '^down|.*|.*DOWN since' "$log/alerts" && [ -n "$(awk -F'|' '$1 == "down" && $2 != "" && $2 == $3' "$log/alerts")" ]; then ok "the alert command got the message as \$1 and on stdin, with BULIG_WATCHDOG_EVENT=down"; else bad "alert args: $(cat "$log/alerts")"; fi
 if ! has "ALERT-OUTPUT-MARKER" && ! has "abc123" && ! has "ALERT-STDERR-MARKER"; then ok "the alert command's output is never shown"; else bad "the alert command's output leaked: $(cat "$work/out")"; fi
 
 echo "debounce across runs"
@@ -309,7 +309,7 @@ else
 fi
 if grep -qE "BULIG_WATCHDOG_GRACE_S\) .* -le $GMX \] \|\| die" "$deploy/lib/common.sh"; then ok "set-secret.sh refuses a grace above the same $GMX s"; else bad "set-secret.sh's grace limit is not $GMX"; fi
 # every call that can wait on something else is wrapped (comments left out), and the only sleep is the grace
-if grep -E 'systemctl is-active|"\$\(pg_bin psql\)"|/bin/sh -c "\$BULIG_WATCHDOG_ALERT"' <<<"$(grep -v '^[[:space:]]*#' "$wd")" | grep -qv 'timeout -k'; then bad "a blocking call runs without timeout -k"; else ok "systemctl, psql and the alert command each run only under timeout -k"; fi
+if [ -n "$(grep -E 'systemctl is-active|"\$\(pg_bin psql\)"|/bin/sh -c "\$BULIG_WATCHDOG_ALERT"' <<<"$(grep -v '^[[:space:]]*#' "$wd")" | grep -v 'timeout -k')" ]; then bad "a blocking call runs without timeout -k"; else ok "systemctl, psql and the alert command each run only under timeout -k"; fi
 if [ "$(grep -v '^[[:space:]]*#' "$wd" | grep -cE '(^|[^A-Za-z_])sleep ')" = 1 ]; then ok "the grace is the script's only sleep"; else bad "more than one sleep in the script"; fi
 
 echo "it only reads"

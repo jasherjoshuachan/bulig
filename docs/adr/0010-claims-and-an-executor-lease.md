@@ -62,7 +62,7 @@ A claim is the key to one room. Only one key per room can be out at a time, and 
 ## Known limits
 
 - **Resume compares wall-clock time.** Fixed in the addendum of 18 Oct 2026: it now compares claim generations.
-- A non-lease break of the queue (a store call stuck past `storeBrokenMs`) stops writing and now stops the heartbeat, but `serve` does not exit for it. Only a lost lease does. A lost lease ends `serve` whichever path found it: the queue marks the break with the `LeaseLostError` as its `cause`, and the kernel passes that on to `onLeaseLost`, guarded so it fires once.
+- A non-lease break of the queue used to leave `serve` running with a kernel that could not write. Fixed in the addendum of 31 Dec 2026: `serve` exits for it too. A lost lease ends `serve` whichever path found it: the queue marks the break with the `LeaseLostError` as its `cause`, and the kernel passes that on to `onLeaseLost`, guarded so it fires once.
 - **A replay rolls back one queue task, not the whole handler run.** Fixed in the addendum of 19 Oct 2026: a stage open is keyed to the run that made it, and a replay that writes other content into a filled place is logged.
 
 ## Assumed (to confirm)
@@ -173,3 +173,13 @@ The first server is a virtual machine on a shared computer. When that computer r
 - A longer lease means a longer wait after a crash, up to `ttlMs`. A clean stop still hands the lease back at once.
 - The lease only keeps the kernel up. A stage on a remote worker also needs a longer `heartbeatTimeoutMs` in the worker gateway, or the gateway takes it back after the freeze.
 - `heartbeatMs` is at most 60 s, because `health.sh` has to see a renewal within its wait.
+
+## Addendum, 31 Dec 2026: a kernel that gave up on its store hands the lease back
+
+A kernel that gives up on its store for another reason than the lease (ADR 0027) now ends like one that lost it. The question was whether it should release the lease or let it run out. It releases it, in `stop()`, as a clean stop does.
+
+- **Why it is safe.** The lease keeps out a second writer while the first may still write. This kernel cannot: its queue refuses every call from the moment it broke, and its main connection is destroyed. The release comes last, after the plugins have stopped, so no worker of the old kernel is still at work.
+- **What if something is still running on the server.** Two locks hold without the lease. The next kernel needs the writer lock, which the server gives out only when the old session is over. And a takeover waits for every transaction that asserted the old lease (`FOR KEY SHARE`).
+- **A stuck statement does not keep the next kernel out.** The server does not notice that the client of a waiting statement is gone, so its session would keep the writer lock. `abort()` therefore asks the server to end that session.
+- **How.** `abort()` leaves the lease connection open. After it, only `releaseLease` and `close` may be called. No new connection is ever made for the release, and it gives up after 5 s.
+- **When it cannot be released**, the lease runs out as after a crash: the lease connection is gone too, or `serve` was still stopping after 20 s and exited. The next start then waits at most the length of the lease.

@@ -8,11 +8,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTelegramChannel } from '@bulig/channel-telegram';
 import { parseConfig as parseMonitorConfig } from '@bulig/monitor';
-import { SqliteStore } from '@bulig/core';
+import { SqliteStore, StoreFatalError, type Store, type StoreTx } from '@bulig/core';
 import pipeline from '@bulig/pipeline-dev';
 import { definePlugin, type Plugin } from '@bulig/plugin-sdk';
 import { loadConfig, runCli, type Io } from '../src/index.ts';
 import { assertEyesWiring } from '../src/commands.ts';
+import { relay, type Loss } from '../../../packages/core/test/pg-relay.ts';
+import { describePg, queryRows, usePgServer } from '../../../packages/core/test/pg-throwaway.ts';
 import { FakeTelegram, until } from '../../../plugins/channel-telegram/test/fake-telegram.ts';
 
 const CHAT = 5150;
@@ -60,11 +62,12 @@ function fakeGithub(): Plugin {
       version: '0.1.0',
       sdk: '1',
       description: 'fake',
-      subscribes: ['worktree.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
-      emits: ['worktree.ready', 'commit.done', 'sync.done', 'pr.opened', 'checks.passed', 'pr.merged'],
+      subscribes: ['worktree.requested', 'worktree.reset.requested', 'commit.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested'],
+      emits: ['worktree.ready', 'worktree.reset.done', 'commit.done', 'sync.done', 'pr.opened', 'checks.passed', 'pr.merged'],
     },
     register(ctx) {
       ctx.on('worktree.requested', (e) => ctx.emit('worktree.ready', { cwd: `/fake/wt/${e.jobId}`, branch: (e.payload as { branch: string }).branch }, e.jobId));
+      ctx.on('worktree.reset.requested', (e) => ctx.emit('worktree.reset.done', e.payload, e.jobId));
       ctx.on('commit.requested', (e) => ctx.emit('commit.done', { sha: 'abc1234', base: 'def5678' }, e.jobId));
       ctx.on('sync.requested', (e) => ctx.emit('sync.done', { merged: false, base: 'def5678' }, e.jobId));
       ctx.on('pr.requested', (e) => ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: 'abc1234' }, e.jobId));
@@ -279,6 +282,37 @@ describe('bulig serve', () => {
     expect(s.err.filter((l) => /lost the executor lease/.test(l))).toHaveLength(1);
   });
 
+  it('exits non-zero when the kernel gave up on its store, once, and hands the lease back', async () => {
+    const w = await world();
+    let stopped = 0;
+    let fail = false;
+    const openStore = (dbPath: string) => {
+      const real = new SqliteStore(dbPath);
+      const wrapped = Object.create(real) as SqliteStore;
+      Object.assign(wrapped, {
+        transaction: <T,>(fn: (tx: StoreTx) => Promise<T>) => (fail ? Promise.reject(new StoreFatalError('ROLLBACK failed (simulated), so a transaction may be left open')) : real.transaction(fn)),
+        close: real.close.bind(real),
+        acquireLease: real.acquireLease.bind(real),
+        renewLease: real.renewLease.bind(real),
+        releaseLease: real.releaseLease.bind(real),
+      });
+      return wrapped as Store;
+    };
+    const s = serve(w, [createTelegramChannel(), fakeWorker(undefined, () => void stopped++), fakeGithub(), pipeline], { openStore });
+    await until(() => s.out.some((l) => l.includes('serving')), 'serve to start');
+    fail = true;
+    w.fake.say(CHAT, '/dev app Too late', OWNER);
+    expect(await s.done).toBe(1);
+    expect(stopped).toBe(1);
+    expect(s.err.filter((l) => /^bulig: gave up on the record\. .*ROLLBACK failed/.test(l))).toHaveLength(1);
+    expect(s.err.filter((l) => /lost the executor lease/.test(l))).toEqual([]);
+    expect(s.out.some((l) => /stopping\. Unfinished jobs/.test(l))).toBe(false);
+    expect(existsSync(`${w.dbPath}.lock`)).toBe(false);
+    const left = new SqliteStore(w.dbPath);
+    expect((await left.acquireLease('next', 1_000)).generation).toBe(2); // refused if it still had 30 s to run
+    await left.close();
+  });
+
   it('exits with a clear message when the token is not in the environment', async () => {
     const w = await world({ token: false });
     const s = serve(w, [createTelegramChannel(), fakeWorker(), fakeGithub(), pipeline]);
@@ -293,6 +327,47 @@ describe('bulig serve', () => {
     expect(await s.done).toBe(2);
     expect(s.err.join('\n')).toMatch(/needs a channel/);
   });
+});
+
+describePg('bulig serve on Postgres, when the answer to a COMMIT is lost', { timeout: 60_000 }, () => {
+  const server = usePgServer();
+  for (const loss of ['landed', 'not landed'] as Loss[]) {
+    it(`exits non-zero, and the next serve starts at once and finishes the job (${loss})`, async () => {
+      const db = await server().newDatabase();
+      const via = await relay(db.url);
+      try {
+        const w = await world();
+        const file = join(w.cwd, 'bulig.config.json');
+        writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), store: { kind: 'postgres', urlEnv: 'TEST_SERVE_PG_URL' } }));
+        const on = (url: string) => serve(w, [createTelegramChannel(), fakeWorker(), fakeGithub(), pipeline], { env: { ...process.env, TEST_SERVE_PG_URL: url } });
+        const first = on(via.url);
+        await until(() => first.out.some((l) => l.includes('serving')), 'the first serve');
+        via.loseCommit(loss, 'stage.completed', '"build"');
+        w.fake.say(CHAT, '/dev app Survive a lost answer', OWNER);
+        await tapApprove(w.fake, 'plan');
+        // Nobody stops it: it ends by itself, with the lease left at its usual 30 s.
+        expect(await first.done).toBe(1);
+        expect(via.lost).toBe(true);
+        expect(first.err.filter((l) => /^bulig: gave up on the record\. .*COMMIT failed/.test(l))).toHaveLength(1);
+        expect(await queryRows(db.url, 'SELECT expires_at > clock_timestamp() AS live FROM executor_lease')).toEqual([{ live: false }]);
+
+        const second = on(db.url);
+        await until(() => second.out.some((l) => l.includes('serving')), 'the second serve');
+        expect(second.err).toEqual([]); // it would have said so if it had waited for the lease
+        await tapApprove(w.fake, 'merge');
+        await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line');
+        second.stop();
+        expect(await second.done).toBe(0);
+        expect(await queryRows(db.url, 'SELECT status FROM jobs')).toEqual([{ status: 'done' }]);
+        expect(await queryRows(db.url, "SELECT name FROM stages WHERE status = 'running'")).toEqual([]);
+        expect(await queryRows(db.url, "SELECT status FROM stages WHERE name = 'build' ORDER BY attempt")).toEqual([{ status: 'failed' }, { status: 'passed' }]);
+        expect(await queryRows(db.url, "SELECT type FROM events WHERE type = 'pr.merged'")).toHaveLength(1);
+      } finally {
+        await via.close();
+        await db.drop();
+      }
+    });
+  }
 });
 
 /** `serve` with its own plugin list (no io.servePlugins): the real worker runs the fake claude, the real github makes a worktree in a real tmp repo. */

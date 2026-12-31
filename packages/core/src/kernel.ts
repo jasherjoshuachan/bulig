@@ -49,6 +49,12 @@ export interface KernelOptions {
   leaseWaitMs?: number;
   /** Told once, when the lease is lost or cannot be renewed and the kernel has stopped writing. The process should exit and be restarted. */
   onLeaseLost?: (reason: string) => void;
+  /**
+   * Told once, when a running kernel gave up on its store for another reason than the lease: a COMMIT whose answer was lost, a call that
+   * never came back, a rollback that failed. It has stopped writing for good. The process should exit and be restarted. An owner hears
+   * this or onLeaseLost, never both, and neither once stop() has begun. A start that fails for it rejects instead.
+   */
+  onStoreBroken?: (reason: string) => void;
   plugins: Plugin[];
   enabled: string[];
   grants?: Record<string, string[]>;
@@ -85,7 +91,10 @@ export function createKernel(options: KernelOptions) {
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = undefined;
       // A task that found the lease gone before the heartbeat did is a lost lease too: the process must stop, not just the queue.
-      if (err.cause instanceof LeaseLostError) tellLeaseLost(err.cause.message);
+      if (losing !== undefined) tellOwner(options.onLeaseLost, losing);
+      else if (err.cause instanceof LeaseLostError) tellOwner(options.onLeaseLost, err.cause.message);
+      // Any other break ends the kernel just as surely: only a new one can find out what the record holds.
+      else if (started) tellOwner(options.onStoreBroken, err.message);
     },
   });
   const bus = new Bus(queue, { ...DEFAULT_EVENT_CAPABILITIES, ...options.eventCapabilities }, (err, input) => {
@@ -200,24 +209,28 @@ export function createKernel(options: KernelOptions) {
     }
   }
 
-  /** Set once stop() has begun, or a start has failed. From then on the process is on its way out, so a lost lease is logged but does not ask the owner to exit non-zero. */
+  /** Set once stop() has begun, or a start has failed. From then on the process is on its way out, so the end of the kernel is logged but does not ask the owner to exit non-zero. */
   let ending = false;
+  /** Set once start() is through. A store that breaks before that fails the start, which is how the owner hears it. */
+  let started = false;
+  /** Why the heartbeat is giving the lease up, while it breaks the queue for it. */
+  let losing: string | undefined;
 
-  /** Tell the owner the lease is gone, once, whichever path (the heartbeat or a task's own check) noticed first. */
-  let leaseLostTold = false;
-  function tellLeaseLost(reason: string): void {
-    if (leaseLostTold || ending) return;
-    leaseLostTold = true;
-    options.onLeaseLost?.(reason);
+  /** Tell the owner that this kernel has stopped writing for good, once, whichever path (the heartbeat, a task's own check, a broken store) noticed first. */
+  let told = false;
+  function tellOwner(tell: ((reason: string) => void) | undefined, reason: string): void {
+    if (told || ending) return;
+    told = true;
+    tell?.(reason);
   }
 
   /** Stop writing at once: a kernel that cannot show it holds the lease must not change the record. */
   function loseLease(reason: string): void {
     if (heartbeat) clearInterval(heartbeat);
     heartbeat = undefined;
-    // The queue's onBroken says it loudly, once, in the log.
+    // The queue's onBroken says it loudly, once, in the log, and tells the owner.
+    losing = reason;
     queue.breakNow(`The executor lease was lost: ${reason}.`, 'heartbeat', 'renewLease');
-    tellLeaseLost(reason);
   }
 
   function startHeartbeat(gen: number): void {
@@ -229,8 +242,8 @@ export function createKernel(options: KernelOptions) {
       let timer: NodeJS.Timeout | undefined;
       const stuck = new Promise<'stuck'>((resolve) => (timer = setTimeout(() => resolve('stuck'), heartbeatMs)));
       // An answer that comes after this heartbeat was stopped says nothing about the lease. The usual case: the queue broke for
-      // another reason (a store call that never came back), onBroken stopped the beat, and abort() destroyed the lease
-      // connection under a renewal in flight, which then rejects. Counting that as a lost lease would report the wrong failure.
+      // another reason (a store call that never came back), onBroken stopped the beat, and an adapter's abort() took the lease
+      // connection away under a renewal in flight, which then rejects. Counting that as a lost lease would report the wrong failure.
       const live = () => heartbeat === beat;
       Promise.race([record.renewLease(holder, gen, ttlMs), stuck])
         .then(
@@ -260,6 +273,7 @@ export function createKernel(options: KernelOptions) {
     async start(): Promise<void> {
       // A start after a failed one is a new attempt: the process is not on its way out any more.
       ending = false;
+      started = false;
       // Validate everything before any plugin runs.
       loaded = selectPlugins(options.plugins, options.enabled);
       const shared = {
@@ -295,6 +309,7 @@ export function createKernel(options: KernelOptions) {
           source: 'kernel',
           payload: { plugins: loaded.map((l) => l.manifest.name) },
         });
+        started = true;
       } catch (err) {
         ending = true;
         // A kernel that did not start must not go on holding the lease: the heartbeat would renew it until the process exits,
@@ -321,7 +336,8 @@ export function createKernel(options: KernelOptions) {
       await queue.idle();
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = undefined;
-      // Hand the lease back once the queued work is done, so the next kernel need not wait for it to run out.
+      // Hand the lease back once the queued work is done, so the next kernel need not wait for it to run out. Also when this kernel gave
+      // up on its store: its plugins have stopped above, and its queue refuses every write from the moment it broke.
       if (generation !== undefined) await record.releaseLease(holder, generation).catch(() => {});
       await queue.close();
     },

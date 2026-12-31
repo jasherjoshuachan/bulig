@@ -235,18 +235,28 @@ export class PostgresStore implements Store {
    * What it cannot do is recall a COMMIT that was already on the wire. If the stuck call is the commit itself, whether it
    * landed is unknown, and the kernel's error says "may or may not have been kept". Callers waiting on the connection
    * see their query rejected ("Connection terminated unexpectedly").
+   *
+   * A statement the server is still running does not notice that its client is gone, and its session keeps the writer lock, which would
+   * keep the next kernel out. So the server is asked to end that session, over the lease connection. That one stays open until close():
+   * it writes nothing but the lease, and `releaseLease` still has to go over it.
    */
   abort(): void {
     if (this.ended) return;
     this.ended = 'aborted';
-    for (const c of [this.client, this.opening, this.leaseClient]) {
+    const main = this.client as (pg.Client & { processID?: number | null }) | undefined;
+    for (const c of [main, this.opening]) {
       const stream = (c as unknown as { connection?: { stream?: { destroy(): void } } } | undefined)?.connection?.stream;
       stream?.destroy();
     }
+    if (main?.processID) this.leaseClient?.query('SELECT pg_terminate_backend($1)', [main.processID]).catch(() => {});
   }
 
   async close(): Promise<void> {
-    if (this.ended) return; // closed before, or aborted (the socket is already gone)
+    if (this.ended) {
+      // Closed before, or aborted: the main connection is gone and only the lease's can be left.
+      await this.leaseClient?.end().catch(() => {});
+      return;
+    }
     this.ended = 'closed';
     const client = this.client ?? (await this.starting?.catch(() => undefined));
     // Give the writer lock back before hanging up, so a kernel that starts straight afterwards is not refused while the
@@ -388,8 +398,12 @@ export class PostgresStore implements Store {
 
   async releaseLease(holder: string, generation: number): Promise<void> {
     holder = text('lease holder', holder);
-    const client = await this.leased();
-    await client.query('UPDATE executor_lease SET expires_at = to_timestamp(0) WHERE id AND holder = $1 AND generation = $2', [holder, generation]);
+    // The one call that may follow abort(): a kernel that gave up on its store hands the lease back. Never on a new connection.
+    const client = this.ended === 'aborted' ? this.leaseClient : await this.leased();
+    if (!client) throw new Error('PostgresStore was aborted and has no lease connection, so the lease has to run out');
+    // Bounded, because the kernel waits for this when it stops, and a connection that never answers must not hold it up.
+    const release = { text: 'UPDATE executor_lease SET expires_at = to_timestamp(0) WHERE id AND holder = $1 AND generation = $2', values: [holder, generation], query_timeout: 5_000 };
+    await client.query(release);
   }
 
   async assertLease(holder: string, generation: number): Promise<void> {

@@ -1,13 +1,12 @@
-import { connect, createServer, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { parse as parseConnectionString } from 'pg-connection-string';
 import { LeaseLostError, OtherWriterError, PostgresStore, StoreBrokenError, StoreFatalError, type KernelOptions } from '../src/index.ts';
 import { kernelWith, probe } from './helpers.ts';
+import { relay, type Loss } from './pg-relay.ts';
 import { describePg, pgSupport, queryRows, usePgServer, type PgDatabase } from './pg-throwaway.ts';
 
 // The store's main connection dies and the server lives (ADR 0027). Every connection here is a real one to a real server. Where a test
-// needs the connection to die at one exact moment, a small relay stands between the two and hangs up then.
+// needs the connection to die at one exact moment, a small relay stands between the two and hangs up then (pg-relay.ts).
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const until = async (what: string, ok: () => boolean | Promise<boolean>) => {
@@ -28,69 +27,6 @@ const killMain = async (url: string) => {
   await until('the killed session to go', async () => (await mainSessions(url)).length === 0);
 };
 const titles = async (url: string) => (await queryRows<{ title: string }>(url, 'SELECT title FROM jobs ORDER BY ord')).map((r) => r.title);
-
-/** A relay in front of the server. */
-async function relay(url: string) {
-  const { host, port } = parseConnectionString(url);
-  const sockets = new Set<Socket>();
-  const held: (() => void)[] = [];
-  const state = {
-    url: '',
-    /** Take new connections but do not pass them on, until `letGo`. */
-    hold: false,
-    held,
-    letGo: () => held.splice(0).forEach((go) => go()),
-    /** What to do with the next COMMIT, once: pass it on and hang up instead of handing back its answer, or hang up instead of passing it on. */
-    nextCommit: undefined as 'lose the answer' | 'lose the commit' | undefined,
-    /** Answer the next ROLLBACK the way a server does that is ending the session, and hang up a moment later. */
-    goodbyeAtRollback: false,
-    close: async () => {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((r) => server.close(() => r()));
-    },
-  };
-  const server = createServer((client) => {
-    sockets.add(client);
-    client.on('error', () => {});
-    const pass = () => {
-      const upstream = host!.startsWith('/') ? connect(`${host}/.s.PGSQL.${port}`) : connect(Number(port ?? 5432), host!);
-      sockets.add(upstream);
-      upstream.on('error', () => {});
-      let loseAnswer = false;
-      client.on('data', (chunk) => {
-        const lose = chunk.includes('COMMIT\0') ? state.nextCommit : undefined;
-        if (lose) state.nextCommit = undefined;
-        if (lose === 'lose the commit') return void (client.destroy(), upstream.destroy());
-        if (state.goodbyeAtRollback && chunk.includes('ROLLBACK\0')) {
-          state.goodbyeAtRollback = false;
-          upstream.destroy();
-          const fields = Buffer.from('SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator command\0\0');
-          const length = Buffer.alloc(4);
-          length.writeInt32BE(fields.length + 4);
-          client.write(Buffer.concat([Buffer.from('E'), length, fields]));
-          return void setTimeout(() => client.destroy(), 100);
-        }
-        loseAnswer = lose === 'lose the answer';
-        upstream.write(chunk);
-      });
-      upstream.on('data', (chunk) => {
-        if (loseAnswer) return void (client.destroy(), upstream.destroy()); // the server has answered, so the commit is done
-        client.write(chunk);
-      });
-      client.on('close', () => upstream.end());
-      upstream.on('close', () => setTimeout(() => client.destroy(), 100));
-    };
-    if (state.hold) held.push(pass);
-    else pass();
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const u = new URL(url);
-  u.search = '';
-  u.hostname = '127.0.0.1';
-  u.port = String((server.address() as { port: number }).port);
-  state.url = u.toString();
-  return state;
-}
 
 describePg('PostgresStore when its main connection is lost', () => {
   const server = usePgServer();
@@ -222,12 +158,12 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(await s.listJobs()).toEqual([]);
     });
 
-    for (const [how, kept] of [['lose the answer', ['unsure']], ['lose the commit', []]] as const) {
-      it(`the connection dies at COMMIT (${how}): fatal either way, because the store cannot tell the two apart`, async () => {
+    for (const [loss, kept] of [['landed', ['unsure']], ['not landed', []]] as [Loss, string[]][]) {
+      it(`the connection dies at COMMIT (${loss}): fatal either way, because the store cannot tell the two apart`, async () => {
         const db = await freshDb();
         const via = await relayTo(db.url);
         const s = await open(via.url);
-        via.nextCommit = how;
+        via.loseCommit(loss);
         const { err } = (await settled(s.transaction((tx) => tx.createJob({ repo: 'r', title: 'unsure' })))) as { err: Error };
         expect(err).toBeInstanceOf(StoreFatalError);
         expect(err.message).toMatch(/COMMIT failed .* what the record holds is unknown/);
@@ -292,9 +228,11 @@ describePg('PostgresStore when its main connection is lost', () => {
       await killMain(db.url);
       const call = settled(s.listJobs());
       await until('the reconnect to start', () => via.held.length === 1);
+      via.goodbyeMs = 300; // the server hears the goodbye late, so a close() that did not wait for it would return with the lock still held
       const closing = s.close();
       via.letGo();
       await closing;
+      expect(await mainSessions(db.url)).toEqual([]);
       expect((await call) as { err: Error }).toMatchObject({ err: { message: expect.stringMatching(/closed/) } });
       await open(db.url); // refused if the lock were still held
       expect(await mainSessions(db.url)).toHaveLength(1);
@@ -322,9 +260,10 @@ describePg('PostgresStore when its main connection is lost', () => {
 
   describe('a running kernel', () => {
     /** A kernel on Postgres whose lease is renewed five times a second, with one plugin. */
-    const running = async (url: string, extra: Partial<KernelOptions> = {}) => {
+    const kernel = async (url: string, extra: Partial<KernelOptions> = {}) => {
       const { plugin, box } = probe({ needs: ['jobs.read', 'jobs.write'] });
       const lost: string[] = [];
+      const broken: string[] = [];
       const k = kernelWith({
         plugins: [plugin],
         grants: { demo: ['jobs.read', 'jobs.write'] },
@@ -332,11 +271,23 @@ describePg('PostgresStore when its main connection is lost', () => {
         leaseTtlMs: 5_000,
         leaseHeartbeatMs: 200,
         onLeaseLost: (reason) => void lost.push(reason),
+        onStoreBroken: (reason) => void broken.push(reason),
         ...extra,
       });
       undo.push(() => k.stop().catch(() => {}));
-      await k.start();
-      return { k, ctx: box.ctx!, lost };
+      return { k, ctx: () => box.ctx!, lost, broken };
+    };
+    const running = async (url: string, extra: Partial<KernelOptions> = {}) => {
+      const made = await kernel(url, extra);
+      await made.k.start();
+      return { ...made, ctx: made.ctx() };
+    };
+    /** A lease no test waits out: a kernel that starts well inside it was handed the lease. */
+    const LONG = { leaseTtlMs: 60_000, leaseHeartbeatMs: 10_000, leaseWaitMs: 5_000 };
+    const nextStarts = async (url: string) => {
+      const next = await running(url, LONG);
+      expect(next.ctx.generation).toBe(2);
+      return next;
     };
 
     it('loses only its main connection: plugin calls go on, under the same lease', async () => {
@@ -377,7 +328,7 @@ describePg('PostgresStore when its main connection is lost', () => {
       const db = await freshDb();
       const via = await relayTo(db.url);
       const { k, ctx } = await running(via.url);
-      via.nextCommit = 'lose the answer';
+      via.loseCommit('landed');
       const { err } = (await settled(ctx.jobs.create({ repo: '/r', title: 'one' }))) as { err: Error };
       expect(err).toBeInstanceOf(StoreBrokenError);
       expect(err.message).toMatch(/may or may not have been kept/);
@@ -385,6 +336,93 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(await titles(db.url)).toEqual(['one']); // it had been kept, once
       await expect(k.jobs.list()).rejects.toBeInstanceOf(StoreBrokenError);
       expect(await mainSessions(db.url)).toEqual([]);
+    });
+
+    for (const loss of ['landed', 'not landed'] as Loss[]) {
+      it(`gives up on its store at a lost COMMIT (${loss}): the owner is told once, stop() hands the lease back, and the next kernel starts at once`, async () => {
+        const db = await freshDb();
+        const via = await relayTo(db.url);
+        const { k, ctx, lost, broken } = await running(via.url, LONG);
+        via.loseCommit(loss, 'INSERT INTO jobs');
+        const made = Promise.allSettled([ctx.jobs.create({ repo: '/r', title: 'one' }), ctx.jobs.list(), ctx.state.set('a', 1)]);
+        await until('the owner to be told', () => broken.length > 0);
+        expect((await made).map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+        await k.stop();
+        expect(broken).toHaveLength(1);
+        expect(broken[0]).toMatch(/COMMIT failed .* may or may not have been kept/);
+        await until('its sessions to go', async () => (await queryRows(db.url, "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'bulig%'")).length === 0);
+        expect(lost).toEqual([]);
+        const next = await nextStarts(db.url);
+        expect((await next.ctx.jobs.list()).map((j) => j.title)).toEqual(loss === 'landed' ? ['one'] : []);
+        expect(await titles(db.url)).toEqual(loss === 'landed' ? ['one'] : []);
+      });
+    }
+
+    it('gives up on a statement that never comes back: its session is ended on the server, so the next kernel is not kept out by it', async () => {
+      const db = await freshDb();
+      const { k, ctx, lost, broken } = await running(db.url, { ...LONG, storeTimeoutMs: 1_000, storeBrokenMs: 1_500, storeRetryMs: 0 });
+      const [stuck] = await mainSessions(db.url);
+      const locker = new pg.Client({ connectionString: db.url });
+      await locker.connect();
+      undo.push(() => locker.end());
+      await locker.query('BEGIN');
+      await locker.query('LOCK TABLE plugin_state IN ACCESS EXCLUSIVE MODE');
+      const write = settled(ctx.state.set('a', 1));
+      await until('the owner to be told', () => broken.length > 0);
+      expect(broken[0]).toMatch(/did not come back within 1500 ms/);
+      expect(await write).toHaveProperty('err');
+      await k.stop();
+      expect(broken).toHaveLength(1);
+      expect(lost).toEqual([]);
+      // The lock that held the statement up is still there.
+      const next = await nextStarts(db.url);
+      expect(await mainSessions(db.url)).not.toContain(stuck);
+      await locker.query('COMMIT');
+      expect(await next.ctx.state.get('a')).toBeUndefined();
+    });
+
+    it('a release that gets no answer does not hold stop() up: it is given up on, and the lease runs out instead', async () => {
+      const db = await freshDb();
+      const via = await relayTo(db.url);
+      const { k, ctx, broken } = await running(via.url, LONG);
+      via.loseCommit('not landed', 'INSERT INTO jobs');
+      ctx.jobs.create({ repo: '/r', title: 'one' }).catch(() => {});
+      await until('the owner to be told', () => broken.length > 0);
+      const locker = new pg.Client({ connectionString: db.url });
+      await locker.connect();
+      undo.push(() => locker.end());
+      await locker.query('BEGIN');
+      await locker.query('SELECT 1 FROM executor_lease FOR UPDATE');
+      const t0 = Date.now();
+      await k.stop();
+      expect(Date.now() - t0).toBeGreaterThan(4_000); // it did try
+      expect(Date.now() - t0).toBeLessThan(9_000);
+      expect(await queryRows(db.url, 'SELECT expires_at > clock_timestamp() AS live FROM executor_lease')).toEqual([{ live: true }]);
+    }, 20_000);
+
+    it('does not tell the owner about a store that breaks while the kernel stops: the process is ending anyway', async () => {
+      const db = await freshDb();
+      const via = await relayTo(db.url);
+      const { k, ctx, broken, lost } = await running(via.url, LONG);
+      via.loseCommit('not landed', 'INSERT INTO jobs');
+      const made = settled(ctx.jobs.create({ repo: '/r', title: 'one' }));
+      await k.stop();
+      expect(await made).toHaveProperty('err');
+      expect(via.lost).toBe(true);
+      expect([...broken, ...lost]).toEqual([]);
+      await nextStarts(db.url);
+    });
+
+    it('a start whose own write is lost fails, tells the owner nothing more, and lets the lease go', async () => {
+      const db = await freshDb();
+      const via = await relayTo(db.url);
+      const { k, broken, lost } = await kernel(via.url, LONG);
+      via.loseCommit('landed', 'kernel.started');
+      await expect(k.start()).rejects.toThrow(/may or may not have been kept/);
+      expect(via.lost).toBe(true);
+      await k.stop();
+      expect([...broken, ...lost]).toEqual([]);
+      await nextStarts(db.url);
     });
 
     it.skipIf(!!process.env.BULIG_PG_TEST_URL || !pgSupport.available)('a server restart takes the lease connection too, so it still ends the kernel (ADR 0010)', async () => {

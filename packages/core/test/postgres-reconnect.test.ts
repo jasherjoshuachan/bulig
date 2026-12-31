@@ -199,7 +199,7 @@ describePg('PostgresStore when its main connection is lost', () => {
       const s = await open(db.url);
       const rival = await open(db.url, { mode: 'reader' });
       const { generation } = await s.acquireLease('a', 60_000);
-      await queryRows(db.url, `SELECT pg_terminate_backend(pid) ${MAIN} AND pid = (SELECT pid FROM pg_locks WHERE locktype = 'advisory')`);
+      await queryRows(db.url, `SELECT pg_terminate_backend(pid) ${MAIN} AND pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory')`);
       const write = (title: string) =>
         s.transaction(async (tx) => {
           await tx.assertLease('a', generation);

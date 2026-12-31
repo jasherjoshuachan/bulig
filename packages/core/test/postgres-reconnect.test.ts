@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { LeaseLostError, OtherWriterError, PostgresStore, StoreBrokenError, StoreFatalError, type KernelOptions } from '../src/index.ts';
+import { LeaseLostError, OtherWriterError, PostgresStore, StoreBrokenError, StoreFatalError, type KernelOptions, type PostgresStoreOptions } from '../src/index.ts';
 import { kernelWith, probe } from './helpers.ts';
 import { relay, type Loss } from './pg-relay.ts';
-import { describePg, pgSupport, queryRows, usePgServer, type PgDatabase } from './pg-throwaway.ts';
+import { describePg, freeze, pgSupport, queryRows, usePgServer, type PgDatabase } from './pg-throwaway.ts';
 
 // The store's main connection dies and the server lives (ADR 0027). Every connection here is a real one to a real server. Where a test
 // needs the connection to die at one exact moment, a small relay stands between the two and hangs up then (pg-relay.ts).
@@ -39,7 +39,7 @@ describePg('PostgresStore when its main connection is lost', () => {
     undo.push(() => db.drop());
     return db;
   };
-  const open = async (url: string, options?: { mode: 'reader' }) => {
+  const open = async (url: string, options?: PostgresStoreOptions) => {
     const s = await PostgresStore.open(url, options);
     undo.push(() => s.close().catch(() => {}));
     return s;
@@ -192,6 +192,24 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(await titles(db.url)).toEqual(['still ours']);
     });
 
+    it('gives up for good only when opening again keeps failing: a new connection starts the count over, and a first one is not counted', async () => {
+      const db = await freshDb();
+      const s = await open(db.url, { awayMs: 300 });
+      for (const round of ['one', 'two']) {
+        await killMain(db.url);
+        const other = await open(db.url);
+        await expect(s.listJobs()).rejects.toBeInstanceOf(OtherWriterError);
+        if (round === 'two') {
+          await sleep(350);
+          await expect(s.listJobs()).rejects.toBeInstanceOf(StoreFatalError);
+          await expect(open(db.url, { awayMs: 0 })).rejects.toBeInstanceOf(OtherWriterError);
+        }
+        await other.close();
+        if (round === 'one') await s.listJobs();
+        await sleep(350);
+      }
+    });
+
     it('while another writer has the lock the store stays out, and comes back when it is free', async () => {
       const db = await freshDb();
       const s = await open(db.url);
@@ -240,6 +258,75 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(via.held).toHaveLength(0);
     });
 
+    for (const path of ['abort', 'reconnect'] as const) {
+      it(`a pid the server has given to another session: ${path === 'abort' ? 'abort()' : 'a reconnect'} does not end that session`, async () => {
+        const db = await freshDb();
+        const s = await open(db.url);
+        await s.acquireLease('a', 60_000);
+        const other = new pg.Client({ connectionString: db.url, application_name: 'other' });
+        other.on('error', () => {});
+        await other.connect();
+        undo.push(() => other.end().catch(() => {}));
+        const { pid } = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
+        // As if the store's session was over and its pid used again: the store remembers this pid, with the start of its own session.
+        const inside = s as unknown as { connected(): Promise<pg.Client & { processID: number }>; sessions?: WeakMap<pg.Client, { pid: number }> };
+        const client = await inside.connected();
+        client.processID = pid;
+        if (inside.sessions) inside.sessions.get(client)!.pid = pid;
+        if (path === 'abort') s.abort();
+        else {
+          await killMain(db.url);
+          expect(await s.listJobs()).toEqual([]);
+        }
+        await s.close();
+        expect((await other.query('SELECT 1 AS here')).rows).toEqual([{ here: 1 }]);
+      });
+    }
+
+    it.skipIf(!!process.env.BULIG_PG_TEST_URL)('a session that takes a moment to end: close() after abort() waits for it, so the next writer gets in', async () => {
+      const db = await freshDb();
+      const s = await open(db.url);
+      await s.acquireLease('a', 60_000);
+      const wake = await freeze((await mainSessions(db.url))[0]!);
+      undo.push(async () => wake());
+      s.abort();
+      setTimeout(wake, 300);
+      await s.close();
+      expect(await mainSessions(db.url)).toEqual([]);
+      await open(db.url);
+    });
+
+    it.skipIf(!!process.env.BULIG_PG_TEST_URL)('the server never answers the request to end a session: abort() and close() still come to an end', async () => {
+      const db = await freshDb();
+      const s = await open(db.url);
+      await s.acquireLease('a', 60_000);
+      const [lease] = await queryRows<{ pid: number }>(db.url, "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'bulig-lease'");
+      const wake = await freeze(lease!.pid);
+      undo.push(async () => wake());
+      s.abort();
+      const from = Date.now();
+      await s.close();
+      expect(Date.now() - from).toBeLessThan(6_000);
+    }, 20_000);
+
+    it('abort() while a reconnect waits on the server: that session is ended too, so it does not keep the writer lock', async () => {
+      const db = await freshDb();
+      const s = await open(db.url);
+      await s.acquireLease('a', 60_000);
+      const locker = new pg.Client({ connectionString: db.url });
+      await locker.connect();
+      undo.push(() => locker.end());
+      await locker.query('BEGIN');
+      await locker.query('LOCK TABLE bulig_schema IN ACCESS EXCLUSIVE MODE');
+      await killMain(db.url);
+      const call = settled(s.listJobs());
+      await until('the schema check to wait', async () => (await queryRows(db.url, `SELECT 1 ${MAIN} AND wait_event_type = 'Lock'`)).length === 1);
+      s.abort();
+      expect(await call).toHaveProperty('err');
+      await until('the session to be ended, with the lock still held', async () => (await mainSessions(db.url)).length === 0);
+      await s.close();
+    });
+
     it('abort() during a reconnect: the reconnect is cut off at once and never tried again', async () => {
       const db = await freshDb();
       const via = await relayTo(db.url);
@@ -260,14 +347,14 @@ describePg('PostgresStore when its main connection is lost', () => {
 
   describe('a running kernel', () => {
     /** A kernel on Postgres whose lease is renewed five times a second, with one plugin. */
-    const kernel = async (url: string, extra: Partial<KernelOptions> = {}) => {
+    const kernel = async (url: string, extra: Partial<KernelOptions> = {}, storeOptions: PostgresStoreOptions = {}) => {
       const { plugin, box } = probe({ needs: ['jobs.read', 'jobs.write'] });
       const lost: string[] = [];
       const broken: string[] = [];
       const k = kernelWith({
         plugins: [plugin],
         grants: { demo: ['jobs.read', 'jobs.write'] },
-        store: await open(url),
+        store: await open(url, storeOptions),
         leaseTtlMs: 5_000,
         leaseHeartbeatMs: 200,
         onLeaseLost: (reason) => void lost.push(reason),
@@ -277,8 +364,8 @@ describePg('PostgresStore when its main connection is lost', () => {
       undo.push(() => k.stop().catch(() => {}));
       return { k, ctx: () => box.ctx!, lost, broken };
     };
-    const running = async (url: string, extra: Partial<KernelOptions> = {}) => {
-      const made = await kernel(url, extra);
+    const running = async (url: string, extra: Partial<KernelOptions> = {}, storeOptions: PostgresStoreOptions = {}) => {
+      const made = await kernel(url, extra, storeOptions);
       await made.k.start();
       return { ...made, ctx: made.ctx() };
     };
@@ -398,6 +485,139 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(Date.now() - t0).toBeGreaterThan(4_000); // it did try
       expect(Date.now() - t0).toBeLessThan(9_000);
       expect(await queryRows(db.url, 'SELECT expires_at > clock_timestamp() AS live FROM executor_lease')).toEqual([{ live: true }]);
+    }, 20_000);
+
+    // Only the client's side is cut: it hears that the connection is gone, and the server keeps the session, with its writer lock.
+    describe('when the server does not hear of the loss', () => {
+      const cutOff = async (url: string) => {
+        const via = await relayTo(url);
+        via.oneSided = true;
+        return via;
+      };
+      /** The table lock that keeps a write waiting on the server. */
+      const holding = async (url: string, table: string) => {
+        const c = new pg.Client({ connectionString: url });
+        c.on('error', () => {});
+        await c.connect();
+        undo.push(() => c.end().catch(() => {}));
+        await c.query('BEGIN');
+        await c.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+        return c;
+      };
+
+      it('cut while idle: the old session is ended, and the next call works under the same lease', async () => {
+        const db = await freshDb();
+        const via = await cutOff(db.url);
+        const { ctx, lost, broken } = await running(via.url);
+        const [was] = await mainSessions(db.url);
+        via.cutMain();
+        await sleep(100);
+        expect(await mainSessions(db.url)).toEqual([was]); // the server has not noticed
+        expect((await ctx.jobs.create({ repo: '/r', title: 'one' })).title).toBe('one');
+        expect(await titles(db.url)).toEqual(['one']);
+        const now = await mainSessions(db.url);
+        expect(now).toHaveLength(1);
+        expect(now[0]).not.toBe(was);
+        await sleep(600); // a few heartbeats
+        expect([...broken, ...lost]).toEqual([]);
+      });
+
+      it('cut before the lease connection is open: the new connection ends the old session itself', async () => {
+        const db = await freshDb();
+        const via = await cutOff(db.url);
+        const s = await open(via.url);
+        via.cutMain();
+        await sleep(100);
+        await s.createJob({ repo: 'r', title: 'one' });
+        expect(await titles(db.url)).toEqual(['one']);
+        expect(await mainSessions(db.url)).toHaveLength(1);
+      });
+
+      it('cut in the middle of a task: the plugin call is made again and lands once', async () => {
+        const db = await freshDb();
+        const via = await cutOff(db.url);
+        const { ctx, lost, broken } = await running(via.url);
+        const lock = await holding(db.url, 'jobs');
+        const [was] = await mainSessions(db.url);
+        const creating = settled(ctx.jobs.create({ repo: '/r', title: 'one' }));
+        await until('the write to wait for the lock', async () => (await queryRows(db.url, `SELECT 1 ${MAIN} AND wait_event_type = 'Lock'`)).length === 1);
+        via.cutMain();
+        await until('the old session to be ended', async () => !(await mainSessions(db.url)).includes(was!));
+        await lock.query('COMMIT');
+        expect(await creating).toMatchObject({ ok: { title: 'one' } });
+        expect(await titles(db.url)).toEqual(['one']);
+        expect(await queryRows(db.url, "SELECT type FROM events WHERE type = 'job.created'")).toHaveLength(1);
+        expect([...broken, ...lost]).toEqual([]);
+      });
+
+      for (const loss of ['landed', 'not landed'] as Loss[]) {
+        it(`cut at COMMIT (${loss}): the kernel gives up, has the old session ended, and the next one starts at once`, async () => {
+          const db = await freshDb();
+          const via = await cutOff(db.url);
+          const { k, ctx, lost, broken } = await running(via.url, LONG);
+          via.loseCommit(loss, 'INSERT INTO jobs');
+          expect(await settled(ctx.jobs.create({ repo: '/r', title: 'one' }))).toHaveProperty('err');
+          await k.stop();
+          expect(broken).toHaveLength(1);
+          expect(lost).toEqual([]);
+          expect(await mainSessions(db.url)).toEqual([]);
+          const next = await nextStarts(db.url);
+          if (loss === 'not landed') await next.ctx.jobs.create({ repo: '/r', title: 'one' });
+          expect((await next.ctx.jobs.list()).map((j) => j.title)).toEqual(['one']);
+          expect(await titles(db.url)).toEqual(['one']);
+        });
+      }
+
+      it('cut, and then stopped before any call: a clean stop has the old session ended too', async () => {
+        const db = await freshDb();
+        const via = await cutOff(db.url);
+        const { k } = await running(via.url, LONG);
+        via.cutMain();
+        await sleep(100);
+        await k.stop();
+        await nextStarts(db.url);
+      });
+
+      it.skipIf(!!process.env.BULIG_PG_TEST_URL)('an old session that cannot be ended: the kernel gives up after a while, and hands the lease back', async () => {
+        const db = await freshDb();
+        const via = await cutOff(db.url);
+        const { k, ctx, lost, broken } = await running(via.url, LONG, { awayMs: 1_000 });
+        const [was] = await mainSessions(db.url);
+        // A stopped process takes no signal, so the server's request to end it goes unanswered. It is a backend of this test's own cluster.
+        const wake = await freeze(was!);
+        undo.push(async () => wake());
+        via.cutMain();
+        const write = settled(ctx.jobs.create({ repo: '/r', title: 'one' }));
+        await expect.poll(() => broken.length, { timeout: 15_000 }).toBe(1);
+        expect(broken[0]).toMatch(/could not be opened again/);
+        expect(await write).toMatchObject({ err: { name: 'StoreBrokenError' } });
+        await k.stop();
+        expect(broken).toHaveLength(1);
+        expect(lost).toEqual([]);
+        expect(await queryRows(db.url, 'SELECT expires_at > clock_timestamp() AS live FROM executor_lease')).toEqual([{ live: false }]);
+        // Nothing gets in beside it while it may still be there.
+        await expect(PostgresStore.open(db.url)).rejects.toBeInstanceOf(OtherWriterError);
+        wake();
+        await until('the old session to go', async () => (await mainSessions(db.url)).length === 0);
+        await nextStarts(db.url);
+        expect(await titles(db.url)).toEqual([]);
+      }, 40_000);
+    });
+
+    it('another kernel got the writer lock while this one was cut off: this one gives up, and never ends the session of the other', async () => {
+      const db = await freshDb();
+      const { k, ctx, broken, lost } = await running(db.url, LONG, { awayMs: 500 });
+      await killMain(db.url);
+      const other = await open(db.url);
+      const theirs = await mainSessions(db.url);
+      expect(await settled(ctx.jobs.create({ repo: '/r', title: 'no' }))).toHaveProperty('err');
+      await until('the owner to be told', () => broken.length > 0);
+      expect(broken[0]).toMatch(/Another Bulig kernel/);
+      await k.stop();
+      expect(lost).toEqual([]);
+      expect(await mainSessions(db.url)).toEqual(theirs);
+      await other.createJob({ repo: 'r', title: 'theirs' });
+      expect(await titles(db.url)).toEqual(['theirs']);
     }, 20_000);
 
     it('does not tell the owner about a store that breaks while the kernel stops: the process is ending anyway', async () => {

@@ -308,7 +308,8 @@ async function openSession(
   const lease = io.lease ?? config.lease;
   try {
     // The kernel's Postgres store is the writer: it holds the writer lock on the database while it is open (see PostgresStoreOptions).
-    const store = io.openStore ? io.openStore(config.dbPath) : postgresUrl ? new PostgresStore(postgresUrl, { mode: 'writer' }) : undefined;
+    // It gives up on a lost connection after two heartbeats: a plugin's call is tried again for a little longer than that (storeRetryWindow).
+    const store = io.openStore ? io.openStore(config.dbPath) : postgresUrl ? new PostgresStore(postgresUrl, { mode: 'writer', ...(lease && { awayMs: lease.heartbeatMs * 2 }) }) : undefined;
     kernel = createKernel({
       dbPath: config.dbPath,
       ...(store && { store }),

@@ -61,7 +61,16 @@ export function assertPostgresUrl(url: string): void {
 /** What the server says when it ends a session: it was told to, it shut down or crashed, the database was dropped, the session was idle too long. */
 const SESSION_OVER = /^(57P0[1-5]|25P03)$/;
 const CONNECTION_STRING_HELP = 'The Postgres connection string must start with postgres:// or postgresql:// and name a host (for example postgresql://user@host/database)';
-
+/** Tells one server session from every other. A pid alone does not: the server gives it out again. */
+interface Session {
+  pid: number;
+  started: string;
+}
+const SESSION = 'SELECT pid, extract(epoch FROM backend_start)::text AS started FROM pg_stat_activity';
+/** Ends the sessions it is given, and answers with the ones that were still there. */
+const END_SESSIONS = `SELECT pg_terminate_backend(s.pid) FROM (${SESSION}) s JOIN unnest($1::int[], $2::text[]) AS old(pid, started) ON s.pid = old.pid AND s.started = old.started`;
+/** How long to wait for a session that was told to end. It takes milliseconds, unless its process is stuck. */
+const END_WAIT = 1_000;
 
 export interface PostgresStoreOptions {
   /**
@@ -72,6 +81,12 @@ export interface PostgresStoreOptions {
    * kernel is the writer's decision. A reader is not forced to be read-only.
    */
   mode?: 'writer' | 'reader';
+  /**
+   * After the connection was lost: how long opening a new one may go on failing, counted from the first failure, before the store gives up
+   * for good with StoreFatalError. Without an end the kernel would go on holding its lease and never write again. Default 20 seconds, two
+   * heartbeats of the lease. A plugin's call is tried again for 5 seconds more (ADR 0027), so it is still being made when the store gives up.
+   */
+  awayMs?: number;
 }
 
 /**
@@ -99,6 +114,7 @@ export interface PostgresStoreOptions {
  * - The main connection can drop while the server lives. What was running then fails, and nothing is sent a second time. The next call
  *   opens a new connection the same way as the first: the writer lock is taken again and the schema is checked again. The server
  *   gives the lock out only once the old session is over, so nothing of the old session can land behind a write on the new one.
+ *   A server that did not hear of the loss keeps the old session, so the new connection ends it first (`left`).
  *   The lease connection is not opened again: a renewal that fails ends the kernel (ADR 0010).
  */
 export class PostgresStore implements Store {
@@ -108,11 +124,19 @@ export class PostgresStore implements Store {
   private opening: pg.Client | undefined;
   /** Connections that dropped. The server undoes whatever transaction one of them had open, unless its COMMIT was already sent. */
   private readonly lost = new WeakSet<pg.Client>();
+  /** A writer's sessions, as the server knows them. */
+  private readonly sessions = new WeakMap<pg.Client, Session>();
+  /** Sessions this store has left behind, which the server may still have, with the writer lock. Only ever this store's own. */
+  private readonly left = new Set<Session>();
+  /** When opening a new connection first failed after one was lost. */
+  private awaySince: number | undefined;
+  private wasOpen = false;
   private ended: 'closed' | 'aborted' | undefined;
   /** The statement sent last. The next one waits for it: the driver's own queue is deprecated, and this keeps the order explicit. */
   private tail: Promise<unknown> = Promise.resolve();
 
   private readonly writer: boolean;
+  private readonly awayMs: number;
 
   /**
    * A second connection, used only for the executor lease (ADR 0010): acquire, renew and release. It takes no advisory lock and runs
@@ -130,6 +154,7 @@ export class PostgresStore implements Store {
     if (!connectionString) throw new Error('PostgresStore needs a connection string');
     assertPostgresUrl(connectionString);
     this.writer = (options.mode ?? 'writer') === 'writer';
+    this.awayMs = options.awayMs ?? 20_000;
   }
 
   /** Open the connection and apply any migrations it has not seen, then hand the store back. */
@@ -148,9 +173,21 @@ export class PostgresStore implements Store {
     if (this.ended) return Promise.reject(new Error(`PostgresStore was ${this.ended}, so no call can follow`));
     this.starting ??= this.connect().catch((err: unknown) => {
       this.starting = undefined; // a later call may try again, with a new client
-      throw err;
+      if (!this.wasOpen) throw err;
+      this.awaySince ??= Date.now();
+      if (Date.now() - this.awaySince < this.awayMs) throw err;
+      throw new StoreFatalError(`The connection to Postgres was lost and could not be opened again (${err instanceof Error ? err.message : String(err)})`, { cause: err });
     });
     return this.starting;
+  }
+
+  /** Ask the server, over `client`, to end the sessions left behind, and wait a moment for them to go. */
+  private async endLeft(client: pg.Client): Promise<void> {
+    const old = [...this.left];
+    // Bounded, so a server that does not answer cannot hold up a stop.
+    const end = { text: END_SESSIONS, values: [old.map((s) => s.pid), old.map((s) => s.started)], query_timeout: 2_000 };
+    const giveUpAt = Date.now() + END_WAIT;
+    while (old.length && (await client.query(end)).rowCount && Date.now() < giveUpAt) await new Promise((r) => setTimeout(r, 20));
   }
 
   private async connect(): Promise<pg.Client> {
@@ -172,6 +209,10 @@ export class PostgresStore implements Store {
     try {
       await client.connect();
       if (this.writer) {
+        // Before the lock is taken, so a session that has it can always be ended.
+        this.sessions.set(client, (await client.query<Session>(`${SESSION} WHERE pid = pg_backend_pid()`)).rows[0]!);
+        // Over this connection and not the lease's: that one may not be open, and a renewal must never wait behind this.
+        await this.endLeft(client);
         const got = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1::bigint) AS ok', [WRITER_LOCK]);
         if (!got.rows[0]?.ok) throw new OtherWriterError();
         await migrate(client);
@@ -190,12 +231,20 @@ export class PostgresStore implements Store {
       throw new Error(`PostgresStore was ${this.ended} while it was connecting`);
     }
     this.client = client;
+    this.wasOpen = true;
+    this.awaySince = undefined;
     return client;
+  }
+
+  private leave(client: pg.Client | undefined): void {
+    const session = client && this.sessions.get(client);
+    if (session) this.left.add(session);
   }
 
   /** This connection is of no more use. Hang up, so the server ends the session too, and let the next call open a new one. */
   private dropped(client: pg.Client): void {
     this.lost.add(client);
+    this.leave(client);
     if (this.client === client) {
       this.client = undefined;
       this.starting = undefined;
@@ -237,23 +286,25 @@ export class PostgresStore implements Store {
    * see their query rejected ("Connection terminated unexpectedly").
    *
    * A statement the server is still running does not notice that its client is gone, and its session keeps the writer lock, which would
-   * keep the next kernel out. So the server is asked to end that session, over the lease connection. That one stays open until close():
-   * it writes nothing but the lease, and `releaseLease` still has to go over it.
+   * keep the next kernel out. So the server is asked to end that session, and any that was lost before, over the lease connection. That
+   * one stays open until close(): it writes nothing but the lease, and `releaseLease` still has to go over it. If it is gone too, nobody
+   * can ask, and the old session stays until Postgres notices.
    */
   abort(): void {
     if (this.ended) return;
     this.ended = 'aborted';
-    const main = this.client as (pg.Client & { processID?: number | null }) | undefined;
-    for (const c of [main, this.opening]) {
+    for (const c of [this.client, this.opening]) {
+      this.leave(c);
       const stream = (c as unknown as { connection?: { stream?: { destroy(): void } } } | undefined)?.connection?.stream;
       stream?.destroy();
     }
-    if (main?.processID) this.leaseClient?.query('SELECT pg_terminate_backend($1)', [main.processID]).catch(() => {});
+    if (this.leaseClient) this.endLeft(this.leaseClient).catch(() => {});
   }
 
   async close(): Promise<void> {
     if (this.ended) {
       // Closed before, or aborted: the main connection is gone and only the lease's can be left.
+      if (this.leaseClient) await this.endLeft(this.leaseClient).catch(() => {});
       await this.leaseClient?.end().catch(() => {});
       return;
     }
@@ -263,6 +314,7 @@ export class PostgresStore implements Store {
     // server is still tidying up the old session.
     if (this.writer) await client?.query('SELECT pg_advisory_unlock($1::bigint)', [WRITER_LOCK]).catch(() => {});
     const lease = this.leaseClient ?? (await this.leaseStarting?.catch(() => undefined));
+    if (lease) await this.endLeft(lease).catch(() => {});
     await lease?.end().catch(() => {});
     await client?.end();
   }

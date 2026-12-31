@@ -14,7 +14,7 @@ import { definePlugin, type Plugin } from '@bulig/plugin-sdk';
 import { loadConfig, runCli, type Io } from '../src/index.ts';
 import { assertEyesWiring } from '../src/commands.ts';
 import { relay, type Loss } from '../../../packages/core/test/pg-relay.ts';
-import { describePg, queryRows, usePgServer } from '../../../packages/core/test/pg-throwaway.ts';
+import { describePg, freeze, queryRows, usePgServer } from '../../../packages/core/test/pg-throwaway.ts';
 import { FakeTelegram, until } from '../../../plugins/channel-telegram/test/fake-telegram.ts';
 
 const CHAT = 5150;
@@ -329,12 +329,40 @@ describe('bulig serve', () => {
   });
 });
 
-describePg('bulig serve on Postgres, when the answer to a COMMIT is lost', { timeout: 60_000 }, () => {
+describePg('bulig serve on Postgres, when its main connection is lost', { timeout: 60_000 }, () => {
   const server = usePgServer();
-  for (const loss of ['landed', 'not landed'] as Loss[]) {
-    it(`exits non-zero, and the next serve starts at once and finishes the job (${loss})`, async () => {
+  it.skipIf(!!process.env.BULIG_PG_TEST_URL)('exits non-zero after two heartbeats when the old session cannot be ended, and does not stay up with a lease it cannot write under', async () => {
+    const db = await server().newDatabase();
+    const via = await relay(db.url);
+    via.oneSided = true;
+    let wake = () => {};
+    try {
+      const w = await world();
+      const file = join(w.cwd, 'bulig.config.json');
+      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), store: { kind: 'postgres', urlEnv: 'TEST_SERVE_PG_URL' } }));
+      const s = serve(w, [createTelegramChannel(), fakeWorker(), fakeGithub(), pipeline], { env: { ...process.env, TEST_SERVE_PG_URL: via.url }, lease: { ttlMs: 4_000, heartbeatMs: 1_000 } });
+      await until(() => s.out.some((l) => l.includes('serving')), 'serve to start');
+      const [main] = await queryRows<{ pid: number }>(db.url, "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'bulig'");
+      wake = await freeze(main!.pid);
+      via.cutMain();
+      w.fake.say(CHAT, '/dev app Nobody can write this', OWNER);
+      expect(await Promise.race([s.done, new Promise((r) => setTimeout(() => r('still up'), 15_000))])).toBe(1);
+      expect(s.err.filter((l) => /^bulig: gave up on the record\. .*could not be opened again/.test(l))).toHaveLength(1);
+      expect(s.err.filter((l) => /lost the executor lease/.test(l))).toEqual([]);
+      expect(await queryRows(db.url, 'SELECT expires_at > clock_timestamp() AS live FROM executor_lease')).toEqual([{ live: false }]);
+      expect(await queryRows(db.url, 'SELECT id FROM jobs')).toEqual([]);
+    } finally {
+      wake();
+      await via.close();
+      await db.drop();
+    }
+  });
+
+  for (const [loss, oneSided] of [['landed', false], ['not landed', false], ['landed', true], ['not landed', true]] as [Loss, boolean][]) {
+    it(`the answer to a COMMIT is lost: exits non-zero, and the next serve starts at once and finishes the job (${loss}${oneSided ? ', and the server does not hear of the loss' : ''})`, async () => {
       const db = await server().newDatabase();
       const via = await relay(db.url);
+      via.oneSided = oneSided;
       try {
         const w = await world();
         const file = join(w.cwd, 'bulig.config.json');

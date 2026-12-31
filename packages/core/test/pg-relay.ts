@@ -10,6 +10,7 @@ export async function relay(url: string) {
   const { host, port } = parseConnectionString(url);
   const sockets = new Set<Socket>();
   const held: (() => void)[] = [];
+  const mains = new Set<() => void>();
   let plan: { loss: Loss; marks: string[] } | undefined;
   const state = {
     url: '',
@@ -25,6 +26,13 @@ export async function relay(url: string) {
     goodbyeAtRollback: false,
     /** How long a client's goodbye takes to reach the server, and so how long the server keeps the session. */
     goodbyeMs: 0,
+    /**
+     * Cut only the client's side from now on: it is told the connection is gone, and the server hears nothing and keeps the session, as when
+     * a network drops. Applies to `loseCommit` and `cutMain`.
+     */
+    oneSided: false,
+    /** Cut the store's main connections that are open now. The lease connection has another name and stays. */
+    cutMain: () => mains.forEach((cut) => cut()),
     close: async () => {
       for (const s of sockets) s.destroy();
       await new Promise<void>((r) => server.close(() => r()));
@@ -38,10 +46,18 @@ export async function relay(url: string) {
       const upstream = host!.startsWith('/') ? connect(`${host}/.s.PGSQL.${port}`) : connect(Number(port ?? 5432), host!);
       sockets.add(upstream);
       upstream.on('error', () => {});
-      const hangUp = () => void (client.destroy(), upstream.destroy());
+      const hangUp = () => {
+        mains.delete(hangUp);
+        if (!state.oneSided) return void (client.destroy(), upstream.destroy());
+        client.off('end', gone).off('close', gone).removeAllListeners('data');
+        upstream.removeAllListeners('data').resume();
+        client.resetAndDestroy();
+      };
+      const gone = () => void (mains.delete(hangUp), setTimeout(() => upstream.end(), state.goodbyeMs));
       let armed = false;
       let loseAnswer = false;
       client.on('data', (chunk) => {
+        if (chunk.includes('application_name\0bulig\0')) mains.add(hangUp);
         if (plan?.marks.every((m) => chunk.includes(m))) armed = true;
         if (plan && armed && chunk.includes('COMMIT\0')) {
           const { loss } = plan;
@@ -67,7 +83,6 @@ export async function relay(url: string) {
         if (loseAnswer) return hangUp(); // the server has answered, so the commit is done
         client.write(chunk);
       });
-      const gone = () => void setTimeout(() => upstream.end(), state.goodbyeMs);
       client.on('end', gone);
       client.on('close', gone);
       upstream.on('close', () => (state.goodbyeAtRollback ? undefined : client.destroy()));

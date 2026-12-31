@@ -1038,6 +1038,46 @@ describe('merge.requested', () => {
     expect(h.calls().filter((c) => readsChecks(c)).length).toBe(3);
   });
 
+  const readsPr = (c: { args: string[] }) => c.args[1] === 'view' && c.args.includes('headRefOid,state,baseRefName');
+
+  it('rides out a temporary failure to read the PR itself, so the merge card does not come back', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 5 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 2, checks: [{ name: 'ci', bucket: 'pass' }] });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    await until(() => h.seen.some((e) => e.type === 'pr.merged' || e.type === 'merge.refused' || e.type === 'merge.failed'));
+    expect(h.seen.filter((e) => e.type === 'merge.refused' || e.type === 'merge.failed').map((e) => e.payload)).toEqual([]);
+    expect(h.calls().filter((c) => c.args[1] === 'merge')).toHaveLength(1);
+  });
+
+  it('refuses, to be asked again, when the PR still cannot be read after the tries, and does not repeat a lasting error', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 5 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 99 });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    expect(((await h.waitFor('merge.refused')).payload as { reason: string }).reason).toMatch(/^gh pr view failed .*502/);
+    expect(h.calls().filter(readsPr)).toHaveLength(3);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 99, viewError: 'HTTP 401: Bad credentials' });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    expect(((await h.waitFor('merge.refused', 2)).payload as { reason: string }).reason).toMatch(/401/);
+    expect(h.calls().filter(readsPr)).toHaveLength(4);
+    expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('cancel ends the wait between two reads of the PR at once', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 60_000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 99 });
+    h.fire('merge.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+    await until(() => h.calls().filter(readsPr).length === 1);
+    await h.k.jobs.setStatus(h.job.id, 'cancelled');
+    const stopped = Date.now();
+    await h.k.stop();
+    expect(Date.now() - stopped).toBeLessThan(3000);
+    expect(h.calls().filter(readsPr)).toHaveLength(1);
+    expect(h.seen.some((e) => e.type === 'merge.refused' || e.type === 'merge.failed' || e.type === 'pr.merged')).toBe(false);
+  });
+
   it('cancel ends the wait between retries at once, instead of sleeping out the delay', async () => {
     const h = await setup({ tries: 3, retryDelayMs: 60_000 });
     const pr = await openPr(h);

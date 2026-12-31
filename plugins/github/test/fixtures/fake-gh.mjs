@@ -103,6 +103,12 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
     console.error('HTTP 502: Bad Gateway');
     process.exit(1);
   }
+  // viewErrorFirst: the first N reads fail with viewError (HTTP 502 unless set).
+  if (state.viewErrorFirst > 0) {
+    save({ ...state, viewErrorFirst: state.viewErrorFirst - 1 });
+    console.error(state.viewError ?? 'HTTP 502: Bad Gateway');
+    process.exit(1);
+  }
   const mergeCommit = prState === 'MERGED' && !state.mergeCommitNull ? { oid: state.mergeOid ?? 'c'.repeat(40) } : null;
   if (json.includes('mergeCommit') && state.mergeViewExit) {
     console.error(state.mergeViewError ?? 'HTTP 404: Not Found');

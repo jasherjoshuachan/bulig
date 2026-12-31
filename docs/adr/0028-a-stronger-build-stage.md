@@ -21,4 +21,4 @@ The runs also showed how the builds were lost. A build fixed the example the rev
 - In ten practice runs on five of the benchmark's bugs, 9 ended done and 1 not ready. On the two bugs that had failed four times out of four, 3 of 4 ended done. These bugs were known when the prompts were written, so this shows that the change helps there and is not a score.
 - It costs more: $9.12 a job in those runs, against $5.96 for Bulig in the benchmark, which had one more bug in its mix. Every first pass costs more, on the stronger model and with a longer plan. Leave `models.build` out to keep the old model.
 - The three parts were tried together. How much each one helps has not been measured.
-- The end of a long plan, which is the list of cases, can be missing from the plan card. The card says how much was cut.
+- Much of a long plan, including its list of cases, can be missing from the plan card. The card says how much was cut.

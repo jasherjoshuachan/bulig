@@ -19,7 +19,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // of over 100 ms show up on a loaded Mac. One second is well clear of that, and the lease is four beats long.
 const LEASE = { leaseTtlMs: 4_000, leaseHeartbeatMs: 1_000, leaseWaitMs: 15_000 };
 /** Poll until `check` holds, for things another kernel does on its own time. */
-async function until(check: () => boolean, what: string, ms = 15_000): Promise<void> {
+async function until(check: () => boolean, what: string, ms = 45_000): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);

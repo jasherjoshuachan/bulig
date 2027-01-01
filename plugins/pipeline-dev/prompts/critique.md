@@ -19,4 +19,6 @@ Read the code the plan touches. Open files with the Read tool, not `cat`, `head`
 
 If the plan is fine, say so in one sentence. Keep it under 250 words.
 
-End with one line on its own that starts with `PLAIN:`. The person who approves the job reads it, and they do not write code. In at most 300 characters, say your biggest concern about the plan, or that you have none. Use everyday words: no file names, no code, no names of tools. Do not say what you read or ran.
+End your reply with one line on its own that starts with `PLAIN:`. It does not count towards the 250 words. The person who approves the job reads it, and they do not write code. In at most 300 characters, say your biggest concern about the plan, or that you have none. Use everyday words: no file names, no code, no names of tools. Do not say what you read or ran. It looks like this:
+
+PLAIN: <your biggest concern about the plan, or that you have none>

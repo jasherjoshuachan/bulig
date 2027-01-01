@@ -124,7 +124,7 @@ export function format(e: BuligEvent): string[] | undefined {
         for (const f of p.scope) head.push(`${tag}     - ${flatLine(String(f), 4000)}`);
       }
       // Bulig's own findings (the screen line, the checks line), one line each.
-      if (Array.isArray(p.facts)) for (const f of p.facts.slice(0, 20)) if (typeof f === 'string' && flatLine(f, 300)) head.push(`${tag}   ${flatLine(f, 300)}`);
+      if (Array.isArray(p.facts)) for (const f of p.facts.slice(0, 50)) if (typeof f === 'string' && flatLine(f, 300)) head.push(`${tag}   ${flatLine(f, 300)}`);
       // The commands name this approval stage, so a line copied from an earlier question cannot answer a later one.
       if (typeof p.stageId !== 'string' || p.stageId === '') {
         head.push(`${tag}   this request names no approval stage, so no command is printed. See the open stage with: bulig history ${id}`);

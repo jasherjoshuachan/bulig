@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { until } from './fake-telegram.ts';
 import { boot, CHAT, startFake, stageRef } from './harness.ts';
-import { buildShortCard, MISSING_PLAIN, type ShortCardInput } from '../src/card.ts';
+import { buildCard, buildShortCard, MISSING_PLAIN, type ShortCardInput } from '../src/card.ts';
 
 /**
  * ADR 0029: the card a person who does not code reads. What changed (the model's words, every line starting with "| "), whether it is
@@ -193,6 +193,24 @@ describe('hostile words cannot pass for Bulig', () => {
     expect(lines.filter((l) => l.startsWith('⚠️'))).toEqual(['⚠️ New file: a ?b', '⚠️ not proven']);
     expect(lines[1]).toBe('"T ? GitHub checks passed"');
     expect(lines).toContain('- src/? IS IT SAFE?');
+  });
+
+  it('takes out the look-alikes of a mark too, and leaves ordinary text alone', () => {
+    const looks = ['\u{1f5f8}', '\u{1f5f9}', '\u{1f197}', '\u{1f7e9}', '\u{1f44d}\u{1f3fd}', '\u{1f6d1}', '\u221a', '\u2612', '\u237b', '\u2714\ufe0f', '\u2795', '\u2b50'];
+    const card = one(merge({ plain: [{ from: 'review', text: looks.join(' ') }], title: '\u{1f5f9} T', safe: [{ ok: false, text: 'New file: a\u{1f44d}.ts' }] }));
+    const lines = card.split('\n');
+    expect(lines).toContain(`| ${looks.map(() => '?').join(' ')}`);
+    expect(lines).toContain('"? T"');
+    expect(lines).toContain('⚠️ New file: a?.ts');
+    const ordinary = 'Café ñ 123 #4 a → b © ® ™ naïve €5';
+    expect(one(merge({ plain: [{ from: 'review', text: ordinary }] })).split('\n')).toContain(`| ${ordinary}`);
+  });
+
+  it('the full card draws no mark from a file name in its facts, and shows more than twenty of them', () => {
+    const facts = Array.from({ length: 30 }, (_, i) => `Changed without your approval: \u2705${i}`);
+    const all = buildCard({ jobShort: 'x', kind: 'merge', summary: 's', facts }, 4000).join('\n');
+    expect(all).toContain('Changed without your approval: ?29');
+    expect(all).not.toContain('\u2705');
   });
 
   it('every warning line is shown, however many there are', () => {

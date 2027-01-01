@@ -319,7 +319,20 @@ export default definePlugin({
     const plainOf = (stages: Stage[], from: string) => ({ from, text: parsePlain(textOf(stages, from)) ?? '' });
     const proven = (text: string): SafeLine => ({ ok: true, text });
     const warning = (text: string): SafeLine => ({ ok: false, text });
-    const NOTHING_MERGES = 'Bulig merges nothing until you approve again';
+    const nothingMerges = (job: Pick<Job, 'title'>): SafeLine =>
+      proven(isDraftTitle(job.title) ? 'This is a draft job: Bulig opens a pull request and never merges it' : 'Bulig merges nothing until you approve again');
+    /** What the checks stage recorded, as the short card's line and the full card's. Only a check that ran earns the tick. */
+    const checksLines = (stages: Stage[]): { safe: SafeLine[]; fact: string[] } => {
+      const { count, skippedCount: skipped = 0 } = outputOf(lastOf(stages, 'checks') ?? ({ output: null } as Stage));
+      if (typeof count !== 'number') return { safe: [], fact: [] };
+      if (count === 0) return { safe: [warning('GitHub ran no checks on this PR, so nothing was tested there')], fact: ['Checks: none on the PR (allowNoChecks is on).'] };
+      const passed = count - skipped;
+      const too = skipped ? `, ${skipped} skipped` : '';
+      return {
+        safe: [passed ? proven(`GitHub checks passed (${passed})${too}`) : warning('GitHub skipped every check on this PR, so nothing was tested there')],
+        fact: [`Checks: ${passed || 'none'} passed${too}.`],
+      };
+    };
     /** How many claims and promises the gates recorded for the latest run of each named stage. A gate lists a few and counts the rest. */
     const unbacked = (stages: Stage[], names: string[]): number =>
       names.reduce((sum, name) => {
@@ -338,15 +351,17 @@ export default definePlugin({
      */
     const fileLines = (stages: Stage[]): SafeLine[] => {
       const check = outputOf(lastOf(stages, 'pr') ?? ({ output: null } as Stage)).scopeCheck;
-      const warned = warnedFiles(stages);
-      const outside = [...new Set([...(check?.outside ?? []), ...warned])];
+      // The report is the whole truth about the PR. Without one, the warn-mode files nobody has approved since are still named.
+      const approved = scopeOf(stages) ?? [];
+      const outside = check ? check.outside : warnedFiles(stages).filter((f) => !matchesScope(f, approved));
+      const unread = check ? [] : [warning('Bulig could not check which files the PR changes')];
       const total = Math.max(outside.length, check?.outsideCount ?? 0);
       if (total) {
         const named = outside.slice(0, MAX_OUTSIDE_NAMED).map((f) => warning(`Changed without your approval: ${f}`));
-        return total > named.length ? [...named, warning(`${total - named.length} more files were changed without your approval. The PR lists them all`)] : named;
+        const more = total > named.length ? [warning(`${total - named.length} more files were changed without your approval. The PR lists them all`)] : [];
+        return [...named, ...more, ...unread];
       }
-      if (!check) return [warning('Bulig could not check which files the PR changes')];
-      return [proven(check.allowed ? 'Only files you approved, or ones the settings always allow, were changed' : 'Only files you approved were changed')];
+      return check ? [proven(check.allowed ? 'Only files you approved, or ones the settings always allow, were changed' : 'Only files you approved were changed')] : unread;
     };
     /** What is proven first, then the warnings, each in the order given. */
     const inOrder = (safe: SafeLine[]): SafeLine[] => [...safe.filter((s) => s.ok), ...safe.filter((s) => !s.ok)];
@@ -652,7 +667,7 @@ export default definePlugin({
                 facts,
                 plain: [plainOf(stages, 'test')],
                 // The summary above holds no evidence lines, so the count does not point at Details.
-                safe: inOrder([proven(NOTHING_MERGES), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'], '')]),
+                safe: inOrder([nothingMerges(job), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'], '')]),
               },
               job.id,
             );
@@ -666,7 +681,7 @@ export default definePlugin({
             const screened = screenFacts(stages, ['plan', 'critique']);
             const plain = [plainOf(stages, 'plan'), ...(checked ? [plainOf(stages, 'critique')] : [])];
             const safe = inOrder([
-              proven(isDraftTitle(job.title) ? 'This is a draft job: Bulig opens a pull request and never merges it' : NOTHING_MERGES),
+              nothingMerges(job),
               ...(checked ? [] : [warning('No second AI checked this plan, because the job is small')]),
               ...unbackedLines(stages, ['plan', 'critique']),
               ...screened.map(warning),
@@ -689,14 +704,13 @@ export default definePlugin({
           } else {
             const pr = outputOf(lastOf(stages, 'pr')!);
             const review = textOf(stages, 'review');
-            const checks = outputOf(lastOf(stages, 'checks') ?? ({ output: null } as Stage));
-            const count = typeof checks.count === 'number' ? checks.count : undefined;
-            const checked = count === undefined ? '' : count === 0 ? 'Checks: none on the PR (allowNoChecks is on).' : `Checks: ${count} passed.`;
+            const checks = checksLines(stages);
+            const files = fileLines(stages);
             const warnings = [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])];
             const safe = inOrder([
-              ...(count === undefined ? [] : [count === 0 ? warning('GitHub ran no checks on this PR, so nothing was tested there') : proven(`GitHub checks passed (${count})`)]),
+              ...checks.safe,
               ...(lastOf(stages, 'review')?.status === 'passed' ? [proven('A separate AI review passed it')] : []),
-              ...fileLines(stages),
+              ...files,
               ...warnings.map(warning),
               ...unbackedLines(stages, ['build', 'test', 'docs', 'review', 'pr']),
             ]);
@@ -710,7 +724,12 @@ export default definePlugin({
                 headSha: pr.headSha,
                 // Model text only: the evidence lines and the review. What Bulig says itself is in `facts`.
                 summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `REVIEW\n${review}`), 4000),
-                facts: [...(action.renewed ? [warnings[0]!] : []), ...(checked ? [checked] : []), ...warnings.slice(action.renewed ? 1 : 0)],
+                facts: [
+                  ...(action.renewed ? [warnings[0]!] : []),
+                  ...checks.fact,
+                  ...warnings.slice(action.renewed ? 1 : 0),
+                  ...files.filter((f) => !f.ok).map((f) => f.text),
+                ],
                 plain: [plainOf(stages, 'review')],
                 safe,
               },
@@ -1246,8 +1265,10 @@ export default definePlugin({
       return guard(e.jobId, async () => {
         const s = e.jobId && await runningStage(e.jobId, 'checks');
         if (!e.jobId || !s) return;
-        const count = (e.payload as { count?: unknown } | null)?.count;
-        await finish(s, 'passed', { count: typeof count === 'number' ? count : 0 });
+        const q = (e.payload ?? {}) as { count?: unknown; skipped?: unknown };
+        const count = typeof q.count === 'number' ? q.count : 0;
+        const skipped = typeof q.skipped === 'number' && Number.isInteger(q.skipped) && q.skipped > 0 && q.skipped <= count ? q.skipped : 0;
+        await finish(s, 'passed', { count, ...(skipped && { skippedCount: skipped }) });
         await advance(e.jobId);
       });
     });

@@ -69,6 +69,8 @@ export interface StageOutput {
   failing?: FailingCheck[];
   /** On a checks stage that passed: how many checks the PR head has. */
   count?: number;
+  /** How many of those were skipped or neutral, so tested nothing. */
+  skippedCount?: number;
   /** On a deploy or live stage that was not run, closed as passed: why (ADR 0015). */
   skipped?: string;
   /** On an Eyes stage closed by /cancel: the watching was stopped. The change stays merged. */

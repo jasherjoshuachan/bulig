@@ -107,7 +107,9 @@ export interface GithubBehaviour {
   hangChecks?: boolean;
   /** How many checks a passing checks request reports. Default 1. */
   checksCount?: number;
-  /** What pr.opened says the reviewed commit changes beyond the approved list, as the real plugin reports it. Default nothing; null: no report. */
+  /** How many of those were skipped, sent as given. Default: not sent. */
+  checksSkipped?: unknown;
+  /** What pr.opened says the reviewed commit changes beyond the approved list, as the real plugin reports it. Default only the warn-mode files; null: no report. */
   scopeCheck?: { outside: string[]; outsideCount: number; allowed: number } | null;
   /** What pr.merged carries besides the number: the merge commit and base, as the real github plugin adds them (ADR 0015). */
   merged?: { mergeSha?: string; base?: string };
@@ -124,6 +126,8 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
   let syncs = 0;
   let checks = 0;
   let prs = 0;
+  // Files committed in warn mode. As the real plugin, the default report holds them while the PR does.
+  const warned = new Set<string>();
   return definePlugin({
     manifest: {
       name: 'fake-github',
@@ -158,6 +162,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         const bad = b.outOfScope?.[n];
         if (bad?.length) return ctx.emit('commit.failed', { error: `files outside the approved scope: ${bad.join(', ')}`, outOfScope: bad }, e.jobId);
         const warn = b.warnOutOfScope?.[n];
+        for (const f of warn ?? []) warned.add(f);
         ctx.emit('commit.done', { sha: `c0ffee${n + 1}`, base: 'ba5e000', ...(warn?.length && { outOfScope: warn }), ...(b.commitScreen !== undefined && { screen: b.commitScreen }) }, e.jobId);
       });
       ctx.on('sync.requested', (e) => {
@@ -172,14 +177,14 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         if (b.failPr) return ctx.emit('pr.failed', { error: b.failPr }, e.jobId);
         // The first PR has head abc1234. A second request (after a rebuild) pushes to the same PR, which then has a new head.
         const n = prs++;
-        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...((e.payload as { draft?: unknown }).draft === true && { draft: true }), ...(b.prScreen !== undefined && { screen: b.prScreen }), ...(b.scopeCheck !== null && { scopeCheck: b.scopeCheck ?? { outside: [], outsideCount: 0, allowed: 0 } }) }, e.jobId);
+        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...((e.payload as { draft?: unknown }).draft === true && { draft: true }), ...(b.prScreen !== undefined && { screen: b.prScreen }), ...(b.scopeCheck !== null && { scopeCheck: b.scopeCheck ?? { outside: [...warned], outsideCount: warned.size, allowed: 0 } }) }, e.jobId);
       });
       ctx.on('checks.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });
         if (b.hangChecks) return;
         const bad = b.failChecks?.[checks++];
         if (bad) return ctx.emit('checks.failed', bad, e.jobId);
-        ctx.emit('checks.passed', { count: b.checksCount ?? 1 }, e.jobId);
+        ctx.emit('checks.passed', { count: b.checksCount ?? 1, ...(b.checksSkipped !== undefined && { skipped: b.checksSkipped }) }, e.jobId);
       });
       ctx.on('merge.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

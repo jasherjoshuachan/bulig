@@ -193,7 +193,7 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 | `pr.opened` | `{ url, number, headSha, draft? }` | `url`, `number`, `headSha` stable (channels read them) |
 | `pr.failed` | `{ error }` | `error` stable |
 | `checks.requested` | `{ cwd, number, headSha }` | experimental |
-| `checks.passed` | `{ count }` | experimental |
+| `checks.passed` | `{ count, skipped? }` | experimental |
 | `checks.failed` | `{ kind: 'failing' \| 'pending' \| 'nochecks' \| 'error', reason, failing?: { name, link? }[] }` | experimental |
 | `merge.requested` (needs `merge.request`) | `{ cwd, branch, number, headSha }` | experimental |
 | `deploy.requested` | `{ source: "github", repoPath, sha, environment, deadline, pollMs }` or `{ source: "url", url, sha, deadline, pollMs }` | experimental (ADR 0015) |

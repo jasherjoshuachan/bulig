@@ -97,6 +97,26 @@ describe('the merge card', () => {
     expect(c.safe.some((s) => s.text.startsWith('GitHub checks passed'))).toBe(false);
   });
 
+  it('counts skipped checks apart from passed ones', async () => {
+    const c = await (await start({}, { checksCount: 3, checksSkipped: 1 })).approve();
+    expect(c.safe[0]).toEqual(ok('GitHub checks passed (2), 1 skipped'));
+    expect(c.facts).toEqual(['Checks: 2 passed, 1 skipped.']);
+  });
+
+  it('gives no tick when GitHub skipped every check', async () => {
+    const c = await (await start({}, { checksCount: 2, checksSkipped: 2 })).approve();
+    expect(c.safe.some((s) => s.text.startsWith('GitHub checks passed'))).toBe(false);
+    expect(c.safe).toContainEqual(warn('GitHub skipped every check on this PR, so nothing was tested there'));
+    expect(c.facts).toEqual(['Checks: none passed, 2 skipped.']);
+  });
+
+  it('reads a skipped number that cannot be right as none', async () => {
+    for (const skipped of [3, -1, 0.5, '1']) {
+      const c = await (await start({}, { checksCount: 2, checksSkipped: skipped })).approve();
+      expect(c.facts, String(skipped)).toEqual(['Checks: 2 passed.']);
+    }
+  });
+
   it('names every file the PR changes beyond the list, and does not say only approved files were changed', async () => {
     const c = await (await start({}, { scopeCheck: { outside: ['.github/workflows/deploy.yml', 'secrets.txt'], outsideCount: 2, allowed: 0 } })).approve();
     expect(c.safe).toContainEqual(warn('Changed without your approval: .github/workflows/deploy.yml'));
@@ -111,10 +131,25 @@ describe('the merge card', () => {
     expect(c.safe).toContainEqual(warn('60 more files were changed without your approval. The PR lists them all'));
   });
 
-  it('names the files of a warn-mode commit, even when the PR no longer holds them', async () => {
-    const c = await (await start({}, { warnOutOfScope: [['extra.ts']] }, { scopeMode: 'warn' })).approve();
-    expect(c.safe).toContainEqual(warn('Changed without your approval: extra.ts'));
+  it('takes the report of what the PR holds over the warnings of warn-mode commits', async () => {
+    // Approved later on a second card, or no longer in the PR: the report does not list it, so nothing says it was not approved.
+    const c = await (await start({}, { warnOutOfScope: [['extra.ts']], scopeCheck: { outside: [], outsideCount: 0, allowed: 0 } }, { scopeMode: 'warn' })).approve();
+    expect(c.safe).toContainEqual(ok('Only files you approved were changed'));
+    expect(c.safe.some((s) => s.text.includes('extra.ts'))).toBe(false);
+  });
+
+  it('names the warn-mode files when there is no report, leaves out the approved ones, and says it could not check', async () => {
+    const c = await (await start({}, { warnOutOfScope: [['extra.ts', 'src/a.ts']], scopeCheck: null }, { scopeMode: 'warn' })).approve();
+    expect(c.safe.filter((s) => s.text.startsWith('Changed without')).map((s) => s.text)).toEqual(['Changed without your approval: extra.ts']);
+    expect(c.safe).toContainEqual(warn('Bulig could not check which files the PR changes'));
     expect(c.safe.some((s) => s.text.startsWith('Only files'))).toBe(false);
+  });
+
+  it('puts the file warnings in the facts the terminal card and Details show, once each on the short card', async () => {
+    const c = await (await start({}, { warnOutOfScope: [['extra.ts']] }, { scopeMode: 'warn' })).approve();
+    expect(c.facts).toEqual(['Checks: 1 passed.', 'Changed without your approval: extra.ts']);
+    expect(c.safe.filter((s) => s.text === 'Changed without your approval: extra.ts')).toHaveLength(1);
+    expect((await (await start({}, { scopeCheck: null })).approve()).facts).toEqual(['Checks: 1 passed.', 'Bulig could not check which files the PR changes']);
   });
 
   it('says so when files the settings always allow are in the PR', async () => {
@@ -186,6 +221,14 @@ describe('the second plan card', () => {
     expect(c.facts).toEqual(['You approved this plan before. The work now needs one more file:', 'New file: test/old.test.ts', 'Approve to add to the list and go on. Deny ends the job.']);
     expect(c.safe).toEqual([NOTHING_MERGES, ...c.facts!.map(warn)]);
     expect(render(c)).toContain('OK to change more files? site');
+  });
+
+  it('says a draft job is never merged, as the first card does', async () => {
+    const r = await start({ test: [ASK, PASS] }, {}, {}, '[draft] Show a total');
+    const c = await r.approve();
+    expect(c.scope).toContain('test/old.test.ts');
+    expect(c.safe[0]).toEqual(ok('This is a draft job: Bulig opens a pull request and never merges it'));
+    expect(c.safe.some((s) => s.text === NOTHING_MERGES.text)).toBe(false);
   });
 });
 

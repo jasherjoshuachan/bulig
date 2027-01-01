@@ -51,7 +51,7 @@ export interface CardInput {
   headSha?: unknown;
 }
 
-const MAX_FACTS = 20;
+const MAX_FACTS = 50;
 /** The most model lines read for one card. The text is cut to the room it has anyway. */
 const MAX_MODEL_CHARS = 40_000;
 
@@ -68,7 +68,7 @@ export function vouchedLines(c: CardInput): string[] {
   // The approver sees every entry of the scope, in full, before the buttons.
   const scope = c.kind === 'plan' && Array.isArray(c.scope) ? c.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${flatLine(x, 2000)}`) : [];
   if (scope.length) out.push('Files this job may change:', ...scope);
-  if (Array.isArray(c.facts)) for (const f of c.facts.slice(0, MAX_FACTS)) if (typeof f === 'string' && flatLine(f, 300)) out.push(flatLine(f, 300));
+  if (Array.isArray(c.facts)) for (const f of c.facts.slice(0, MAX_FACTS)) if (plainLine(f, 300)) out.push(plainLine(f, 300));
   return out;
 }
 
@@ -141,7 +141,7 @@ export interface ShortCardInput {
 }
 
 /** The marks Bulig puts at the start of its lines, and their look-alikes. Text that is not Bulig's does not get to show one. */
-const MARKS = /(?:[\u2705\u2611\u2713\u2714\u2716\u274c\u274e\u26a0\u26d4\u2757\u2755]|\u{1f6a8}|\u{1f7e2}|\u{1f534}|\u{1f7e1})\ufe0f?/gu;
+const MARKS = /(?![©®™])[\p{Extended_Pictographic}\u2700-\u27bf\u2610-\u2612\u221a\u237b\u{1f5f4}-\u{1f5f9}][\ufe0f\u{1f3fb}-\u{1f3ff}]*/gu;
 /** Text Bulig did not write, as one line with no mark of Bulig's in it. */
 const plainLine = (s: unknown, n: number): string => (typeof s === 'string' ? flatLine(s.replace(MARKS, '?'), n) : '');
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});

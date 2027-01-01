@@ -14,13 +14,17 @@ Read the code you need. Open files with the Read tool, not `cat`, `head` or `sed
 3. Anything you are unsure about.
 4. The cases that decide whether the change is right. Go through the task sentence by sentence, and for each promise in it list the paths through the code, inputs and moments where a quick fix would still break it: every place that does the same thing, not only the one in the report; a failure at each step and right after it; a restart between two steps; two things at once; the ordinary ways someone would write the input. One line each, named closely enough to become a test. This list is what the builder tests.
 
-Keep it under 400 words, and under 150 when the change is small and the task is clear. The list of cases does not count towards that. Plain language. Do not write the code yet.
+Keep it under 400 words, and under 150 when the change is small and the task is clear. The list of cases, the `PLAIN:` line and the scope block do not count towards that. Plain language. Do not write the code yet.
 
 Your reply is the plan. Write all of it, the scope block included, in the reply text itself. Nothing else is read: not a plan file, not any other file. Do not write a plan file, and do not wait for ExitPlanMode or for approval inside this session; the plan is approved after your reply.
 
-Before the scope block, write one line on its own that starts with `PLAIN:`. The person who approves the job reads it, and they do not write code. In at most 300 characters, say what will change and what someone using it will notice. Use everyday words: no file names, no code, no names of tools. Write about the change, not about yourself.
+Your reply ends with two things: a line that starts with `PLAIN:`, then a scope block.
 
-End the plan with a scope block. It is how the person approving this plan sees which files the job may touch, and the commit step refuses any file that is not listed. Write the line `SCOPE:` and then one path or glob per line, nothing else on the line. A `- ` in front of each path is optional. Put the block in your reply itself, not in a plan file or any other file. For example:
+The person who approves the job reads the `PLAIN:` line, and they do not write code. In at most 300 characters, say what will change and what someone using it will notice. Use everyday words: no file names, no code, no names of tools. Write about the change, not about yourself.
+
+The scope block is how that person sees which files the job may touch, and the commit step refuses any file that is not listed. Write the line `SCOPE:` and then one path or glob per line, nothing else on the line. A `- ` in front of each path is optional. Put the block in your reply itself, not in a plan file or any other file. For example, a reply ends like this:
+
+PLAIN: <what will change and what someone using it will notice>
 
 SCOPE:
 - README.md

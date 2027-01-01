@@ -607,6 +607,44 @@ describe('pr.requested', () => {
     expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['hidden.sh'], outsideCount: 1, allowed: 1 } });
   });
 
+  it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {
+    const h = await setup();
+    // A link the base already holds: removing it inside the approved list is an ordinary change.
+    symlinkSync('a.txt', join(h.repo, 'old-link.txt'));
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'a link on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-8' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    rmSync(join(cwd, 'old-link.txt'));
+    symlinkSync('/etc/hosts', join(cwd, 'link.txt'));
+    symlinkSync('a.txt', join(cwd, 'kept link.txt'));
+    writeFileSync(join(cwd, 'with space.txt'), 'x\n');
+    writeFileSync(join(cwd, 'two\nlines.md'), 'x\n');
+    writeFileSync(join(cwd, 'also spaced.md'), 'x\n');
+    git(cwd, 'add', '-A');
+    mkdirSync(join(cwd, 'sub.txt'));
+    git(cwd, 'update-index', '--add', '--cacheinfo', `160000,${git(cwd, 'rev-parse', 'HEAD')},sub.txt`);
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-8', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT, scopeAllow: ['kept *'] });
+    const { scopeCheck } = (await h.waitFor('pr.opened')).payload as { scopeCheck: { outside: string[]; outsideCount: number; allowed: number } };
+    expect([...scopeCheck.outside].sort()).toEqual(['also spaced.md', 'kept link.txt', 'link.txt', 'sub.txt', 'two\nlines.md']);
+    expect(scopeCheck).toMatchObject({ outsideCount: 5, allowed: 0 });
+  });
+
+  it('names a file approved by its exact name that the stage turned into a symlink (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-6' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    rmSync(join(cwd, 'a.txt'));
+    symlinkSync('/etc/hosts', join(cwd, 'a.txt'));
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-6', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD'), scope: ['a.txt'] });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['a.txt'], outsideCount: 1, allowed: 0 } });
+  });
+
   it('opens the PR with no report when the request carries no list, or one it cannot read', async () => {
     for (const extra of [{}, { scope: [] }, { scope: ['/etc/passwd'] }]) {
       const h = await setup();
@@ -1448,8 +1486,16 @@ describe('checks.requested', () => {
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }, { name: 'lint', bucket: 'skipping' }], statuses: [{ context: 'vercel', state: 'success' }] });
     ask(h, pr);
-    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 3 });
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 3, skipped: 1 });
     expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('says how many were skipped when none of them ran (ADR 0029)', async () => {
+    const h = await setup();
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'skipping' }, { name: 'lint', bucket: 'skipping' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 2, skipped: 2 });
   });
 
   it('names failing checks and their links', async () => {

@@ -118,6 +118,23 @@ export function parseStatusZ(out: string): string[] {
   return [...seen].sort();
 }
 
+type Changed = { mode: string; path: string };
+const RAW_HEADER = /^:\d{6} (\d{6}) [0-9a-f]{40,64} [0-9a-f]{40,64} [A-Z]\d*$/;
+
+/** `git diff --raw -z --no-abbrev --no-renames` as each path with its new mode, or undefined when any part of it does not read. */
+export function parseRawDiffZ(out: string): Changed[] | undefined {
+  const parts = out.split('\0');
+  if (parts.pop() !== '' || parts.length % 2) return undefined;
+  const changed: Changed[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const mode = RAW_HEADER.exec(parts[i]!)?.[1];
+    const path = parts[i + 1];
+    if (!mode || !path) return undefined;
+    changed.push({ mode, path });
+  }
+  return changed;
+}
+
 /** The first part of this path (from the repo root down) that is a symlink, or undefined. A part that does not exist is fine. */
 export function symlinkOnPath(root: string, rel: string): string | undefined {
   const parts = rel.split('/');
@@ -156,9 +173,9 @@ export interface ScopeRules {
 /**
  * Read and check the scope that came with a commit request. This is the enforcement point, so it trusts nothing:
  * a missing, empty, malformed, absolute, ".." or too broad scope is refused, and so is a scope line that names a
- * symlink (or a path behind one) in this worktree.
+ * symlink (or a path behind one) in this worktree. With no worktree given, that last look is left out.
  */
-export function readScopeRules(payload: unknown, cwd: string): ScopeRules {
+export function readScopeRules(payload: unknown, cwd: string | undefined): ScopeRules {
   const p = (payload ?? {}) as Record<string, unknown>;
   const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
   const given = strings(p.scope);
@@ -179,7 +196,7 @@ export function readScopeRules(payload: unknown, cwd: string): ScopeRules {
         problems.push(r.error);
         continue;
       }
-      if (!hasWildcard(r.pattern)) {
+      if (cwd !== undefined && !hasWildcard(r.pattern)) {
         const link = symlinkOnPath(cwd, r.pattern);
         if (link) problems.push(`${JSON.stringify(raw)}: ${JSON.stringify(link)} is a symlink, and a symlink is never part of the scope`);
       }
@@ -256,7 +273,7 @@ export type NamedCheck = { name: string; link?: string };
 /** How a wait for a commit's checks ended. `stopped`: the job ended, the plugin stopped, or the gate already answered for itself. */
 export type ChecksOutcome =
   | { outcome: 'stopped' }
-  | { outcome: 'passed'; count: number }
+  | { outcome: 'passed'; count: number; skipped?: number }
   | { outcome: 'failing'; failing: string[]; named: NamedCheck[] }
   | { outcome: 'pending'; pending: string[]; minutes: number }
   | { outcome: 'nochecks' }
@@ -728,14 +745,19 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
        * commit step reads only what is uncommitted, so a commit an edit stage made itself is seen here and not there. It reports and
        * refuses nothing: the merge card shows it. Undefined when there is no list or git cannot say, so the card claims nothing.
        */
-      const scopeReport = async (pin: GitPin, cwd: string, payload: unknown, base: string, reviewed: string) => {
+      const scopeReport = async (pin: GitPin, payload: unknown, base: string, reviewed: string) => {
         try {
-          const rules = readScopeRules(payload, cwd);
-          const diff = await runGit(pin, ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
+          // The worktree is not looked at: a link in the PR shows by its mode below, and is named there rather than ending the report.
+          const rules = readScopeRules(payload, undefined);
+          const diff = await runGit(pin, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
           if (diff.code !== 0) return undefined;
           const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);
-          const unlisted = diff.stdout.split('\0').filter((x) => x && !matches(x, rules.scope));
-          const outside = unlisted.filter((x) => !matches(x, rules.allow));
+          const changed = parseRawDiffZ(diff.stdout);
+          if (!changed) return undefined;
+          // The commit step never commits a symlink or a submodule link, so one in the PR is outside whatever the lists say.
+          const isLink = (c: Changed) => c.mode === '120000' || c.mode === '160000';
+          const unlisted = changed.filter((c) => isLink(c) || !matches(c.path, rules.scope));
+          const outside = unlisted.filter((c) => isLink(c) || !matches(c.path, rules.allow)).map((c) => c.path);
           return { outside: outside.slice(0, 50), outsideCount: outside.length, allowed: unlisted.length - outside.length };
         } catch {
           return undefined;
@@ -766,7 +788,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           }
           // The base is the remote's own answer, as a commit id, read now (see remoteBase). No short name is looked up after the stage.
           const base = await remoteBase(pin);
-          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, cwd, event.payload, base, reviewed);
+          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, event.payload, base, reviewed);
           // The door, before the push: the branch name, the title, the body, and every commit `reviewed` holds that the base does not,
           // each by itself. Only the two commit ids go in; HEAD is not read.
           const screenNote = door(
@@ -914,7 +936,11 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
               const named = got.list.filter((c) => failing.includes(c.name ?? '(unnamed)')).map((c) => ({ name: c.name ?? '(unnamed)', ...(c.link && { link: c.link }) }));
               return { outcome: 'failing', failing, named };
             }
-            if (pending.length === 0) return { outcome: 'passed', count: got.list.length };
+            if (pending.length === 0) {
+              // A skipped or neutral check does not fail the merge, and it tested nothing, so the card is told how many there were.
+              const skipped = got.list.filter((c) => c.bucket === 'skipping').length;
+              return { outcome: 'passed', count: got.list.length, ...(skipped && { skipped }) };
+            }
             waitingOn = { pending };
           }
           const left = deadline - Date.now();
@@ -971,7 +997,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
               return;
             case 'passed':
               if (await over()) return;
-              ctx.emit('checks.passed', { count: got.count }, event.jobId);
+              ctx.emit('checks.passed', { count: got.count, ...(got.skipped && { skipped: got.skipped }) }, event.jobId);
               return;
             case 'failing':
               return failed('failing', `checks failing: ${got.failing.join(', ')}`, got.named);

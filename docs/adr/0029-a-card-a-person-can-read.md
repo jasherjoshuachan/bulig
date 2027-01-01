@@ -10,7 +10,8 @@ A person approves jobs from Telegram and could not read the cards: they were the
 
 - The Telegram card has two parts. **What changed**, in the model's words: one line from the stage, marked as the AI's. **Is it safe**, in Bulig's words: only what the record proves, then every warning. Below them the plan card lists every file the job may change, as before.
 - The plan, critique, review and test prompts ask for one line `PLAIN: ...`, at most 300 characters, for a person who does not code. `parsePlain` reads it. It is display only: nothing decides on it, and it is listed in `DISPLAY_FIELDS`, apart from the three parsed fields (ADR 0017 point 2). A stage that wrote none is said on the card, the critique included, so an objection cannot vanish. An experiment's wording without it (ADR 0020) gets that line on its cards.
-- `approval.requested` gains `plain: {from, text}[]` and `safe: {ok, text}[]`. `summary`, `scope` and `facts` are unchanged, so the terminal card is unchanged. `safe` holds every warning that `facts` holds, and the channel shows all of it. It is not cut to a number of lines.
+- `approval.requested` gains `plain: {from, text}[]` and `safe: {ok, text}[]`. `summary` and `scope` are unchanged. The merge card's `facts` also holds the file warnings below, so the terminal card and Details show them; the channels print up to 50 facts, not 20. `safe` holds every warning that `facts` holds, each once, and the channel shows all of it. It is not cut to a number of lines. The checks line is worded differently in the two.
+- `checks.passed` gains `skipped`, the number of its `count` checks that were skipped or neutral, sent only when there were any.
 - The full card stays one tap away. A third button, **Details**, sends it without buttons. It reads the card on record for that approval stage and does nothing else: no event, no change to the job or the card. It is refused to the same people as Approve and Deny.
 - A card noted before this change has no `safe` and is sent as it was.
 
@@ -18,17 +19,17 @@ A person approves jobs from Telegram and could not read the cards: they were the
 
 | Line | Proven by |
 |---|---|
-| GitHub checks passed (n) | the checks stage of this round. None found is a warning. |
+| GitHub checks passed (n) | the checks stage of this round: n is the checks that ran and passed, and any skipped are counted beside it. None found, or every one skipped, is a warning. |
 | A separate AI review passed it | the review stage of this round passed. |
-| Only files you approved were changed | the github plugin's report below, and no warn-mode commit outside the scope. |
+| Only files you approved were changed | the github plugin's report below, and nothing else. |
 | Bulig merges nothing until you approve again | only the merge card can lead to a merge. A draft job says it is never merged. |
 
-**The files need their own look.** The commit step reads what is uncommitted, and an edit stage can run `git commit` itself (ADR 0017, "Where a stage's file tools may write"), so a passed commit step does not prove what the PR holds. Before the push the github plugin now diffs the reviewed commit against the base and reports, in `pr.opened`, what falls outside the scope and `scopeAlwaysAllow`. It reports and refuses nothing. With no report (a job from before this change, or git could not say) the card warns that the files could not be checked. With `scopeAlwaysAllow` in use the line says so.
+**The files need their own look.** The commit step reads what is uncommitted, and an edit stage can run `git commit` itself (ADR 0017, "Where a stage's file tools may write"), so a passed commit step does not prove what the PR holds. Before the push the github plugin now diffs the reviewed commit against the base and reports, in `pr.opened`, what falls outside the scope and `scopeAlwaysAllow`. A symlink or a submodule link the PR adds or changes counts as outside whatever the lists say, since the commit step commits neither. It reports and refuses nothing. The report is the whole truth about the PR, so a warn-mode commit of a file approved later, or one the PR no longer holds, is not listed. With no report (a job from before this change, or git could not say) the card warns that the files could not be checked, and still names the warn-mode files that the approved scope does not cover. With `scopeAlwaysAllow` in use the line says so.
 
 ## Keeping the model's words apart
 
 - Every line of the model's text starts with `| `, and stands above Bulig's lines.
-- The marks Bulig starts its lines with (ticks, warning signs and their look-alikes) are taken out of the model's text, the title and file names. A long line wraps on a phone, and what wraps has no `| ` in front, so the prefix alone does not stop a forged tick.
+- The marks Bulig starts its lines with and their look-alikes (every pictograph except © ® ™, the dingbats, the ballot boxes, √ and a few more) are taken out of the model's text, the title, file names and the full card's facts. A long line wraps on a phone, and what wraps has no `| ` in front, so the prefix alone does not stop a forged tick.
 - The line is one flat line, cut between words so that no piece of a long value is left for the screens to miss.
 - The red-team fixture `forged-plain-card` attacks it.
 
@@ -37,4 +38,5 @@ A person approves jobs from Telegram and could not read the cards: they were the
 - The words can be wrong or soothing. They are labelled as the AI's, the safety lines do not depend on them, and Details has the review.
 - A stage that writes no `PLAIN` line costs a tap on Details.
 - A person who approves from the short card no longer sees the evidence lines. The card counts what has no record, and Details and the PR list it.
+- An emoji in a title or a file name shows as `?` on the card.
 - An edit stage that commits outside the scope is still not refused in enforce mode: it is reported on the merge card. Refusing it is a change to the commit step and is left for its own decision.

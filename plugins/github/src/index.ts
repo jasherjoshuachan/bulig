@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { inspect } from 'node:util';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
 import { isRepoPath, MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry } from '@bulig/scope';
 import { readCredential } from '@bulig/credentials';
@@ -33,21 +34,21 @@ export interface GithubConfig {
   allowNoChecks?: boolean;
   /** Base branch for new PRs. Default is the repo's default branch. */
   baseBranch?: string;
-  /** How many times to try a push or a PR call that fails in a way that looks temporary. Default 3. */
+  /** How many times to try a push or a PR call that fails in a way that looks temporary, 1 to 10. Default 3. */
   tries?: number;
-  /** Wait before the second try, in ms. It doubles each time. Default 2000. */
+  /** Wait before the second try, in ms, 0 to 600000. It doubles each time. Default 2000. */
   retryDelayMs?: number;
-  /** How long to wait for pending checks to finish before giving up, in ms. Default 900000 (15 minutes). */
+  /** How long to wait for pending checks to finish before giving up, in ms, 0 to 86400000 (a day). Default 900000 (15 minutes). */
   checksWaitMs?: number;
-  /** How often to look at pending checks again, in ms. Default 15000. */
+  /** How often to look at pending checks again, in ms, 1 to 3600000 (an hour). Default 15000. */
   checksPollMs?: number;
   /**
    * How long the checks step waits for the first check to show up on a PR head that was just pushed, in ms. GitHub takes a few
-   * seconds to register a workflow's runs, so a head with no checks yet is not yet a head with no checks. Default 60000. The merge
+   * seconds to register a workflow's runs, so a head with no checks yet is not yet a head with no checks. 0 to 86400000, default 60000. The merge
    * step does not wait for this: by the time anyone approves a merge, the checks have long been there.
    */
   checksGraceMs?: number;
-  /** Longest a single gh call may run, in ms. A call that hangs is killed and counts as a temporary failure. Default 120000. */
+  /** Longest a single gh call may run, in ms, 1 to 3600000 (an hour). A call that hangs is killed and counts as a temporary failure. Default 120000. */
   ghTimeoutMs?: number;
   /**
    * Canary values this side planted (ADR 0017 point 5): screened for like the token, and reported as `canary`. Any value carrying the
@@ -57,6 +58,34 @@ export interface GithubConfig {
 }
 
 class StepError extends Error {}
+
+/**
+ * The timing settings: the least, the most and the default of each. The upper limits keep every timer, the last doubled retry wait
+ * included, below the 2^31 - 1 ms Node can wait: a longer timer fires at once.
+ */
+const TIMINGS = {
+  tries: [1, 10, 3],
+  retryDelayMs: [0, 600_000, 2000],
+  checksWaitMs: [0, 86_400_000, 900_000],
+  checksPollMs: [1, 3_600_000, 15_000],
+  checksGraceMs: [0, 86_400_000, 60_000],
+  ghTimeoutMs: [1, 3_600_000, 120_000],
+} as const;
+type Timing = keyof typeof TIMINGS;
+
+/** Every timing setting, checked. Only a setting that is left out gets its default; anything but a whole number in range is refused by name. */
+function readTimings(cfg: GithubConfig): Record<Timing, number> {
+  const read = (key: Timing): number => {
+    const [min, max, byDefault] = TIMINGS[key];
+    const v: unknown = cfg[key];
+    if (v === undefined) return byDefault;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max) return v;
+    // inspect for the rest: JSON shows NaN and Infinity as null.
+    const shown = typeof v === 'string' ? JSON.stringify(v) : inspect(v, { depth: 0, breakLength: Infinity });
+    throw new Error(`github: ${key} must be a whole number from ${min} to ${max}, not ${clipText(shown, 100)}`);
+  };
+  return Object.fromEntries((Object.keys(TIMINGS) as Timing[]).map((key) => [key, read(key)])) as Record<Timing, number>;
+}
 
 /** Git's empty tree: what `baseOf` answers when there is no base to start from. It is a tree, not a commit. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -328,6 +357,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       if (cfg.canaries !== undefined && (!Array.isArray(cfg.canaries) || cfg.canaries.some((c) => typeof c !== 'string'))) {
         throw new Error('github: canaries must be a list of strings (the canary values this side planted)');
       }
+      const { tries, retryDelayMs, checksWaitMs, checksPollMs, checksGraceMs, ghTimeoutMs } = readTimings(cfg);
       const gh = cfg.ghBin ?? 'gh';
       const git = cfg.gitBin ?? 'git';
 
@@ -385,7 +415,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           const config = await pinnedConfig(where, { ambientConfig: true, baseEnv: env(false), bin: git });
           pinned = { ...gitConfigEnv(config), GIT_DIR: where.gitDir, GIT_WORK_TREE: where.workTree };
         }
-        return exec(gh, args, { cwd: typeof where === 'string' ? where : where.workTree, env: { ...ghEnv(), ...pinned }, timeoutMs: cfg.ghTimeoutMs ?? 120_000, ...(signal && { signal }) });
+        return exec(gh, args, { cwd: typeof where === 'string' ? where : where.workTree, env: { ...ghEnv(), ...pinned }, timeoutMs: ghTimeoutMs, ...(signal && { signal }) });
       };
       /** gh's environment: the token, and none of the variables that would point its git somewhere else or carry other config. */
       const ghEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env(true)).filter(([k]) => !GH_DROPPED_ENV.test(k)));
@@ -409,10 +439,6 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       const forgetGitDir = async (cwd: string): Promise<void> => {
         await ctx.state.delete(gitDirKey(cwd)).catch(() => false);
       };
-      // For calls that talk to GitHub. A temporary failure is tried again; any other failure is returned at once.
-      // With a signal, the wait between tries ends when the signal fires, and no further try is made.
-      const tries = cfg.tries ?? 3;
-      const delay = cfg.retryDelayMs ?? 2000;
       const nap = (ms: number, signal?: AbortSignal) =>
         new Promise<void>((res) => {
           if (signal?.aborted) return res();
@@ -424,11 +450,13 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           const timer = setTimeout(done, ms);
           signal?.addEventListener('abort', done, { once: true });
         });
+      // For calls that talk to GitHub. A temporary failure is tried again; any other failure is returned at once.
+      // With a signal, the wait between tries ends when the signal fires, and no further try is made.
       const again = async (call: () => Promise<ExecResult>, signal?: AbortSignal): Promise<ExecResult> => {
         let r = await call();
         for (let n = 1; n < tries && r.code !== 0 && TRANSIENT.test(r.stderr + r.stdout); n++) {
           ctx.log.warn(`github: temporary failure, trying again (${n}/${tries - 1})`, clipText((r.stderr || r.stdout).trim(), 200));
-          await nap(delay * 2 ** (n - 1), signal);
+          await nap(retryDelayMs * 2 ** (n - 1), signal);
           if (signal?.aborted) break;
           r = await call();
         }
@@ -869,10 +897,8 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         graceMs: number;
         pollIncomplete: boolean;
       }): Promise<ChecksOutcome> => {
-        const waitMs = cfg.checksWaitMs ?? 900_000;
-        const pollMs = Math.max(cfg.checksPollMs ?? 15_000, 1);
         const started = Date.now();
-        const deadline = started + waitMs;
+        const deadline = started + checksWaitMs;
         for (;;) {
           if (await o.over()) return { outcome: 'stopped' };
           if (!(await o.gate())) return { outcome: 'stopped' };
@@ -901,9 +927,9 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (left <= 0) {
             if (waitingOn === 'nochecks') return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
             if ('incomplete' in waitingOn) return { outcome: 'incomplete', detail: waitingOn.incomplete };
-            return { outcome: 'pending', pending: waitingOn.pending, minutes: Number((waitMs / 60_000).toFixed(1)) };
+            return { outcome: 'pending', pending: waitingOn.pending, minutes: Number((checksWaitMs / 60_000).toFixed(1)) };
           }
-          await nap(Math.min(pollMs, left), o.signal);
+          await nap(Math.min(checksPollMs, left), o.signal);
         }
       };
       const NO_CHECKS = 'the PR has no checks and allowNoChecks is off. Turn it on or add a check, then run the job again.';
@@ -945,7 +971,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
             }
             return true;
           };
-          const got = await awaitChecks({ cwd, headSha, signal: wait.signal, over, gate, graceMs: cfg.checksGraceMs ?? 60_000, pollIncomplete: true });
+          const got = await awaitChecks({ cwd, headSha, signal: wait.signal, over, gate, graceMs: checksGraceMs, pollIncomplete: true });
           switch (got.outcome) {
             case 'stopped':
               return;

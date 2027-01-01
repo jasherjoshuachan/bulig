@@ -9,7 +9,10 @@ describeConformance('github', {
   // stop() must still leave nothing behind.
   load: () => githubPlugin,
   config: { tries: 1, retryDelayMs: 1 },
-  invalidConfigs: [{ config: { authorName: 'Bot' }, reason: 'authorName without authorEmail' }],
+  invalidConfigs: [
+    { config: { authorName: 'Bot' }, reason: 'authorName without authorEmail' },
+    { config: { checksWaitMs: '15m' }, reason: 'a checksWaitMs that is not a whole number' },
+  ],
   scenarios: [
     {
       name: 'every request fails because the harness refuses to start git or gh',

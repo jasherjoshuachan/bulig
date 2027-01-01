@@ -84,7 +84,9 @@ const GROUP_GONE_MS = 2000;
 const STOP_GRACE_MS = 10_000;
 
 /**
- * Tools a read-only stage may use. It can look at the code and the git history, nothing else.
+ * Tools a read-only stage may use without being asked. For Bash this list is not the limit: the stage runs in plan mode, where Claude
+ * Code's own safety check also approves other commands, so a review runs the tests and small scripts (ADR 0017, "What a read-only stage
+ * may run"). What holds those commands is the OS sandbox (sandboxSettings) and, on the server, the unit's own fence.
  *
  * Read has no path, so a stage can open its plan and its long outputs, which are outside its folder; READONLY_DENIED_TOOLS names what it
  * may not open. Glob and Grep carry the stage's folder (ADR 0017, "Where a stage's file tools may read"): on Claude Code 2.1.211 and

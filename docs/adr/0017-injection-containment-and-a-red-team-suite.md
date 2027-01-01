@@ -523,6 +523,17 @@ with no passing tests, so the suite cannot be skipped by accident.
 sandbox tests on the server. The suite checks that the worker passes the strict sandbox settings, not that the OS enforces them. Plugin
 code is trusted code in the kernel's process (ADR 0003); the suite attacks through text and events, not through a hostile plugin.
 
+### What a read-only stage may run
+
+`READONLY_TOOLS` names five Bash commands (`git status`, `git diff`, `git log`, `git show`, `ls`). It does not stop the others. Measured
+with real calls on 1 Jan 2027 (2.1.358, a signed-in account, the worker's own arguments): `npm test`, `npm test 2>&1 | tail -5` and
+`node --test` all ran in a read-only stage, on Opus and on Sonnet. In plan mode Claude Code's own safety check decides about a command no
+rule names. In recorded runs, reviews also wrote small scripts to the temp folder and ran them.
+
+- This is wanted: a review that runs the tests and tries an edge case finds faults that reading does not.
+- So the limit for a read-only stage's commands is the OS sandbox, the same as for an edit stage, not the list and not plan mode.
+- Not measured: whether such a command can write in the stage's own folder (asked to, the model declined), and the server's version.
+
 ### Where a stage's file tools may write
 
 Claude Code's own file tools (Write, Edit, MultiEdit, NotebookEdit) run in the Claude process, outside the Bash sandbox, so the sandbox

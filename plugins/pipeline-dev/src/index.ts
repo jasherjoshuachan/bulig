@@ -1,5 +1,5 @@
 import { definePlugin, type BuligEvent, type Job, type PluginContext, type Stage } from '@bulig/plugin-sdk';
-import { MAX_SCOPE_ENTRIES, matchesScope, parseScopeBlock } from '@bulig/scope';
+import { MAX_SCOPE_ENTRIES, matchesScope, normalizeScopeEntry, parseScopeBlock } from '@bulig/scope';
 import { approvedScope, CLAUDE_STAGES, clip, decide, isSmallPlan, outputOf, parseVerdict, scopeLines, type Action, type ClaudeStage, type StageOutput } from './decide.ts';
 import { LIMITS_RULE, renderPrompt } from './prompts.ts';
 import { armOf, loadExperiment } from './experiments.ts';
@@ -47,7 +47,7 @@ export interface PipelineConfig {
    * lists what is wrong (ADR 0023). The job still ends failed, and nothing here can merge it. Default false: the work is thrown away.
    */
   handOverUnfinished?: boolean;
-  /** Globs that are always allowed to change, whatever the plan says (for example a test runner's results file). Default none. */
+  /** Globs that are always allowed to change, whatever the plan says (for example a test runner's results file). A bad entry stops the start. Default none. */
   scopeAlwaysAllow?: string[];
   /** "enforce" refuses a commit with files outside the approved scope. "warn" commits them and lists them in the PR. Default "enforce". */
   scopeMode?: 'enforce' | 'warn';
@@ -126,6 +126,29 @@ interface SafeLine {
   ok: boolean;
   text: string;
 }
+/** A config value for an error message. String() for a number: JSON would show NaN and Infinity as null. */
+const shownValue = (v: unknown): string => clipText(typeof v === 'number' ? String(v) : (JSON.stringify(v) ?? String(v)), 200);
+/**
+ * Check scopeAlwaysAllow with the rules the commit step uses, so a bad entry stops the start instead of the first commit, after the
+ * plan and the build are paid for. Only a missing setting means no list. A good list is given back as written: the github plugin
+ * cleans and checks it again, and only it can look for symlinks, which needs a worktree.
+ */
+function parseAlwaysAllow(given: unknown, allowBroad: boolean): string[] {
+  if (given === undefined) return [];
+  if (!Array.isArray(given)) throw new Error(`pipeline-dev: scopeAlwaysAllow must be a list of paths or globs, not ${shownValue(given)}`);
+  const problems: string[] = [];
+  for (const entry of given as unknown[]) {
+    if (typeof entry !== 'string') {
+      problems.push(`${shownValue(entry)}: not a string`);
+      continue;
+    }
+    const r = normalizeScopeEntry(entry, { allowBroad });
+    if (!r.ok) problems.push(r.error);
+  }
+  if (problems.length) throw new Error(`pipeline-dev: scopeAlwaysAllow has bad entries: ${problems.join('; ')}`);
+  return given as string[];
+}
+
 /** Each register makes a recaller with its own timers; stop() clears them. */
 const recallers = new Set<Recaller>();
 
@@ -227,8 +250,8 @@ export default definePlugin({
     const prefix = cfg.branchPrefix ?? 'bulig';
     const scopeMode = cfg.scopeMode ?? 'enforce';
     if (scopeMode !== 'enforce' && scopeMode !== 'warn') throw new Error(`pipeline-dev: scopeMode must be "enforce" or "warn", not ${JSON.stringify(scopeMode)}`);
-    const scopeAllow = cfg.scopeAlwaysAllow ?? [];
     const allowBroad = cfg.allowBroadScope === true;
+    const scopeAllow = parseAlwaysAllow(cfg.scopeAlwaysAllow, allowBroad);
     const resultEvent = cfg.stageResultEvent ?? 'stage.completed';
     if (resultEvent !== 'stage.completed' && resultEvent !== 'stage.checked' && resultEvent !== 'stage.screened') {
       throw new Error(`pipeline-dev: stageResultEvent must be "stage.completed", "stage.checked" or "stage.screened", not ${JSON.stringify(resultEvent)}`);

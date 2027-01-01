@@ -1118,6 +1118,112 @@ describe('scope guard: the plan declares its scope', () => {
     expect(commits(r)[0]).toMatchObject({ scopeAllow: ['test-results/.last-run.json'], scopeMode: 'warn', allowBroadScope: true });
   });
 
+  /** Start with this config. Gives the error that stopped the start, or undefined; a refused start must have asked for no work. */
+  const startWith = async (config: Record<string, unknown>) => {
+    const r = rig({}, {}, config);
+    const error = await r.k.start().then(() => undefined, (e: unknown) => e as Error);
+    await settle(r.k);
+    if (error) expect([r.worker, r.github]).toEqual([[], []]);
+    return error;
+  };
+
+  it.each([
+    ['docs/**', '"docs/**"'],
+    ['', '""'],
+    [{ a: 'docs/**' }, '{"a":"docs/**"}'],
+    [42, '42'],
+    [NaN, 'NaN'],
+    [true, 'true'],
+    [false, 'false'],
+    [null, 'null'],
+  ])('a scopeAlwaysAllow of %j, which is not a list, stops the start', async (bad, shown) => {
+    expect((await startWith({ scopeAlwaysAllow: bad }))?.message).toContain(`pipeline-dev: scopeAlwaysAllow must be a list of paths or globs, not ${shown}`);
+  });
+
+  it.each([
+    ['/etc/passwd', 'absolute'],
+    ['~/x', 'absolute'],
+    ['C:/x', 'absolute'],
+    ['../x', '".." is not allowed'],
+    ['docs/../../x', '".." is not allowed'],
+    ['.git/config', '.git is not part of the work'],
+    ['src\\a.ts', 'backslash'],
+    ['', 'empty'],
+    ['  ', 'empty'],
+    ['./', 'empty'],
+    ['a\u200bb.md', 'invisible character'],
+    ['a.md (note)', 'no note after it'],
+  ])('a scopeAlwaysAllow entry %j stops the start, whatever the other scope settings, and is named', async (bad, why) => {
+    for (const more of [{}, { scopeMode: 'warn' }, { allowBroadScope: true }]) {
+      const message = (await startWith({ scopeAlwaysAllow: ['README.md', bad], ...more }))?.message;
+      expect(message).toContain(`pipeline-dev: scopeAlwaysAllow has bad entries: ${JSON.stringify(bad)}: `);
+      expect(message).toContain(why);
+    }
+  });
+
+  it('a scopeAlwaysAllow entry over 200 characters stops the start, and one of 200 does not', async () => {
+    expect((await startWith({ scopeAlwaysAllow: ['a'.repeat(201)] }))?.message).toMatch(/"a{80}\.\.\.": too long \(201 characters/);
+    expect(await startWith({ scopeAlwaysAllow: ['a'.repeat(200)] })).toBeUndefined();
+  });
+
+  it.each([
+    [42, '42'],
+    [NaN, 'NaN'],
+    [null, 'null'],
+    [undefined, 'undefined'],
+    [['a'], '["a"]'],
+    [{ path: 'a' }, '{"path":"a"}'],
+  ])('a scopeAlwaysAllow entry %j, which is not a string, stops the start', async (bad, shown) => {
+    expect((await startWith({ scopeAlwaysAllow: ['README.md', bad] }))?.message).toContain(`scopeAlwaysAllow has bad entries: ${shown}: not a string`);
+  });
+
+  it('names every bad scopeAlwaysAllow entry at once, and no good one', async () => {
+    const message = (await startWith({ scopeAlwaysAllow: ['/etc/passwd', 'README.md', 7, '../x'] }))?.message;
+    for (const shown of ['"/etc/passwd"', '7: not a string', '"../x"']) expect(message).toContain(shown);
+    expect(message).not.toContain('"README.md"');
+  });
+
+  it.each(['**', '**/*.md'])('a broad scopeAlwaysAllow entry %s needs allowBroadScope to be true', async (broad) => {
+    for (const allowBroadScope of [undefined, false, 'true']) {
+      expect((await startWith({ scopeAlwaysAllow: [broad], allowBroadScope }))?.message).toContain(`${JSON.stringify(broad)}: too broad`);
+    }
+    expect(await startWith({ scopeAlwaysAllow: [broad], allowBroadScope: true })).toBeUndefined();
+  });
+
+  it.each([
+    { list: [] },
+    { list: ['test-results/.last-run.json', 'docs/', './a.md', '*.md', 'src/**/*.ts'] },
+  ])('a good scopeAlwaysAllow starts, and every commit carries it as written: $list', async ({ list }) => {
+    const r = rig({ plan: PLAN_WITH('- README.md') }, {}, { scopeAlwaysAllow: [...list] });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect(commits(r)).toHaveLength(3);
+    for (const c of commits(r)) expect(c.scopeAllow).toEqual(list);
+  });
+
+  it('a bad scopeAlwaysAllow on a restart stops the start before an unfinished job is built again', async () => {
+    const db = newDb();
+    const first = rig({ build: () => 'hang' }, {}, {}, db);
+    await first.k.start();
+    await settle(first.k);
+    const job = await jobOf(first.k);
+    await settle(first.k);
+    first.human.grant(job.id, 'plan');
+    await settle(first.k);
+    expect((await first.k.jobs.stages(job.id)).at(-1)).toMatchObject({ name: 'build', status: 'running' });
+    await first.k.stop();
+
+    const second = rig({}, {}, { scopeAlwaysAllow: ['/etc/passwd'] }, db);
+    await expect(second.k.start()).rejects.toThrow('scopeAlwaysAllow has bad entries: "/etc/passwd"');
+    await settle(second.k);
+    expect(second.worker).toEqual([]);
+    expect(second.github).toEqual([]);
+  });
+
   it('tells the build, test and docs stages which files they may change', async () => {
     const r = rig({ plan: PLAN_WITH('- README.md\n- src/lib/*.ts') });
     await r.k.start();

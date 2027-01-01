@@ -282,7 +282,7 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 | Setting | Default | What it does |
 |---|---|---|
 | `scopeMode` | `enforce` | `enforce` refuses a commit with files outside the scope. `warn` commits them anyway, logs them and lists them in the PR body. The merge card names those the PR still holds outside the approved scope. |
-| `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
+| `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. The rules for a scope line apply, `allowBroadScope` included, but not the limit of 100 lines. A value that is not a list, or a bad entry, stops the start with an error that names it. A symlink is refused only at the commit. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
 ### The short route for small plans

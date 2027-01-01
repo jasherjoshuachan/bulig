@@ -580,7 +580,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
 
       drain = async () => {
-        await Promise.race([queue, defaultSleep(3000, sendAc.signal)]);
+        // The poll loop first: the update it is on may still add a line. It can also be waiting on a send Telegram never answers, and
+        // only the abort ends that, so the loop is inside the limit too.
+        await Promise.race([Promise.resolve(loop).then(() => queue), defaultSleep(3000, sendAc.signal)]);
         sendAc.abort();
       };
 
@@ -1208,6 +1210,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             return;
           }
           for (const u of updates) {
+            // Stopping: what is left was not taken, so Telegram gives it again after the restart.
+            if (ac.signal.aborted) return;
             // Remember the position first. A crash mid-command skips that command rather than running it twice.
             await ctx.state.set('offset', u.update_id + 1);
             try {
@@ -1285,9 +1289,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       await stopControlSocket(controlServer, controlPath);
       controlServer = undefined;
       ac.abort();
-      await loop;
       await drain();
       sendAc.abort();
+      await loop;
     },
   });
 }

@@ -59,8 +59,9 @@ ExecStart=/usr/bin/node /opt/bulig/current/packages/cli/bin/bulig.mjs serve
 Restart=always
 RestartSec=5
 # Give running work time to stop; after that the whole control group is killed, and the next start waits for the lease to run out.
-# The longest stop is one while the store is away: a plugin's write is tried for two heartbeats and 5 s (65 s with the 30 s heartbeat the
-# runbook gives for a host that freezes), then 10 s for the handlers (stopWaitMs) and 10 s for the store to close (storeCloseMs).
+# A stop while the store is away can take about 93 s: a plugin's write is tried for two heartbeats and 5 s (65 s with the 30 s heartbeat the
+# runbook gives for a host that freezes), then 3 s for the last Telegram lines, 10 s for the handlers (stopWaitMs), 5 s to hand the lease
+# back (releaseLease) and 10 s for the store to close (storeCloseMs).
 TimeoutStopSec=100
 KillMode=control-group
 # Everything the kernel writes (repos, worktrees, state) is private to bulig.

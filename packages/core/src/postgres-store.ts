@@ -58,8 +58,8 @@ export function assertPostgresUrl(url: string): void {
   }
   if (!host) throw new Error(CONNECTION_STRING_HELP);
 }
-/** What the server says when it ends a session: it was told to, it shut down or crashed, the database was dropped, the session was idle too long. */
-const SESSION_OVER = /^(57P0[1-5]|25P03)$/;
+/** What the server says when it ends a session: it was told to, it shut down or crashed, the database was dropped, the session was idle or its transaction open too long. */
+const SESSION_OVER = /^(57P0[1-5]|25P0[34])$/;
 const CONNECTION_STRING_HELP = 'The Postgres connection string must start with postgres:// or postgresql:// and name a host (for example postgresql://user@host/database)';
 /** Tells one server session from every other. A pid alone does not: the server gives it out again. */
 interface Session {

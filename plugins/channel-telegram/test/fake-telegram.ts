@@ -11,7 +11,7 @@ interface Pending {
   [key: string]: unknown;
 }
 
-type Fault = { kind: 'status'; status: number; body: unknown } | { kind: 'drop' };
+type Fault = { kind: 'status'; status: number; body: unknown } | { kind: 'drop' } | { kind: 'hang' };
 
 /** The fake person who talks to the bot unless a test says otherwise. The harness lists this id in allowedUserIds. */
 export const ME = 111;
@@ -111,6 +111,7 @@ export class FakeTelegram {
 
     const fault = this.faults.get(method)?.shift();
     if (fault?.kind === 'drop') return void req.socket.destroy();
+    if (fault?.kind === 'hang') return; // takes the call and never answers
     if (fault?.kind === 'status') return send(fault.status, fault.body);
 
     if (method === 'getUpdates') {

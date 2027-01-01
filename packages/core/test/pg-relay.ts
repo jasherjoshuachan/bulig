@@ -22,8 +22,8 @@ export async function relay(url: string) {
     loseCommit: (loss: Loss, ...marks: string[]) => void (plan = { loss, marks }),
     /** True once the planned COMMIT was lost. */
     lost: false,
-    /** Answer the next ROLLBACK the way a server does that is ending the session, and hang up a moment later. */
-    goodbyeAtRollback: false,
+    /** Answer the next ROLLBACK with this code, the way a server does that is ending the session, and hang up a moment later. */
+    goodbyeAtRollback: undefined as string | undefined,
     /** How long a client's goodbye takes to reach the server, and so how long the server keeps the session. */
     goodbyeMs: 0,
     /**
@@ -67,9 +67,9 @@ export async function relay(url: string) {
           loseAnswer = true;
         }
         if (state.goodbyeAtRollback && chunk.includes('ROLLBACK\0')) {
-          state.goodbyeAtRollback = false;
+          const fields = Buffer.from(`SFATAL\0VFATAL\0C${state.goodbyeAtRollback}\0Mterminating connection\0\0`);
+          state.goodbyeAtRollback = undefined;
           upstream.destroy();
-          const fields = Buffer.from('SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator command\0\0');
           const length = Buffer.alloc(4);
           length.writeInt32BE(fields.length + 4);
           client.write(Buffer.concat([Buffer.from('E'), length, fields]));

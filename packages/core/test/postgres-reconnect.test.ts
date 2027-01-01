@@ -145,11 +145,11 @@ describePg('PostgresStore when its main connection is lost', () => {
       expect(await s.getState('p', 'k')).toBeUndefined();
     });
 
-    it('the server ends the session in answer to the ROLLBACK: not fatal, the caller hears its own error', async () => {
+    it.each(['57P01', '25P03', '25P04'])('the server ends the session in answer to the ROLLBACK (%s): not fatal, the caller hears its own error', async (code) => {
       const db = await freshDb();
       const via = await relayTo(db.url);
       const s = await open(via.url);
-      via.goodbyeAtRollback = true;
+      via.goodbyeAtRollback = code;
       const failing = s.transaction(async (tx) => {
         await tx.createJob({ repo: 'r', title: 'doomed' });
         throw new Error('the function fails');

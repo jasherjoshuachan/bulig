@@ -639,6 +639,13 @@ own_out="$(export STUB_DATA="$w/data"; . "$deploy/lib/common.sh"; . "$deploy/lib
 if grep -q '^> bulig-cli@w1.service active running' <<<"$own_out" && ! grep -q '^> run-u3' <<<"$own_out" && grep -q '^info  run-u3.service' <<<"$own_out" && ! grep -q 'info  bulig' <<<"$own_out"; then ok "a Bulig template instance is never counted as churn (it stays in the diff), a transient one next to it is"; else bad "Bulig's own as churn: $own_out"; fi
 
 
+# A stop while the store is away must fit inside the unit's limit, or systemd kills the kernel and the next start waits for its lease. With
+# the slowest heartbeat the runbook gives: two heartbeats and 5 s (storeRetryWindow), 3 s (Telegram's last lines), 10 s (stopWaitMs),
+# 5 s (releaseLease), 10 s (storeCloseMs).
+beat="$(sed -n 's/^"lease": {.*"heartbeatMs": \([0-9]*\) }$/\1/p' "$deploy/RUNBOOK.md")"
+limit="$(sed -n 's/^TimeoutStopSec=\([0-9]*\)$/\1/p' "$deploy/systemd/bulig.service")"
+if [ "${beat:-0}" -ge 10000 ] && [ "${limit:-0}" -gt $((beat * 2 / 1000 + 5 + 3 + 10 + 5 + 10)) ]; then ok "a stop while the store is away ($((beat * 2 / 1000 + 33)) s, with the runbook's slow heartbeat) fits in TimeoutStopSec ($limit s)"; else bad "a stop can take $((${beat:-0} * 2 / 1000 + 33)) s and TimeoutStopSec is ${limit:-missing}"; fi
+
 # snapshot_unit_state stops reading at the unit it wants. On a real host the section behind it is far bigger than a pipe, so a lookup that
 # quits early kills the writer with SIGPIPE, and under pipefail the whole postcheck died with exit 141 and no message (16 Dec 2026 release).
 { printf '## every service unit and its state (x)\nfirst.service active running\n'; seq -f 'filler%g.service inactive dead' 1 200000; } >"$work/big-snap"
@@ -646,11 +653,31 @@ big_out="$(set -euo pipefail; export STUB_DATA="$w/data"; . "$deploy/lib/common.
 if [ "$big_rc" = 0 ] && [ "$big_out" = "active running" ]; then ok "a unit near the top of a big snapshot is read without SIGPIPE (exit 0, its state)"; else bad "big snapshot lookup: exit $big_rc, '$big_out'"; fi
 # The same trap in a test of a string: `printf ... | grep -q` (or echo, or head) can lose the race to SIGPIPE under pipefail. The kit's scripts
 # feed such checks from a here-string instead (comments and the tests left out).
-pipe_hits="$(cd "$deploy" && grep -nE '(printf|echo) [^|#]*\| *(grep -[A-Za-z]*q|head |awk .*exit *\})' ./*.sh lib/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
-if [ -z "$pipe_hits" ]; then ok "no printf or echo piped into grep -q, head or an awk that stops early in the kit's scripts (here-strings, safe under pipefail)"; else bad "a printf or echo piped into a command that stops early: $pipe_hits"; fi
+stops_early='(printf|echo) [^|#]*\| *(grep +(-[A-Za-z]*q|--quiet|--silent)|head |sed .*[0-9/$]q([^A-Za-z/]|$)|awk .*([{;] *exit|exit *\}))'
+pipe_hits="$(cd "$deploy" && grep -nE "$stops_early" ./*.sh lib/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
+if [ -z "$pipe_hits" ]; then ok "no printf or echo piped into grep -q, head, or a sed or awk that stops early in the kit's scripts (here-strings, safe under pipefail)"; else bad "a printf or echo piped into a command that stops early: $pipe_hits"; fi
+# And the search itself: it finds each way to stop early, and leaves the ones that read to the end alone.
+early="$(grep -cE "$stops_early" <<'LINES'
+echo "a $x" | grep -Eq a
+echo "a $x" | grep --quiet a
+echo "a $x" | head -1
+echo "a $x" | sed 3q
+echo "a $x" | sed '/a/q'
+echo "a $x" | awk '{exit 0}'
+echo "a $x" | awk '/a/ {print; exit}'
+echo "a $x" | awk '{ if (/a/) exit }'
+LINES
+)"
+whole="$(grep -cE "$stops_early" <<'LINES' || true
+echo "a $x" | grep -c a
+echo "a $x" | sed 's/q/b/'
+echo "a $x" | awk '{print $1}'
+LINES
+)"
+if [ "$early" = 8 ] && [ "$whole" = 0 ]; then ok "that search finds all 8 ways to stop early and none of the 3 that read everything"; else bad "the search for early stops found $early of 8, and $whole that read everything"; fi
 # The tests too, where one command reads a whole file or section and the next one stops at its first match. Such a line failed CI at random
 # (31 Dec 2026), and one that looks for something bad would have passed for the same reason. A single short line in a pipe is safe.
-file_hits="$(cd "$deploy" && grep -nE '[^<]"\$[A-Za-z_]+(/[^"]*)?" *\| *grep -[A-Za-z]*q' ./*.sh lib/*.sh test/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|tail -n 1 ')"
+file_hits="$(cd "$deploy" && grep -nE '[^<]"\$[A-Za-z_]+(/[^"]*)?" *\| *grep +(-[A-Za-z]*q|--quiet|--silent)' ./*.sh lib/*.sh test/*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|tail -n 1 ')"
 if [ -z "$file_hits" ]; then ok "no file read piped into grep -q in the kit's scripts and tests"; else bad "a file read piped into grep -q: $file_hits"; fi
 
 

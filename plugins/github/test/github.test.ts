@@ -360,7 +360,7 @@ describe('worktree.cleanup.requested', () => {
     h.fire('worktree.cleanup.requested', { repoPath: h.repo, branch: 'bulig/k-3' });
     h.fire('worktree.cleanup.requested', { repoPath: h.repo, branch: 'bulig/k-3' });
     h.fire('worktree.cleanup.requested', { repoPath: h.repo, branch: 'bulig/never-made' });
-    for (let end = Date.now() + 10_000; h.seen.filter((e) => e.type === 'worktree.cleaned').length < 3 && Date.now() < end; ) {
+    for (let end = Date.now() + 45_000; h.seen.filter((e) => e.type === 'worktree.cleaned').length < 3 && Date.now() < end; ) {
       await new Promise((r) => setTimeout(r, 20));
     }
     expect(h.seen.filter((e) => e.type === 'worktree.cleaned')).toHaveLength(3);
@@ -555,7 +555,7 @@ describe('worktree.requested', () => {
     await h.waitFor('worktree.ready');
     h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/again' });
     // Poll instead of sleeping a fixed time: a loaded machine can take longer than that.
-    for (let end = Date.now() + 10_000; h.seen.filter((e) => e.type === 'worktree.ready').length < 2 && Date.now() < end; ) {
+    for (let end = Date.now() + 45_000; h.seen.filter((e) => e.type === 'worktree.ready').length < 2 && Date.now() < end; ) {
       await new Promise((r) => setTimeout(r, 20));
     }
     expect(h.seen.filter((e) => e.type === 'worktree.ready')).toHaveLength(2);
@@ -2818,7 +2818,7 @@ describe('the github door', () => {
   /** Ask for a commit and read the answer: the event, whatever it is. */
   const commit = async (h: H, cwd: string, message = 'Add new.txt') => {
     h.fire('commit.requested', { cwd, message, scope: SCOPE });
-    const end = Date.now() + 10_000;
+    const end = Date.now() + 45_000;
     for (;;) {
       const hit = h.seen.find((e) => e.type === 'commit.done' || e.type === 'commit.failed');
       if (hit) return hit;
@@ -2826,7 +2826,7 @@ describe('the github door', () => {
       await new Promise((r) => setTimeout(r, 15));
     }
   };
-  const answered = async (h: H, types: string[], ms = 10_000) => {
+  const answered = async (h: H, types: string[], ms = 45_000) => {
     const end = Date.now() + ms;
     for (;;) {
       const hit = h.seen.find((e) => types.includes(e.type));

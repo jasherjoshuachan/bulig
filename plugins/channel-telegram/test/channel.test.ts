@@ -309,6 +309,38 @@ describe('approvals', () => {
     expect(b.d.seen.map((e) => e.type)).toEqual(['approval.denied']);
   });
 
+  it('a tap Telegram never lets it answer does not hold up a stop, and the approval is kept', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('plan');
+    await until(() => fake.of('sendMessage').length === 1, 'approval message');
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.fail('answerCallbackQuery', { kind: 'hang' });
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'the answer that hangs');
+    let stopped = false;
+    void shutdown(b).then(() => (stopped = true));
+    await until(() => stopped, 'the stop', 10_000);
+    expect(b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
+  }, 20_000);
+
+  it('updates it had not started on when it was stopped are left for the next start', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await b.d.waitForApproval('plan');
+    await until(() => fake.of('sendMessage').length === 1, 'approval message');
+    const sent = fake.of('sendMessage')[0]!.params;
+    fake.fail('answerCallbackQuery', { kind: 'hang' });
+    fake.press(CHAT, sent.__id, sent.text, 'nonsense'); // holds the loop
+    fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`); // in the same batch, behind it
+    await until(() => fake.of('answerCallbackQuery').length === 1, 'the answer that hangs');
+    await shutdown(b);
+    expect(b.d.seen).toEqual([]);
+    const again = await boot(fake, {}, { dbPath: b.dbPath });
+    await until(() => again.d.seen.length === 1, 'the tap after the restart');
+    expect(again.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
+  }, 20_000);
+
   it('a second tap, or a tap after the job moved on, is expired and emits nothing', async () => {
     const fake = await startFake();
     const b = await boot(fake);

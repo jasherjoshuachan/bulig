@@ -531,7 +531,8 @@ with real calls on 1 Jan 2027 (2.1.358, a signed-in account, the worker's own ar
 rule names. In recorded runs, reviews also wrote small scripts to the temp folder and ran them.
 
 - This is wanted: a review that runs the tests and tries an edge case finds faults that reading does not.
-- So the limit for a read-only stage's commands is the OS sandbox, the same as for an edit stage, not the list and not plan mode.
+- So the limit for a read-only stage's commands is the OS sandbox, not the list and not plan mode. An edit stage also denies `git push`,
+  `gh` and `curl` by name (`EDIT_DENIED_TOOLS`); a read-only stage has no such rule, and there the sandbox's network list refuses GitHub.
 - Not measured: whether such a command can write in the stage's own folder (asked to, the model declined), and the server's version.
 
 ### Where a stage's file tools may write
@@ -542,7 +543,8 @@ and a rule with no path allows that tool on every path, not only in the stage's 
 
 - **No allow rule for a file-writing tool, in either kind of stage.** The edit stage runs in `acceptEdits`, which lets these tools change
   files in the stage's folder and nowhere else; anything outside it would need a rule, and in a `-p` run a call with no rule is refused at
-  once, so the stage gets an error back and goes on (it does not wait). The read-only stage runs in `plan` and still changes nothing.
+  once, so the stage gets an error back and goes on (it does not wait). The read-only stage runs in `plan` and is offered no
+  file-writing tool; its shell commands are another matter (see "What a read-only stage may run").
 - **Deny rules inside the folder** (`EDIT_DENIED_FILES`): every file-writing tool on `.claude/**`, `.git` and `.git/**`, so the files
   that steer the stage and git itself stay out of reach if a later version stops refusing them on its own.
 - **Trust:** a repository's own `permissions.allow` rules are ignored because each run's Claude config folder is new, so the stage

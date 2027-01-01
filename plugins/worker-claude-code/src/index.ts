@@ -330,7 +330,8 @@ export const isAddressOrLocalhost = (d: string): boolean => {
  *  - allowUnsandboxedCommands false and no excludedCommands: nothing runs outside the sandbox.
  *  - failIfUnavailable: if the sandbox cannot start, Claude exits instead of running unfenced.
  *  - disableAllHooks: Claude Code hooks run outside the sandbox, so a hook in a repo's settings could reach GitHub.
- *  - autoAllowBashIfSandboxed false: the allowed-tools list still decides which commands run at all.
+ *  - autoAllowBashIfSandboxed false: being sandboxed does not approve a command by itself. In an edit stage the allowed-tools list decides
+ *    which commands run; in a read-only stage Claude Code's own safety check approves others too (ADR 0017, "What a read-only stage may run").
  */
 export function sandboxSettings(extraDomains: readonly string[] = []): Record<string, unknown> {
   const allowed = allowedDomains(extraDomains);

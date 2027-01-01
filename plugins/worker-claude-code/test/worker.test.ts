@@ -288,7 +288,7 @@ describe('the OS sandbox (layer 1)', () => {
     expect(sandbox.failIfUnavailable).toBe(true);
     expect(sandbox.allowUnsandboxedCommands).toBe(false);
     expect(sandbox.excludedCommands).toEqual([]);
-    // The tool allow list, not the sandbox, decides which commands may run at all.
+    // Being sandboxed does not approve a command by itself (ADR 0017, "What a read-only stage may run").
     expect(sandbox.autoAllowBashIfSandboxed).toBe(false);
   });
 

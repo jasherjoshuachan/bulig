@@ -327,6 +327,129 @@ describe('github config', () => {
     await expect(setup({ authorName: 'Bot' })).rejects.toThrow(/authorName and authorEmail/);
     await expect(setup({ authorEmail: 'bot@example.com' })).rejects.toThrow(/authorName and authorEmail/);
   });
+
+  describe('timing settings', () => {
+    const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+    /** Start the plugin alone and stop it again. No repository: a refusal comes before any git or gh call. */
+    const startWith = async (config: Record<string, unknown>) => {
+      const root = mkdtempSync(join(tmpdir(), 'bulig-gh-'));
+      dirs.push(root);
+      const k = createKernel({
+        dbPath: join(root, 'db.sqlite'),
+        plugins: [github],
+        enabled: ['github'],
+        grants: { github: ['git.push', 'gh.pr'] },
+        pluginConfig: { github: config },
+        logger: quiet,
+      });
+      try {
+        await k.start();
+      } finally {
+        await k.stop();
+      }
+    };
+    const LIMITS: [name: string, min: number, max: number][] = [
+      ['checksWaitMs', 0, 86_400_000],
+      ['checksGraceMs', 0, 86_400_000],
+      ['checksPollMs', 1, 3_600_000],
+      ['ghTimeoutMs', 1, 3_600_000],
+      ['tries', 1, 10],
+      ['retryDelayMs', 0, 600_000],
+    ];
+    const BAD: [value: unknown, shown: string][] = [
+      ['15m', '"15m"'],
+      ['900000', '"900000"'],
+      ['5', '"5"'],
+      ['', '""'],
+      [-1, '-1'],
+      [1.5, '1.5'],
+      [NaN, 'NaN'],
+      [Infinity, 'Infinity'],
+      [-Infinity, '-Infinity'],
+      [2_147_483_648, '2147483648'],
+      [null, 'null'],
+      [true, 'true'],
+      [[5], '[ 5 ]'],
+      [{}, '{}'],
+      [5n, '5n'],
+    ];
+    const good = Object.fromEntries(LIMITS.map(([name]) => [name, 5]));
+
+    describe.each(LIMITS)('%s', (name, min, max) => {
+      const bad: typeof BAD = [...BAD, [min - 1, String(min - 1)], [max + 1, String(max + 1)]];
+      it.each(bad)('%o stops the start, and the error names the setting', async (value, shown) => {
+        const error = new Error(`github: ${name} must be a whole number from ${min} to ${max}, not ${shown}`);
+        await expect(startWith({ [name]: value })).rejects.toThrow(error);
+        await expect(startWith({ ...good, [name]: value })).rejects.toThrow(error);
+      });
+
+      it.each([min, max, undefined])('%s starts', async (value) => {
+        await startWith({ [name]: value });
+      });
+    });
+
+    it('starts with no settings, and with every setting at its most', async () => {
+      await startWith({});
+      await startWith(Object.fromEntries(LIMITS.map(([name, , max]) => [name, max])));
+    });
+
+    it('a checksWaitMs of 0 reads the checks once and gives up when they are pending', async () => {
+      const h = await setup({ checksWaitMs: 0 });
+      const pr = await openPr(h);
+      h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+      h.fire('checks.requested', { cwd: pr.cwd, number: pr.number, headSha: pr.headSha });
+      expect((await h.waitFor('checks.failed')).payload).toMatchObject({ kind: 'pending' });
+      expect(h.calls().filter((c) => readsChecks(c)).length).toBe(1);
+    });
+
+    it('a bad value on a restart stops the start before any gh call for a job that waits for its checks; a good one then works', async () => {
+      const h = await setup({ checksPollMs: 20, checksWaitMs: 60_000 });
+      const pr = await openPr(h);
+      const ask = { cwd: pr.cwd, number: pr.number, headSha: pr.headSha };
+      h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pending' }] });
+      h.fire('checks.requested', ask);
+      await until(() => h.calls().some((c) => readsChecks(c)));
+      await h.k.stop();
+
+      const answers: string[] = [];
+      // What the pipeline does for an unfinished checks stage: it asks again once the kernel runs.
+      const asker = definePlugin({
+        manifest: {
+          name: 'asker',
+          version: '0.1.0',
+          sdk: '1',
+          description: 'asks for the checks again after a restart',
+          subscribes: ['kernel.started', 'checks.passed', 'checks.failed'],
+          emits: ['checks.requested'],
+        },
+        register(ctx) {
+          ctx.on('kernel.started', () => void ctx.emit('checks.requested', ask, h.job.id));
+          for (const t of ['checks.passed', 'checks.failed']) ctx.on(t, (e) => void answers.push(e.type));
+        },
+      });
+      const restart = (config: Record<string, unknown>) =>
+        createKernel({
+          dbPath: join(h.root, 'db.sqlite'),
+          plugins: [asker, github],
+          enabled: ['asker', 'github'],
+          grants: { github: ['git.push', 'gh.pr'] },
+          pluginConfig: { github: { ghBin: FAKE_GH, ...config } },
+          logger: quiet,
+        });
+      const before = h.calls().length;
+      const refused = restart({ checksWaitMs: '15m' });
+      await expect(refused.start()).rejects.toThrow('github: checksWaitMs must be a whole number');
+      await refused.stop();
+      expect(h.calls().length).toBe(before);
+
+      h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }] });
+      const restarted = restart({ checksPollMs: 20 });
+      await restarted.start();
+      await until(() => answers.length > 0);
+      await restarted.stop();
+      expect(answers).toEqual(['checks.passed']);
+    });
+  });
 });
 
 describe('worktree.cleanup.requested', () => {

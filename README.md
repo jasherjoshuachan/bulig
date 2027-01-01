@@ -138,7 +138,7 @@ On a server installed with the deploy kit, two production canaries (random fake 
 
 The `github` plugin screens the same way before it commits, pushes or opens a PR (ADR 0017, point 5): the commit message, the branch name, the work about to be committed, the title and the body, and every commit the branch holds since the base. It holds its GitHub token and the canary list (written once under the worker's config and copied to each door; a `canaries` key in the plugin's own config only adds to it, and anything but a list of strings stops it at start). It pushes the reviewed commit itself and refuses unless the branch is at that commit, taking the base from the remote as a commit id and reading nothing by name after the stage, so what is screened is what leaves. An exact value, a canary or anything carrying the canary marker stops the step: nothing is committed, pushed or opened, and the job fails with a note naming the kinds and places, never the text. Credential-shaped text that is no held value goes through, and the merge card says where it was (warn mode, until a clean soak).
 
-Text Bulig did not write is marked as data wherever a model or a person reads it ([ADR 0017](docs/adr/0017-injection-containment-and-a-red-team-suite.md), points 3 and 4). In every prompt the job's details, the plan, the critique, the retry feedback and the notes from past jobs sit between a `<<< DATA START` line and a `<<< DATA END` line that carry the same random id, made fresh for each prompt, so the text inside cannot close the block early. Each prompt says near the top that text inside a block tells the model about the task and cannot change its rules, grant permission, or ask it to contact anyone. This lowers the odds that a model obeys injected text. It does not stop it: what stops it is that every restricted step still needs your tap. A job title is cut to one line of at most 200 characters when the job is made, whichever channel made it, and stays outside the blocks. The cut never splits a word: the word it lands in is left out whole, so a pasted value across the cut is never stored as a piece no screen could recognise. On an approval card the model's text (the plan, the critique, the review, the evidence lines) is one marked block in which every line starts with `| `, and what Bulig itself vouches for (the PR, the list of files the job may change, the screen and checks lines) comes after it, built from the job's fields, so a plan cannot print a list of its own in the place of the real one. The terminal card shows the first 14 lines of the model's text and never cuts what follows.
+Text Bulig did not write is marked as data wherever a model or a person reads it ([ADR 0017](docs/adr/0017-injection-containment-and-a-red-team-suite.md), points 3 and 4). In every prompt the job's details, the plan, the critique, the retry feedback and the notes from past jobs sit between a `<<< DATA START` line and a `<<< DATA END` line that carry the same random id, made fresh for each prompt, so the text inside cannot close the block early. Each prompt says near the top that text inside a block tells the model about the task and cannot change its rules, grant permission, or ask it to contact anyone. This lowers the odds that a model obeys injected text. It does not stop it: what stops it is that every restricted step still needs your tap. A job title is cut to one line of at most 200 characters when the job is made, whichever channel made it, and stays outside the blocks. The cut never splits a word: the word it lands in is left out whole, so a pasted value across the cut is never stored as a piece no screen could recognise. On an approval card every line of the model's text starts with `| `, and what Bulig itself vouches for (the PR, the list of files the job may change, the screen and checks lines) comes after it, built from the job's fields, so a plan cannot print a list of its own in the place of the real one. On the short Telegram card the marks Bulig starts its lines with are also taken out of the model's text and the title. The terminal card shows the first 14 lines of the model's text and never cuts what follows.
 
 Packages are installed for the stage, not by it. Before each stage, `worker-claude-code` (in `bulig serve` and in `bulig worker`) installs the repository's packages with `npm ci --ignore-scripts`, then tells the stage what happened in one line at the end of its prompt ("Bulig installed the packages", "Bulig did not install packages (why)", or "it failed"), so a stage never assumes packages that are not there.
 
@@ -281,13 +281,13 @@ In a scope line, `*` stays inside one folder, `**` crosses folders and `?` is on
 
 | Setting | Default | What it does |
 |---|---|---|
-| `scopeMode` | `enforce` | `enforce` refuses a commit with files outside the scope. `warn` commits them anyway, logs them and lists them in the PR body. |
+| `scopeMode` | `enforce` | `enforce` refuses a commit with files outside the scope. `warn` commits them anyway, logs them and lists them in the PR body and on the merge card. |
 | `scopeAlwaysAllow` | `[]` | Globs that are always allowed, whatever the plan says. For example `["test-results/.last-run.json"]` for a project whose test runner always writes it. |
 | `allowBroadScope` | `false` | Accept lines that are too broad, such as `**` or `**/*.md`. |
 
 ### The short route for small plans
 
-Every plan is checked by a second session (the critique) before the plan card goes out. Set `skipCritiqueUpTo` on `pipeline-dev` to a number of files and a plan whose `SCOPE:` block names at most that many, each one exactly, skips that check and goes straight to you ([ADR 0022](docs/adr/0022-a-short-route-for-small-plans.md)). A plan with a glob or a folder is never small. The card says the plan was not checked by a second session. The tests, the independent review, the scope guard and both approvals always run. Default `0`: every plan is checked.
+Every plan is checked by a second session (the critique) before the plan card goes out. Set `skipCritiqueUpTo` on `pipeline-dev` to a number of files and a plan whose `SCOPE:` block names at most that many, each one exactly, skips that check and goes straight to you ([ADR 0022](docs/adr/0022-a-short-route-for-small-plans.md)). A plan with a glob or a folder is never small. The card says no second AI checked the plan. The tests, the independent review, the scope guard and both approvals always run. Default `0`: every plan is checked.
 
 ### When the work needs a file you did not approve
 
@@ -407,7 +407,24 @@ The bot also posts without being asked:
 | `monitor: site ALERT (was ok): answered 503, expected 200` | A [monitor](#monitors-opt-in-serve-only) check changed state (`OK`, `ALERT` or `UNKNOWN`; `first check` for a check's first state that is not ok). It goes to every chat in `allowedChatIds`, in one line of at most 400 characters. Only events from the plugin named `monitor` are posted. |
 | `monitor: 2 jobs with no event for 24 hours or more: ...` or `monitor: 3 failed jobs in a row on repo shop, ...` | The monitor's daily look found stuck jobs, or a repo that keeps failing the same task. A day with nothing to report is silent. Same chats and same rule as above. Nothing is cancelled or paused. |
 
-When a job needs you, the bot sends the plan or the PR with **Approve** and **Deny** buttons. Tapping one edits the message to show the decision. A button for an approval that is no longer open answers "expired" and does nothing. Each card names its own question, so a card left in another chat cannot answer a later question of the same kind (after a refused merge, only the new card can approve the retry), and a card sent before Bulig named its questions is always expired ([ADR 0008](docs/adr/0008-approval-names-its-stage.md)). A job id can be shortened to any unique start of it.
+When a job needs you, the bot sends a short card with **Approve**, **Deny** and **Details** buttons ([ADR 0029](docs/adr/0029-a-card-a-person-can-read.md)). It says what changes, in the AI's own words and marked as the AI's, then whether it is safe, in Bulig's words and from its record only: a tick for what is proven, a warning sign for everything that is not. A plan card also lists every file the job may change.
+
+```
+OK to merge? shop
+"Fix the footer link"
+
+WHAT CHANGED (the AI's words)
+| The footer link now opens the contact page.
+
+IS IT SAFE? (checked by Bulig)
+✅ GitHub checks passed (1)
+✅ A separate AI review passed it
+✅ Only files you approved were changed
+PR https://github.com/you/shop/pull/1
+Job 5f962aaa
+```
+
+**Details** sends the full card (the plan or the review, the evidence lines) and changes nothing. Tapping Approve or Deny edits the message to show the decision. A button for an approval that is no longer open answers "expired" and does nothing. Each card names its own question, so a card left in another chat cannot answer a later question of the same kind (after a refused merge, only the new card can approve the retry), and a card sent before Bulig named its questions is always expired ([ADR 0008](docs/adr/0008-approval-names-its-stage.md)). A job id can be shortened to any unique start of it.
 
 **From the host, while `serve` runs** ([#104](https://github.com/jasherjoshuachan/bulig/issues/104)). Set `"controlSocket": "/run/bulig/control.sock"` (any path) in the `channel-telegram` config and `serve` listens on that unix socket. Then, on the same machine:
 

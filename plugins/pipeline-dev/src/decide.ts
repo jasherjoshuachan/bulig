@@ -53,6 +53,8 @@ export interface StageOutput {
   outOfScope?: string[];
   /** On an edit stage that was committed in warn mode: the files that were outside the approved scope. */
   scopeWarning?: string[];
+  /** On a pr stage: what the reviewed commit changes beyond the approved scope, as the github plugin saw it before the push (ADR 0029). */
+  scopeCheck?: { outside: string[]; outsideCount: number; allowed: number };
   /** Set when a gate (gate-evidence) checked the run: a count of tool calls, the distinct ones, and the claims that had no record. */
   evidenceSummary?: string;
   evidenceLines?: string[];

@@ -723,6 +723,25 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         }
       });
 
+      /**
+       * What the reviewed commit changes, against the base it will merge into, held to the list the person approved (ADR 0029). The
+       * commit step reads only what is uncommitted, so a commit an edit stage made itself is seen here and not there. It reports and
+       * refuses nothing: the merge card shows it. Undefined when there is no list or git cannot say, so the card claims nothing.
+       */
+      const scopeReport = async (pin: GitPin, cwd: string, payload: unknown, base: string, reviewed: string) => {
+        try {
+          const rules = readScopeRules(payload, cwd);
+          const diff = await runGit(pin, ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
+          if (diff.code !== 0) return undefined;
+          const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);
+          const unlisted = diff.stdout.split('\0').filter((x) => x && !matches(x, rules.scope));
+          const outside = unlisted.filter((x) => !matches(x, rules.allow));
+          return { outside: outside.slice(0, 50), outsideCount: outside.length, allowed: unlisted.length - outside.length };
+        } catch {
+          return undefined;
+        }
+      };
+
       ctx.on('pr.requested', async (event: BuligEvent) => {
         try {
           const cwd = str(event.payload, 'cwd');
@@ -747,6 +766,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           }
           // The base is the remote's own answer, as a commit id, read now (see remoteBase). No short name is looked up after the stage.
           const base = await remoteBase(pin);
+          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, cwd, event.payload, base, reviewed);
           // The door, before the push: the branch name, the title, the body, and every commit `reviewed` holds that the base does not,
           // each by itself. Only the two commit ids go in; HEAD is not read.
           const screenNote = door(
@@ -779,7 +799,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (reused && typeof body === 'string' && body) {
             must('gh api (update the PR text)', await again(() => runGh(pin, ['api', '--method', 'PATCH', `repos/{owner}/{repo}/pulls/${Number(view.number)}`, '--raw-field', `body=${body}`, '--silent'])));
           }
-          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }) }, event.jobId);
+          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }), ...(scopeCheck && { scopeCheck }) }, event.jobId);
         } catch (err) {
           const refused = (err as { screen?: ScreenNote }).screen;
           ctx.emit('pr.failed', { error: message(err), ...(refused && { screen: refused }) }, event.jobId);

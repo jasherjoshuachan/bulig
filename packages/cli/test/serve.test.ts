@@ -122,7 +122,7 @@ function serve(w: Awaited<ReturnType<typeof world>>, plugins: Plugin[], extra: P
 }
 
 const approvalMessage = (fake: FakeTelegram, kind: string) =>
-  fake.of('sendMessage').find((c) => String(c.params.text).includes(`approval needed: ${kind}`))?.params;
+  fake.of('sendMessage').find((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${kind}:`))?.params;
 
 async function tapApprove(fake: FakeTelegram, kind: string) {
   // Several stages with real git run before a card. On a busy machine beside the whole suite that has passed the usual 5 seconds.
@@ -145,10 +145,10 @@ describe('bulig serve', () => {
 
     const texts = w.fake.texts(CHAT);
     const at = (needle: string) => texts.findIndex((t) => t.includes(needle));
-    for (const needle of ['started: Add multiply function', 'plan finished', 'approval needed: plan', 'build finished', 'test finished: PASS', 'review finished: PASS', 'PR opened: https://example.test/pull/1', 'approval needed: merge', 'PR merged (#1)', 'job done']) {
+    for (const needle of ['started: Add multiply function', 'plan finished', 'OK to start? app', 'build finished', 'test finished: PASS', 'review finished: PASS', 'PR opened: https://example.test/pull/1', 'OK to merge? app', 'PR merged (#1)', 'job done']) {
       expect(at(needle), needle).toBeGreaterThanOrEqual(0);
     }
-    expect(at('PR opened')).toBeLessThan(at('approval needed: merge'));
+    expect(at('PR opened')).toBeLessThan(at('OK to merge? app'));
     expect(at('PR merged')).toBeLessThan(at('job done'));
 
     const events = new SqliteStore(w.dbPath);

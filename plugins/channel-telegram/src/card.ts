@@ -63,7 +63,7 @@ export function vouchedLines(c: CardInput): string[] {
   if (c.kind === 'merge' && url) out.push(`PR ${url}`);
   if (c.kind === 'revert') {
     if (url) out.push(`Merged PR ${url}${sha ? ` (merge commit ${sha})` : ''}`);
-    out.push('Approve opens a revert PR. It does not merge it: you merge it on GitHub once its checks pass. Deny keeps the change.');
+    out.push(REVERT_NOTE);
   }
   // The approver sees every entry of the scope, in full, before the buttons.
   const scope = c.kind === 'plan' && Array.isArray(c.scope) ? c.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${flatLine(x, 2000)}`) : [];
@@ -116,6 +116,82 @@ export function buildPost(p: { jobShort: string; source: string; text: string },
     const part = blocks.length > 1 ? ` (${i + 1}/${blocks.length})` : '';
     return [`[${p.jobShort}] message from ${flatLine(p.source, 64)}${part}`, '', MODEL_OPEN, block, MODEL_CLOSE, ...(last && notes.length ? ['', ...notes] : [])].join('\n');
   });
+}
+
+/** What the card says in place of a stage's plain words when it wrote none. */
+export const MISSING_PLAIN = '(no plain summary: tap Details before you decide)';
+/** The line on a revert card that says what Approve does. The full card and the short one say the same. */
+const REVERT_NOTE = 'Approve opens a revert PR. It does not merge it: you merge it on GitHub once its checks pass. Deny keeps the change.';
+
+/** What the short card is built from (ADR 0029). `plain` and `safe` are the payload's fields, read without trusting their shape. */
+export interface ShortCardInput {
+  /** The job id, first 8 characters. */
+  jobShort: string;
+  kind: string;
+  /** The repo's short name, and the job's title: a person's or a drafted job's text. Empty when the job could not be read. */
+  alias: string;
+  title: string;
+  /** The model's words, one entry per stage that should have written some. Untrusted. */
+  plain?: unknown;
+  /** Bulig's own lines: what the record proves, and every warning. */
+  safe: unknown;
+  scope?: unknown;
+  url?: unknown;
+  headSha?: unknown;
+}
+
+/** The marks Bulig puts at the start of its lines, and their look-alikes. Text that is not Bulig's does not get to show one. */
+const MARKS = /(?:[\u2705\u2611\u2713\u2714\u2716\u274c\u274e\u26a0\u26d4\u2757\u2755]|\u{1f6a8}|\u{1f7e2}|\u{1f534}|\u{1f7e1})\ufe0f?/gu;
+/** Text Bulig did not write, as one line with no mark of Bulig's in it. */
+const plainLine = (s: unknown, n: number): string => (typeof s === 'string' ? flatLine(s.replace(MARKS, '?'), n) : '');
+const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+
+/** The model's section: a heading, then one quoted line for the stage and one for the second check, if there was one. */
+function wordsOf(c: ShortCardInput): string[] {
+  if (c.kind === 'revert') return [];
+  const entries = (Array.isArray(c.plain) ? c.plain : []).map(record);
+  const own = entries.find((e) => e.from !== 'critique');
+  const second = entries.find((e) => e.from === 'critique');
+  const words = (e: Record<string, unknown> | undefined) => plainLine(e?.text, 300) || MISSING_PLAIN;
+  const heading = c.kind === 'merge' ? 'WHAT CHANGED' : own?.from === 'test' ? 'WHY IT NEEDS MORE FILES' : 'WHAT IT WILL DO';
+  return ['', `${heading} (the AI's words)`, `| ${words(own)}`, ...(second ? [`| Second check: ${words(second)}`] : [])];
+}
+
+/** Every line of the short card, in order: what is asked, the model's words, then what Bulig vouches for. */
+function shortLines(c: ShortCardInput): string[] {
+  const more = Array.isArray(c.plain) && c.plain.some((e) => record(e).from === 'test');
+  const asked = c.kind === 'merge' ? 'OK to merge?' : c.kind === 'revert' ? 'OK to undo the change?' : more ? 'OK to change more files?' : 'OK to start?';
+  const alias = plainLine(c.alias, 64);
+  const title = plainLine(c.title, 200);
+  const safe = (Array.isArray(c.safe) ? c.safe : []).map(record).flatMap((s) => {
+    // Nothing but a plain `true` earns the tick. No limit on how many: a warning is never left out.
+    const text = plainLine(s.text, 300);
+    return text ? [`${s.ok === true ? '✅' : '⚠️'} ${text}`] : [];
+  });
+  const url = typeof c.url === 'string' ? flatLine(c.url, 200) : '';
+  const sha = typeof c.headSha === 'string' ? flatLine(c.headSha, 40).slice(0, 7) : '';
+  const scope = c.kind === 'plan' && Array.isArray(c.scope) ? c.scope.filter((x): x is string => typeof x === 'string' && x !== '').map((x) => `- ${plainLine(x, 2000)}`) : [];
+  return [
+    alias ? `${asked} ${alias}` : asked,
+    ...(title ? [`"${title}"`] : []),
+    ...wordsOf(c),
+    '',
+    c.kind === 'revert' ? "WHAT HAPPENED (from Bulig's record)" : 'IS IT SAFE? (checked by Bulig)',
+    ...safe,
+    ...(c.kind === 'revert' ? [REVERT_NOTE] : []),
+    ...(scope.length ? ['', 'Files this job may change:', ...scope, ''] : []),
+    ...(c.kind === 'merge' && url ? [`PR ${url}`] : []),
+    ...(c.kind === 'revert' && url ? [`Merged PR ${url}${sha ? ` (merge commit ${sha})` : ''}`] : []),
+    `Job ${c.jobShort}`,
+  ];
+}
+
+/**
+ * The short card as one or more messages. The buttons belong under the last one, as for the full card (see buildCard). Lines are only
+ * split between messages: each is far shorter than a message, so a quoted line keeps its "| ".
+ */
+export function buildShortCard(c: ShortCardInput, maxText: number): string[] {
+  return chunkLines(shortLines(c), maxText - SLACK);
 }
 
 /** Characters kept back from a message for what the last screen can add (a blanked value is marked, not removed). */

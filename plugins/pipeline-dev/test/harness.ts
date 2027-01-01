@@ -107,6 +107,8 @@ export interface GithubBehaviour {
   hangChecks?: boolean;
   /** How many checks a passing checks request reports. Default 1. */
   checksCount?: number;
+  /** What pr.opened says the reviewed commit changes beyond the approved list, as the real plugin reports it. Default nothing; null: no report. */
+  scopeCheck?: { outside: string[]; outsideCount: number; allowed: number } | null;
   /** What pr.merged carries besides the number: the merge commit and base, as the real github plugin adds them (ADR 0015). */
   merged?: { mergeSha?: string; base?: string };
 }
@@ -170,7 +172,7 @@ export function fakeGithub(sent: { type: string; payload: unknown }[], b: Github
         if (b.failPr) return ctx.emit('pr.failed', { error: b.failPr }, e.jobId);
         // The first PR has head abc1234. A second request (after a rebuild) pushes to the same PR, which then has a new head.
         const n = prs++;
-        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...((e.payload as { draft?: unknown }).draft === true && { draft: true }), ...(b.prScreen !== undefined && { screen: b.prScreen }) }, e.jobId);
+        ctx.emit('pr.opened', { url: 'https://example.test/pull/1', number: 1, headSha: n === 0 ? 'abc1234' : `abc1234-${n + 1}`, ...((e.payload as { draft?: unknown }).draft === true && { draft: true }), ...(b.prScreen !== undefined && { screen: b.prScreen }), ...(b.scopeCheck !== null && { scopeCheck: b.scopeCheck ?? { outside: [], outsideCount: 0, allowed: 0 } }) }, e.jobId);
       });
       ctx.on('checks.requested', (e) => {
         sent.push({ type: e.type, payload: e.payload });

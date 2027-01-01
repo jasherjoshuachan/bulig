@@ -7,11 +7,11 @@ import { eyesFor, parseEyes } from './eyes.ts';
 import { parsePackRepos, withoutPackJobs } from './pack-repos.ts';
 import { parseRepoInstructions, readRepoFile, wantsRepoFile } from './repo-file.ts';
 import { createRecaller, notesFor as recallNotes, parseRecallMode, parseRecallRecord, type Recaller, type RecallRecord } from './recall.ts';
-import { clipText, isDraftTitle } from '@bulig/text';
+import { clipText, isDraftTitle, parsePlain } from '@bulig/text';
 import { parseScreenNote, refusalError, screenLine, type ScreenNote } from '@bulig/secret-scan';
 
 export { decide, namedFiles, parseVerdict, type Action } from './decide.ts';
-export { PARSED_FIELDS, type LeadsTo, type ParsedField, type ParserSite } from './parsed-fields.ts';
+export { PARSED_FIELDS, DISPLAY_FIELDS, type LeadsTo, type ParsedField, type ParserSite, type DisplayField } from './parsed-fields.ts';
 export { AT_NOTE, DATA_RULE, DATA_SLOTS, LIMITS_RULE, REPO_FILE_INTRO, renderPrompt } from './prompts.ts';
 export { ARMS, armOf, experimentExists, loadExperiment, type Arm, type Experiment } from './experiments.ts';
 export { parseRepoInstructions, readRepoFile, wantsRepoFile, MAX_REPO_FILE_CHARS, REPO_FILE, type RepoInstructions, type RepoFile } from './repo-file.ts';
@@ -111,6 +111,21 @@ const shortLine = (s: string, n: number) => clipText(s.replace(/[\u0000-\u001f\u
 /** The strings in a list, as short lines: at most `max` of them, each cut at n. */
 const lines = (v: unknown, max: number, n: number): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => shortLine(x, n)) : [];
+/** The line a gate ends its list with when it found more than it names (gate-evidence and gate-promise). */
+const GATE_MORE = /^(?:Unverified|Unfulfilled promise): \.\.\. and (\d+) more\b/;
+/** The most files outside the scope a card names before it counts the rest. */
+const MAX_OUTSIDE_NAMED = 20;
+/** The github plugin's report on a PR's files, or undefined when it is not one: then nothing is claimed about them. */
+const parseScopeCheck = (v: unknown): StageOutput['scopeCheck'] => {
+  const c = (v ?? {}) as { outside?: unknown; outsideCount?: unknown; allowed?: unknown };
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+  return Array.isArray(c.outside) && count(c.outsideCount) && count(c.allowed) ? { outside: lines(c.outside, 50, 300), outsideCount: c.outsideCount, allowed: c.allowed } : undefined;
+};
+/** One line of the short card's safety list (ADR 0029). `ok` is true only for what the record proves. */
+interface SafeLine {
+  ok: boolean;
+  text: string;
+}
 /** Each register makes a recaller with its own timers; stop() clears them. */
 const recallers = new Set<Recaller>();
 
@@ -297,6 +312,44 @@ export default definePlugin({
       return parseScreenNote({ refused: false, flagged: true, kinds: [...was.kinds, ...b.kinds], fields: [...was.fields, ...b.fields] }) ?? b;
     };
     const withEvidence = (block: string, text: string) => (block ? `${block}\n\n${text}` : text);
+
+    // ----- the short card (ADR 0029) -----
+
+    /** A stage's words for a person who does not code, for the card only. Empty when it wrote none, which the card says. */
+    const plainOf = (stages: Stage[], from: string) => ({ from, text: parsePlain(textOf(stages, from)) ?? '' });
+    const proven = (text: string): SafeLine => ({ ok: true, text });
+    const warning = (text: string): SafeLine => ({ ok: false, text });
+    const NOTHING_MERGES = 'Bulig merges nothing until you approve again';
+    /** How many claims and promises the gates recorded for the latest run of each named stage. A gate lists a few and counts the rest. */
+    const unbacked = (stages: Stage[], names: string[]): number =>
+      names.reduce((sum, name) => {
+        const out = outputOf(lastOf(stages, name) ?? ({ output: null } as Stage));
+        const rows = [...(typeof out.evidenceSummary === 'string' ? (out.unverified ?? []) : []), ...(out.promises ?? [])];
+        return rows.reduce((n, row) => n + Number(GATE_MORE.exec(row)?.[1] ?? 1), sum);
+      }, 0);
+    /** That count as a warning. `where` points at the full card only when the card's text holds the lines. */
+    const unbackedLines = (stages: Stage[], names: string[], where = ' See Details.'): SafeLine[] => {
+      const n = unbacked(stages, names);
+      return n ? [warning(`${n === 1 ? '1 thing the AI said has no record behind it' : `${n} things the AI said have no record behind them`}.${where}`)] : [];
+    };
+    /**
+     * What is known about the files, from the github plugin's look at the reviewed commit before the push (everything the PR changes,
+     * a commit a stage made itself included) and from the warn-mode commits. A tick only when that look happened and found nothing.
+     */
+    const fileLines = (stages: Stage[]): SafeLine[] => {
+      const check = outputOf(lastOf(stages, 'pr') ?? ({ output: null } as Stage)).scopeCheck;
+      const warned = warnedFiles(stages);
+      const outside = [...new Set([...(check?.outside ?? []), ...warned])];
+      const total = Math.max(outside.length, check?.outsideCount ?? 0);
+      if (total) {
+        const named = outside.slice(0, MAX_OUTSIDE_NAMED).map((f) => warning(`Changed without your approval: ${f}`));
+        return total > named.length ? [...named, warning(`${total - named.length} more files were changed without your approval. The PR lists them all`)] : named;
+      }
+      if (!check) return [warning('Bulig could not check which files the PR changes')];
+      return [proven(check.allowed ? 'Only files you approved, or ones the settings always allow, were changed' : 'Only files you approved were changed')];
+    };
+    /** What is proven first, then the warnings, each in the order given. */
+    const inOrder = (safe: SafeLine[]): SafeLine[] => [...safe.filter((s) => s.ok), ...safe.filter((s) => !s.ok)];
 
     /** A merge removes the worktree itself. These jobs ended without one: failed, cancelled, or a draft that stopped at its PR (ADR 0019). */
     const endedUnmerged = (job: Pick<Job, 'status' | 'title'>): boolean => job.status === 'failed' || job.status === 'cancelled' || (job.status === 'done' && isDraftTitle(job.title));
@@ -586,6 +639,8 @@ export default definePlugin({
             const files = action.extra;
             const count = files.length === 1 ? 'one more file' : `${files.length} more files`;
             const why = lastOf(stages, 'test')?.status === 'passed' ? `The tests passed, but the test stage says the change makes ${count} wrong:` : `The work now needs ${count}:`;
+            // One line per file: a channel cuts a long line, and a cut list would hide the last file.
+            const facts = [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])];
             await announce(
               'approval.requested',
               {
@@ -594,8 +649,10 @@ export default definePlugin({
                 stageId: asked.id,
                 summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
                 scope: [...(scopeOf(stages) ?? []), ...files],
-                // One line per file: a channel cuts a long line, and a cut list would hide the last file.
-                facts: [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],
+                facts,
+                plain: [plainOf(stages, 'test')],
+                // The summary above holds no evidence lines, so the count does not point at Details.
+                safe: inOrder([proven(NOTHING_MERGES), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'], '')]),
               },
               job.id,
             );
@@ -606,15 +663,26 @@ export default definePlugin({
             // The critique goes first: a channel cuts the end of a long card, and an objection must not be what is lost.
             const checked = lastOf(stages, 'critique') !== undefined;
             const summary = withEvidence(evidenceBlock(stages, ['plan', 'critique']), `${checked ? `CRITIQUE\n${clip(textOf(stages, 'critique'), 2500)}\n\n` : ''}PLAN\n${textOf(stages, 'plan')}`);
-            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screenFacts(stages, ['plan', 'critique'])] }, job.id);
+            const screened = screenFacts(stages, ['plan', 'critique']);
+            const plain = [plainOf(stages, 'plan'), ...(checked ? [plainOf(stages, 'critique')] : [])];
+            const safe = inOrder([
+              proven(isDraftTitle(job.title) ? 'This is a draft job: Bulig opens a pull request and never merges it' : NOTHING_MERGES),
+              ...(checked ? [] : [warning('No second AI checked this plan, because the job is small')]),
+              ...unbackedLines(stages, ['plan', 'critique']),
+              ...screened.map(warning),
+            ]);
+            await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screened], plain, safe }, job.id);
             await markAsked(job.id, asked.id);
           } else if (action.which === 'revert') {
             // The url is the merged PR and headSha the merge commit: the card names what would be reverted.
             const pr = outputOf(lastOf(stages, 'pr')!);
             const merged = outputOf(lastOf(stages, 'merge')!);
+            // What decide() found broken, in Bulig's words: the host's and the site's own are in the summary.
+            const what =
+              lastOf(stages, 'live')?.status === 'failed' ? 'The live check of the site failed after the merge' : lastOf(stages, 'deploy')?.status === 'failed' ? 'The host said the deploy of the merge failed' : 'Something failed after the merge';
             await announce(
               'approval.requested',
-              { jobId: job.id, kind: 'revert', stageId: asked.id, url: pr.url, headSha: merged.mergeSha, summary: clip(revertSummary(stages), 4000) },
+              { jobId: job.id, kind: 'revert', stageId: asked.id, url: pr.url, headSha: merged.mergeSha, summary: clip(revertSummary(stages), 4000), plain: [], safe: [warning(what)] },
               job.id,
             );
             await markAsked(job.id, asked.id);
@@ -624,6 +692,14 @@ export default definePlugin({
             const checks = outputOf(lastOf(stages, 'checks') ?? ({ output: null } as Stage));
             const count = typeof checks.count === 'number' ? checks.count : undefined;
             const checked = count === undefined ? '' : count === 0 ? 'Checks: none on the PR (allowNoChecks is on).' : `Checks: ${count} passed.`;
+            const warnings = [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])];
+            const safe = inOrder([
+              ...(count === undefined ? [] : [count === 0 ? warning('GitHub ran no checks on this PR, so nothing was tested there') : proven(`GitHub checks passed (${count})`)]),
+              ...(lastOf(stages, 'review')?.status === 'passed' ? [proven('A separate AI review passed it')] : []),
+              ...fileLines(stages),
+              ...warnings.map(warning),
+              ...unbackedLines(stages, ['build', 'test', 'docs', 'review', 'pr']),
+            ]);
             await announce(
               'approval.requested',
               {
@@ -634,7 +710,9 @@ export default definePlugin({
                 headSha: pr.headSha,
                 // Model text only: the evidence lines and the review. What Bulig says itself is in `facts`.
                 summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test', 'docs', 'review', 'pr']), `REVIEW\n${review}`), 4000),
-                facts: [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(checked ? [checked] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])],
+                facts: [...(action.renewed ? [warnings[0]!] : []), ...(checked ? [checked] : []), ...warnings.slice(action.renewed ? 1 : 0)],
+                plain: [plainOf(stages, 'review')],
+                safe,
               },
               job.id,
             );
@@ -656,7 +734,8 @@ export default definePlugin({
             `Opened by Bulig, job ${job.id}.`,
           ].join('\n\n');
           // expectSha is the commit the reviewer saw. The github plugin opens the PR only if HEAD is exactly that.
-          await announceStage(opened, 'pr.requested', { cwd: String(wt.cwd), branch: String(wt.branch), title: job.title, body, expectSha: String(reviewed.sha) }, job.id);
+          // The scope goes along so the github plugin can say what the PR changes beyond it (ADR 0029). It reports that, and refuses nothing.
+          await announceStage(opened, 'pr.requested', { cwd: String(wt.cwd), branch: String(wt.branch), title: job.title, body, expectSha: String(reviewed.sha), scope: scopeOf(stages) ?? [], scopeAllow, allowBroadScope: allowBroad }, job.id);
           return;
         }
         case 'handover': {
@@ -1116,10 +1195,11 @@ export default definePlugin({
       return guard(e.jobId, async () => {
         const s = e.jobId && (await runningStage(e.jobId, 'pr') ?? await runningStage(e.jobId, 'handover'));
         if (!e.jobId || !s) return;
-        const p = e.payload as { url: string; number: number; headSha: string; screen?: unknown };
+        const p = e.payload as { url: string; number: number; headSha: string; screen?: unknown; scopeCheck?: unknown };
+        const scopeCheck = parseScopeCheck(p.scopeCheck);
         // The github door's note: shape-only hits in the branch, title or body that went out. It shows on the merge card.
         const door = parseScreenNote(p.screen);
-        await finish(s, 'passed', { url: p.url, number: p.number, headSha: p.headSha, ...(door?.flagged && { screen: door }) });
+        await finish(s, 'passed', { url: p.url, number: p.number, headSha: p.headSha, ...(door?.flagged && { screen: door }), ...(scopeCheck && { scopeCheck }) });
         await advance(e.jobId);
       });
     });

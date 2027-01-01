@@ -60,8 +60,10 @@ describe('/cancel and /retry with the real pipeline', () => {
     r.fake.say(CHAT, '/dev app Add a thing\nDo it well');
     await until(async () => (await r.k.jobs.list()).length === 1, 'job');
     const old = (await r.k.jobs.list())[0]!;
-    await until(() => r.fake.texts(CHAT).some((t) => t.includes('approval needed: plan')), 'plan card', 15000);
-    const oldCard = r.fake.of('sendMessage').find((c) => String(c.params.text).includes('approval needed: plan'))!;
+    /** Plan cards, told by their buttons. */
+    const planCards = () => r.fake.of('sendMessage').filter((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(':plan:'));
+    await until(() => planCards().length === 1, 'plan card', 15000);
+    const oldCard = planCards()[0]!;
     r.fake.press(CHAT, 1, 'card', (oldCard.params.reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard[0]![0]!.callback_data);
     await until(async () => (await r.k.jobs.get(old.id))!.status === 'failed', 'the job to fail', 15000);
     const oldStages = (await r.k.jobs.stages(old.id)).map((s) => `${s.name}:${s.status}`);
@@ -76,8 +78,8 @@ describe('/cancel and /retry with the real pipeline', () => {
     expect(freshStages.some((s) => s.startsWith('build') || s === 'approve-plan:passed')).toBe(false);
     expect({ repo: fresh.repo, title: fresh.title, body: fresh.body }).toEqual({ repo: old.repo, title: old.title, body: old.body });
     // A second plan card exists, with buttons for the NEW job id only.
-    await until(() => r.fake.of('sendMessage').filter((c) => String(c.params.text).includes('approval needed: plan')).length === 2, 'second plan card', 15000);
-    const card = r.fake.of('sendMessage').filter((c) => String(c.params.text).includes('approval needed: plan'))[1]!;
+    await until(() => planCards().length === 2, 'second plan card', 15000);
+    const card = planCards()[1]!;
     expect(JSON.stringify(card.params.reply_markup)).toContain(`ap:${fresh.id}:plan`);
     expect(JSON.stringify(card.params.reply_markup)).not.toContain(old.id);
     // The old job stays failed and its record is untouched.

@@ -18,6 +18,8 @@ Keep it under 400 words, and under 150 when the change is small and the task is 
 
 Your reply is the plan. Write all of it, the scope block included, in the reply text itself. Nothing else is read: not a plan file, not any other file. Do not write a plan file, and do not wait for ExitPlanMode or for approval inside this session; the plan is approved after your reply.
 
+Before the scope block, write one line on its own that starts with `PLAIN:`. The person who approves the job reads it, and they do not write code. In at most 300 characters, say what will change and what someone using it will notice. Use everyday words: no file names, no code, no names of tools. Write about the change, not about yourself.
+
 End the plan with a scope block. It is how the person approving this plan sees which files the job may touch, and the commit step refuses any file that is not listed. Write the line `SCOPE:` and then one path or glob per line, nothing else on the line. A `- ` in front of each path is optional. Put the block in your reply itself, not in a plan file or any other file. For example:
 
 SCOPE:

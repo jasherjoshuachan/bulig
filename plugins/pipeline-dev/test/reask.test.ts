@@ -288,7 +288,7 @@ describe('re-asking through Telegram', () => {
     const cards = () =>
       fake
         .of('sendMessage')
-        .filter((c) => String(c.params.text).includes('approval needed: plan') && c.params.reply_markup)
+        .filter((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(':plan:'))
         .map((c) => ({ id: c.params.__id as number, text: String(c.params.text), approve: (c.params.reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard[0]![0]!.callback_data }));
 
     const k1 = await start();

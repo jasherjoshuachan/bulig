@@ -585,6 +585,41 @@ describe('pr.requested', () => {
     expect(create.args).toEqual(expect.arrayContaining(['--title', 'Add new.txt', '--head', 'bulig/x-1']));
   });
 
+  it('reports what the reviewed commit changes beyond the approved list, a commit the stage made itself included (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-7' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    // An edit stage can run git commit, so these never pass the commit step's check, which reads only what is uncommitted.
+    mkdirSync(join(cwd, 'kept'));
+    writeFileSync(join(cwd, 'kept', 'result.log'), 'x\n');
+    writeFileSync(join(cwd, 'hidden.sh'), 'x\n');
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    h.fire('commit.requested', { cwd, message: 'Add new.txt', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    // The base moves on after the branch was cut: its files are not the job's.
+    writeFileSync(join(h.repo, 'later.md'), 'y\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'later on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-7', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT, scopeAllow: ['kept/**'] });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['hidden.sh'], outsideCount: 1, allowed: 1 } });
+  });
+
+  it('opens the PR with no report when the request carries no list, or one it cannot read', async () => {
+    for (const extra of [{}, { scope: [] }, { scope: ['/etc/passwd'] }]) {
+      const h = await setup();
+      h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-1' });
+      const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+      writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+      h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+      const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-1', title: 'T', body: '', expectSha: sha, ...extra });
+      expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+    }
+  });
+
   it('opens a draft when asked, and a normal PR where the repository has no drafts (ADR 0023)', async () => {
     for (const noDrafts of [false, true]) {
       const h = await setup();

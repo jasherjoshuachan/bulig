@@ -264,6 +264,54 @@ describe('loops and failures', () => {
     expect((await r.k.jobs.get(job.id))!.status).toBe('failed');
   });
 
+  it.each([
+    ['four', '"four"'],
+    ['4', '"4"'],
+    ['', '""'],
+    [0, '0'],
+    [-1, '-1'],
+    [1.5, '1.5'],
+    [NaN, 'NaN'],
+    [Infinity, 'Infinity'],
+    [null, 'null'],
+    [true, 'true'],
+    [[4], '[4]'],
+  ])('a maxBuildAttempts of %j (%s) stops the start', async (bad, shown) => {
+    const start = async () => rig({}, {}, { maxBuildAttempts: bad }).k.start();
+    await expect(start()).rejects.toThrow(`maxBuildAttempts must be a whole number, 1 or more, not ${shown}`);
+  });
+
+  it.each([1, 4])('a maxBuildAttempts of %i starts, and a job that keeps failing ends after that many builds', async (max) => {
+    const r = rig({ test: FAIL('nope') }, {}, { maxBuildAttempts: max });
+    await r.k.start();
+    await settle(r.k);
+    const job = await jobOf(r.k);
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    expect(r.worker.filter((s) => s.stage === 'build')).toHaveLength(max);
+    expect((await r.k.jobs.get(job.id))!.status).toBe('failed');
+  });
+
+  it('a bad maxBuildAttempts on a restart stops the start before an unfinished job is built again', async () => {
+    const db = newDb();
+    const first = rig({ build: () => 'hang' }, {}, {}, db);
+    await first.k.start();
+    await settle(first.k);
+    const job = await jobOf(first.k);
+    await settle(first.k);
+    first.human.grant(job.id, 'plan');
+    await settle(first.k);
+    expect((await first.k.jobs.stages(job.id)).at(-1)).toMatchObject({ name: 'build', status: 'running' });
+    await first.k.stop();
+
+    const second = rig({ test: FAIL('nope') }, {}, { maxBuildAttempts: 'four' }, db);
+    await expect(second.k.start()).rejects.toThrow('maxBuildAttempts must be a whole number');
+    await settle(second.k);
+    expect(second.worker).toEqual([]);
+    expect(second.github).toEqual([]);
+  });
+
   it('a review with no verdict line counts as a fail', async () => {
     const r = rig({ review: ['Seems fine to me.', PASS] });
     await r.k.start();

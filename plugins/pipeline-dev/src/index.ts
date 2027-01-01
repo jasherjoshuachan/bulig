@@ -22,7 +22,7 @@ export { NOTES_HEADER, RECALL_TIMEOUT_MS, notesBlock, parseItems, parseRecallMod
 export interface PipelineConfig {
   /** `strong` plans, checks the plan and reviews; `standard` tests and writes docs; `build` builds, and is `standard` when not set. */
   models?: { strong?: string; standard?: string; build?: string };
-  /** Most times the build stage may run for one job. Default 2. */
+  /** Most times the build stage may run for one job: a whole number, 1 or more. Anything else stops the start. Default 2. */
   maxBuildAttempts?: number;
   /**
    * The short route: a plan whose scope names at most this many files, each one exactly (no glob), goes to the person without the
@@ -190,7 +190,10 @@ export default definePlugin({
     const strong = cfg.models?.strong ?? 'opus';
     const standard = cfg.models?.standard ?? 'sonnet';
     const builder = cfg.models?.build ?? standard;
-    const maxBuilds = cfg.maxBuildAttempts ?? 2;
+    // Only a missing setting gets the default. Anything else that is no count, null too, would leave the build loop without the limit that was meant.
+    const maxBuilds = cfg.maxBuildAttempts === undefined ? 2 : cfg.maxBuildAttempts;
+    // String() for a number: JSON would show NaN and Infinity as null.
+    if (!Number.isInteger(maxBuilds) || maxBuilds < 1) throw new Error(`pipeline-dev: maxBuildAttempts must be a whole number, 1 or more, not ${typeof maxBuilds === 'number' ? String(maxBuilds) : JSON.stringify(maxBuilds)}`);
     const skipCritiqueUpTo = cfg.skipCritiqueUpTo ?? 0;
     if (!Number.isInteger(skipCritiqueUpTo) || skipCritiqueUpTo < 0) throw new Error(`pipeline-dev: skipCritiqueUpTo must be a whole number, 0 or more, not ${JSON.stringify(skipCritiqueUpTo)}`);
     const limitsFromBuild = cfg.limitsFromBuild ?? 0;

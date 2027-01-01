@@ -66,4 +66,8 @@ Two more things came out of the same jobs:
   which the worker already allows.
 - A stage that pipes its tests into `tail`, with `pipefail` or without, now gets "the only test run this turn failed" or "no record of
   a test run". The prompts say to run checks without a pipe.
+- *1 Jan 2027:* the review prompt never had that rule, so reviews kept piping `npm test` into `tail` and their "all tests pass" was
+  rightly marked. It has the rule now.
+- *1 Jan 2027:* "I deleted my log file" is still marked, and it is a false warning. Four versions of a rule for it were tried in PR #216
+  and dropped: each let some sentence or command hide a real edit. In `warn` the false mark costs a line on a card.
 - The joined `git diff` (1 warning) is left for a later decision.

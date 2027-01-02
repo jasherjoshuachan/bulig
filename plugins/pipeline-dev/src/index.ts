@@ -615,7 +615,8 @@ export default definePlugin({
                 jobId: job.id,
                 kind: 'plan',
                 stageId: asked.id,
-                summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
+                // The evidence goes first, as on the other cards: a long card is cut at its end.
+                summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test']), `WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`), 4000),
                 scope: [...(scopeOf(stages) ?? []), ...files],
                 // One line per file: a channel cuts a long line, and a cut list would hide the last file.
                 facts: [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])],

@@ -186,6 +186,10 @@ describe('buildArgs', () => {
     expect(READONLY_TOOLS.some((t) => t.includes('playwright'))).toBe(false);
   });
 
+  it('a read-only stage may install from the pnpm lockfile, and by no other form', () => {
+    expect(READONLY_TOOLS.filter((t) => /pnpm|npm|node|install/.test(t))).toEqual(['Bash(pnpm install --frozen-lockfile)']);
+  });
+
   it('edit stages deny push, gh and curl outright', () => {
     const args = buildArgs({ stage: 'build', prompt: 'p', model: 'sonnet', mode: 'edit', cwd: '/x' });
     expect(EDIT_DENIED_TOOLS.filter((t) => t.startsWith('Bash('))).toEqual(['Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)']);

@@ -529,7 +529,8 @@ code is trusted code in the kernel's process (ADR 0003); the suite attacks throu
 
 ### What a read-only stage may run
 
-`READONLY_TOOLS` names five Bash commands (`git status`, `git diff`, `git log`, `git show`, `ls`). It does not stop the others. Measured
+`READONLY_TOOLS` names six Bash commands (`git status`, `git diff`, `git log`, `git show`, `ls` and, since 3 Jan 2027, exactly
+`pnpm install --frozen-lockfile`). It does not stop the others. Measured
 with real calls on 1 Jan 2027 (2.1.358, a signed-in account, the worker's own arguments): `npm test`, `npm test 2>&1 | tail -5` and
 `node --test` all ran in a read-only stage, on Opus and on Sonnet. In plan mode Claude Code's own safety check decides about a command no
 rule names. In recorded runs, reviews also wrote small scripts to the temp folder and ran them.
@@ -537,7 +538,19 @@ rule names. In recorded runs, reviews also wrote small scripts to the temp folde
 - This is wanted: a review that runs the tests and tries an edge case finds faults that reading does not.
 - So the limit for a read-only stage's commands is the OS sandbox, not the list and not plan mode. An edit stage also denies `git push`,
   `gh` and `curl` by name (`EDIT_DENIED_TOOLS`); a read-only stage has no such rule, and there the sandbox's network list refuses GitHub.
-- Not measured: whether such a command can write in the stage's own folder (asked to, the model declined), and the server's version.
+- **The pnpm install is there so a review can run the tests.** The worker installs npm repositories only, so in a pnpm one the review had
+  no packages, and in eight recorded jobs it never ran a test. The install runs in the stage and not in the worker because its build
+  scripts then run inside the sandbox, with the package registry and the hosts in `allowDomains` as the only way out. It follows the lockfile and takes no other option.
+  Every read-only stage gets the rule; only the review is asked to use it.
+- **Measured on 3 Jan 2027** with one finished job's commit, on a Mac with 2.1.358 and the 20 minute limit. Told only to run the checks, the
+  review started the whole suite and was stopped with no verdict. Told to run what covers the change and keep time, it gave its verdict in
+  about 10 minutes, after the type check and the test files around the change. Checks that open a local port or a unix socket cannot run in
+  the sandbox, and it said so. The plain install could not write its build caches; it ran it again with them in the temp folder.
+  With pnpm 12.21.0 and a project in the temp folder no form of it worked; the review said so and judged by reading. Sonnet did not try the
+  install at all in one run, so this counts on the default Opus reviewer.
+- So such a command can write in the stage's own folder: on 3 Jan 2027 the install did, on a Mac with 2.1.358. What a review leaves there
+  does not reach the merge, which takes the commit, but a file git does not ignore stops the pull request where the review ran in the
+  job's own folder, so the review is told to delete it. Not measured: the server.
 
 ### Where a stage's file tools may write
 

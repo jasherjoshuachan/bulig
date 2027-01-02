@@ -685,7 +685,8 @@ export default definePlugin({
                 jobId: job.id,
                 kind: 'plan',
                 stageId: asked.id,
-                summary: clip(`WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`, 4000),
+                // The evidence goes first, as on the other cards: a long card is cut at its end.
+                summary: clip(withEvidence(evidenceBlock(stages, ['build', 'test']), `WHY MORE FILES (from the test stage)\n${textOf(stages, 'test')}`), 4000),
                 scope: [...(scopeOf(stages) ?? []), ...files],
                 facts,
                 plain: [plainOf(stages, 'test')],

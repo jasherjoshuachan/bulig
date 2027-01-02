@@ -75,7 +75,7 @@ export function progressText(c: ProgressInput): string {
     lines.push(merged ? 'Finished: the change is merged.' : draft ? 'Finished: the draft PR is ready, and merging it is up to you.' : 'Finished.');
     if (c.eyes) lines.push(c.eyes);
   } else if (c.status === 'failed') lines.push('Stopped: the job failed. The reason is in a message of its own.');
-  else if (c.status === 'cancelled') lines.push('Stopped: cancelled.');
+  else if (c.status === 'cancelled') lines.push(merged ? 'Stopped: cancelled, but the change was already merged.' : 'Stopped: cancelled.');
   else {
     const open = live.findLast((s) => s.status === 'running');
     const tries = !open || open.name === 'reset' || open.name.startsWith('approve-') ? 1 : times(open.name);

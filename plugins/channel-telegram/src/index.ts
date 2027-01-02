@@ -244,7 +244,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
-  'Each job has one silent message here that keeps itself up to date. You get a new message only when a job failed or needs you.',
+  'Each job has one silent message here that keeps itself up to date. A new message about a job comes only when it failed or needs you.',
   'Details under a card shows the technical text.',
 ].join('\n');
 
@@ -616,6 +616,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const to = e.type === 'job.status' ? (e.payload as { to?: string } | null)?.to : undefined;
           if (e.jobId && to === 'done') return sayIfDraft(e.jobId);
           if (e.jobId && to === 'failed') return awaitReason(e.jobId);
+          if (e.jobId && (e.type === 'pr.merged' || e.type === 'merge.failed')) return sayIfCancelled(e.jobId, e.type === 'pr.merged', blankAll(e.payload, e.jobId));
           const line = newsLine({ ...e, payload: blankAll(e.payload, e.jobId) });
           if (e.jobId && line && e.type === 'pipeline.failed') return tellFailure(e.jobId, line);
           if (line) sayJob(e.jobId, line);
@@ -759,6 +760,16 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
       }
 
+      /** A merge that was already under way when the person cancelled the job: nothing else would say how it came out. */
+      function sayIfCancelled(jobId: string, merged: boolean, payload: unknown): void {
+        later(async () => {
+          if ((await ctx.jobs.get(jobId))?.status !== 'cancelled') return;
+          const p = (payload ?? {}) as Record<string, unknown>;
+          const what = merged ? `its PR${p.number !== undefined ? ` (#${one(p.number, 20)})` : ''} was merged all the same: the merge had already begun. The change is on the base branch` : `the merge that had already begun failed: ${one(p.reason, 400)}`;
+          sayJob(jobId, `[${short(jobId)}] the job was cancelled, but ${what}`);
+        });
+      }
+
       /**
        * A job is marked failed first, and the event with the reason follows. That event can be lost, and a pack's plugin may send none
        * (ADR 0021). A failure is never silent, so when no reason comes it is told with what the record has.
@@ -773,6 +784,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       /** The reason of each failure that has not been told yet. Lost on a restart: then the record has to do. */
       const failureLines = new Map<string, string>();
+      /** Failures told in this run, for when the mark cannot be written: saving it is tried again, telling it is not. */
+      const toldNow = new Set<string>();
       /** Tell a failure, with a sound, once. What makes it once is a mark on record, written after a chat has it, so a lost one is told later. */
       function tellFailure(jobId: string, line?: string): void {
         clearTimeout(reasonWaits.get(jobId));
@@ -783,8 +796,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const record = await ctx.state.get<ProgressRecord>(progressKey(jobId));
           if (!record?.told) {
             const text = shown(failureLines.get(jobId) ?? (await failureOnRecord(jobId)), jobId);
-            let reached = false;
-            for (const chat_id of await targets(jobId)) {
+            let reached = toldNow.has(jobId);
+            for (const chat_id of reached ? [] : await targets(jobId)) {
               try {
                 await api.call('sendMessage', { chat_id, text });
                 reached = true;
@@ -793,9 +806,11 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
               }
             }
             if (!reached) return;
+            toldNow.add(jobId);
             await ctx.state.set(progressKey(jobId), { messages: {}, ended: false, ...record, told: true } satisfies ProgressRecord);
           }
           failureLines.delete(jobId);
+          toldNow.delete(jobId);
           if (record?.ended) unsettled.delete(jobId);
         });
       }

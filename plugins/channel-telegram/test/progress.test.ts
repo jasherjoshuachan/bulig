@@ -282,4 +282,24 @@ describe('the progress message in the chat', () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(fake.of('sendMessage')).toHaveLength(calls);
   });
+
+  it('says so, with a sound, when a job was cancelled and its PR was merged all the same', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await running(b);
+    const tag = `[${job.id.slice(0, 8)}]`;
+    b.d.ctx.emit('pr.merged', { number: 7 }, job.id); // a merge in a job that goes on is no news
+    await shows(fake, 'Now: working');
+    await new Promise((r) => setTimeout(r, 100));
+    await b.d.ctx.jobs.setStatus(job.id, 'cancelled');
+    await shows(fake, 'Stopped: cancelled.');
+    b.d.ctx.emit('pr.merged', { number: 7 }, job.id);
+    b.d.ctx.emit('merge.failed', { reason: 'merged at a different commit' }, job.id);
+    await until(() => fake.texts().length === 2, 'both lines');
+    expect(fake.texts()).toEqual([
+      `${tag} the job was cancelled, but its PR (#7) was merged all the same: the merge had already begun. The change is on the base branch`,
+      `${tag} the job was cancelled, but the merge that had already begun failed: merged at a different commit`,
+    ]);
+    expect(body([st('merge')], { status: 'cancelled' })).toEqual(['Stopped: cancelled, but the change was already merged.']);
+  });
 });

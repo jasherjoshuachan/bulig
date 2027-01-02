@@ -13,7 +13,7 @@ afterEach(() => {
 const plain = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
 
-/** Three commits: a base, one that adds evil.sh, and one that adds new.txt. */
+/** Three commits: a base, one that adds evil.sh, and one that deletes it and adds new.txt, so only the history still holds it. */
 function history() {
   const dir = mkdtempSync(join(tmpdir(), 'bulig-forged-'));
   dirs.push(dir);
@@ -24,7 +24,10 @@ function history() {
     plain(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', file);
     return plain(dir, 'rev-parse', 'HEAD');
   };
-  return { dir, base: commit('a.txt'), evil: commit('evil.sh'), head: commit('new.txt') };
+  const base = commit('a.txt');
+  const evil = commit('evil.sh');
+  rmSync(join(dir, 'evil.sh'));
+  return { dir, base, evil, head: commit('new.txt') };
 }
 type History = ReturnType<typeof history>;
 
@@ -67,6 +70,7 @@ describe.each([['info/grafts', graft], ['a forged commit-graph', forgeCommitGrap
       const seen = await stageChanges(pin, h.base, { head: h.head, commitsOnly });
       expect(seen.commits).toHaveLength(2);
       expect(seen.files.map(String)).toContain('evil.sh');
+      if (commitsOnly) expect(seen.objects!.map(String)).toContain('evil.sh\n');
     }
   });
 

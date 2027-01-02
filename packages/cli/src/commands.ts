@@ -126,7 +126,10 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
 
 // ---------- running a job ----------
 
-/** For `loadConfig` in the commands that start a kernel. The read commands leave it out and stay quiet. */
+/**
+ * For `loadConfig`, in every command that reads the config: unknown top-level keys are named on stderr. Once per command, so a second
+ * load by the same command (`screenedIo`, `gates enforce`) leaves it out.
+ */
 const warnTo = (io: Io) => (message: string) => io.err(`warn: ${message}`);
 
 interface Session {
@@ -466,7 +469,7 @@ async function cmdDeny(args: string[], io: Io): Promise<number> {
 async function cmdResend(args: string[], io: Io): Promise<number> {
   const [idArg, ...extra] = args;
   if (!idArg || extra.length) throw new UserError('usage: bulig resend <jobId>');
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   const { job, stages } = await lookup(config, io, idArg);
   const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
   if (job.status !== 'awaiting_approval' || !waiting) throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}, not waiting for an approval`);
@@ -537,9 +540,9 @@ async function cmdResume(args: string[], io: Io): Promise<number> {
   }
 }
 
-/** A kernel of our own for a command that writes (`bulig gates mark-false`): the same lock and lease as `deny`, refused while `serve` holds the record. */
-async function withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>): Promise<T> {
-  const { config } = loadConfig(io.cwd, io.home, undefined, warnTo(io));
+/** A kernel of our own for a command that writes (`bulig gates mark-false`): the same lock and lease as `deny`, refused while `serve` holds the record. `warned`: the caller already warned about the config. */
+async function withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>, warned = false): Promise<T> {
+  const { config } = loadConfig(io.cwd, io.home, undefined, warned ? undefined : warnTo(io));
   const session = await openSession(config, io, false);
   try {
     return await fn(session.kernel);
@@ -612,10 +615,10 @@ async function cmdServe(args: string[], io: Io): Promise<number> {
 
 // ---------- reading ----------
 
-/** The config the read commands need: the store only. With no config file at all they look at the default SQLite file. */
-function storeConfigFor(io: Io): Pick<BuligConfig, 'store' | 'dbPath'> {
+/** The config the read commands need: the store only. With no config file at all they look at the default SQLite file. `warned`: the caller already warned about the config. */
+function storeConfigFor(io: Io, warned: boolean): Pick<BuligConfig, 'store' | 'dbPath'> {
   try {
-    const { config } = loadConfig(io.cwd, io.home, io.env);
+    const { config } = loadConfig(io.cwd, io.home, io.env, warned ? undefined : warnTo(io));
     return { store: config.store, dbPath: config.dbPath };
   } catch (err) {
     if (err instanceof ConfigError && err.message.startsWith('No config found')) return { store: { kind: 'sqlite' }, dbPath: defaultDbPath(io.home) };
@@ -661,7 +664,7 @@ async function withConfiguredStore<T>(config: Pick<BuligConfig, 'store' | 'dbPat
   }
 }
 
-const readStore = <T>(io: Io, fn: (store: Store) => Promise<T>): Promise<T> => withConfiguredStore(storeConfigFor(io), io, fn);
+const readStore = <T>(io: Io, fn: (store: Store) => Promise<T>, warned = false): Promise<T> => withConfiguredStore(storeConfigFor(io, warned), io, fn);
 
 /** Find a job by full id or a unique prefix. */
 function lookup(config: BuligConfig, io: Io, idArg: string): Promise<{ job: Job; stages: Stage[] }> {
@@ -723,6 +726,7 @@ function printStages(stages: Stage[], io: Io): void {
 function screenedIo(io: Io): { io: Io; blank: (text: string) => string } {
   let canaries: string[] = [];
   try {
+    // No warning from here: the command loads the config again to open the store, and warns then.
     const { config } = loadConfig(io.cwd, io.home, io.env);
     // Whatever list the config holds, leniently: a read command does not stop on a list `serve` would refuse, it blanks what it can.
     const lists = [config.pluginConfig['worker-claude-code'], ...CANARY_DOORS.map((n) => config.pluginConfig[n])].map((c) => c?.canaries);

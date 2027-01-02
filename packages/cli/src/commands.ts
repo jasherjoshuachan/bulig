@@ -126,6 +126,9 @@ export async function runCli(argv: string[], io: Io): Promise<number> {
 
 // ---------- running a job ----------
 
+/** For `loadConfig` in the commands that start a kernel. The read commands leave it out and stay quiet. */
+const warnTo = (io: Io) => (message: string) => io.err(`warn: ${message}`);
+
 interface Session {
   kernel: Kernel;
   channel: CliChannel;
@@ -397,7 +400,7 @@ async function cmdRun(args: string[], io: Io): Promise<number> {
   if (!values.repo || !values.title) throw new UserError('run needs --repo <path> and --title <text>');
   const repo = resolve(io.cwd, values.repo);
   if (!existsSync(resolve(repo, '.git'))) throw new UserError(`${repo} is not a git repository`);
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   assertNotPackRepo(config, io, repo, 'run');
   assertOneOffHasWorker(config, 'run');
 
@@ -414,7 +417,7 @@ async function cmdRun(args: string[], io: Io): Promise<number> {
 async function cmdApprove(args: string[], io: Io): Promise<number> {
   const [idArg, kind, stageArg, ...extra] = args;
   if (!idArg || (kind !== 'plan' && kind !== 'merge' && kind !== 'revert') || extra.length) throw new UserError('usage: bulig approve <jobId> <plan|merge|revert> <stageId>');
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   assertCliMayAnswer(config, 'approve');
   assertOneOffHasWorker(config, 'approve');
   const { job, stages } = await lookup(config, io, idArg);
@@ -440,7 +443,7 @@ async function cmdApprove(args: string[], io: Io): Promise<number> {
 async function cmdDeny(args: string[], io: Io): Promise<number> {
   const [idArg, stageArg, ...extra] = args;
   if (!idArg || extra.length) throw new UserError('usage: bulig deny <jobId> <stageId>');
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   const { job, stages } = await lookup(config, io, idArg);
   const waiting = stages.find((s) => s.name.startsWith('approve-') && s.status === 'running');
   if (job.status !== 'awaiting_approval' || !waiting) throw new UserError(`job ${job.id} is ${job.status.replace('_', ' ')}, not waiting for an approval`);
@@ -521,7 +524,7 @@ function checkStage(jobId: string, waiting: { id: string; name: string }, stageA
 async function cmdResume(args: string[], io: Io): Promise<number> {
   const [idArg, ...extra] = args;
   if (!idArg || extra.length) throw new UserError('usage: bulig resume <jobId>');
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   assertOneOffHasWorker(config, 'resume');
   const { job } = await lookup(config, io, idArg);
   assertNotPackRepo(config, io, job.repo, 'resume');
@@ -536,7 +539,7 @@ async function cmdResume(args: string[], io: Io): Promise<number> {
 
 /** A kernel of our own for a command that writes (`bulig gates mark-false`): the same lock and lease as `deny`, refused while `serve` holds the record. */
 async function withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>): Promise<T> {
-  const { config } = loadConfig(io.cwd, io.home);
+  const { config } = loadConfig(io.cwd, io.home, undefined, warnTo(io));
   const session = await openSession(config, io, false);
   try {
     return await fn(session.kernel);
@@ -551,7 +554,7 @@ async function withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>): Promis
  */
 async function cmdServe(args: string[], io: Io): Promise<number> {
   if (args.length) throw new UserError('usage: bulig serve');
-  const { config } = loadConfig(io.cwd, io.home, io.env);
+  const { config } = loadConfig(io.cwd, io.home, io.env, warnTo(io));
   if (!config.enabled.includes('channel-telegram') && !config.enabled.includes('channel-cli')) {
     throw new UserError('serve needs a channel. Enable "channel-telegram" in the config.');
   }

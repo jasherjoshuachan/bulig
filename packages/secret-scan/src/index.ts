@@ -166,13 +166,35 @@ export function findSecrets(text: string): SecretKind[] {
 }
 
 /**
- * `findSecrets` for text that replaces older text: the returned function gives the kinds in its text whose exact match (a name and its
- * value together, for a rule that reads both) is in none of `old`. Like findSecrets it gives kinds only.
+ * The places in `text` where `rule` matches, each as the whole lines it is on. A match alone can be the start of a secret only (a value is
+ * read up to a comma, a private key is known by its header), so a private key runs on to its END line, or to the end of the text when it
+ * has none. Linear: a match inside the last place found is that place again, so no line is read twice.
+ */
+function places({ kind, re, ok }: Rule, text: string): string[] {
+  const out: string[] = [];
+  let end = -1;
+  for (const m of text.matchAll(re)) {
+    if (ok && !ok(m[1] ?? m[0])) continue;
+    let last = m.index + m[0].length;
+    if (last <= end) continue;
+    if (kind === 'private-key') {
+      last = text.indexOf('-----END ', last);
+      if (last === -1) last = text.length;
+    }
+    const nl = text.indexOf('\n', last);
+    end = nl === -1 ? text.length : nl;
+    out.push(text.slice(text.lastIndexOf('\n', m.index) + 1, end));
+  }
+  return out;
+}
+
+/**
+ * `findSecrets` for text that replaces older text: the returned function gives the kinds found on lines that are in none of `old`. The
+ * whole lines must be the same, so an old name with a new value, and a value with a new end, are new. Like findSecrets it gives kinds only.
  */
 export function newSecretsFinder(old: readonly string[]): (text: string) => SecretKind[] {
-  const matches = ({ re, ok }: Rule, text: string) => [...text.matchAll(re)].filter((m) => !ok || ok(m[1] ?? m[0])).map((m) => m[0]);
-  const had = new Map(RULES.map((rule) => [rule.kind, new Set(old.flatMap((text) => matches(rule, text)))]));
-  return (text) => RULES.filter((rule) => matches(rule, text).some((m) => !had.get(rule.kind)!.has(m))).map((rule) => rule.kind);
+  const had = new Map(RULES.map((rule) => [rule.kind, new Set(old.flatMap((text) => places(rule, text)))]));
+  return (text) => RULES.filter((rule) => places(rule, text).some((p) => !had.get(rule.kind)!.has(p))).map((rule) => rule.kind);
 }
 
 /** True when `text` holds anything `findSecrets` would report. */

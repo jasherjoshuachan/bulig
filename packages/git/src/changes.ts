@@ -213,7 +213,11 @@ export async function baseVersions(dir: GitPin, base: string, paths: readonly Bu
     const next: typeof level = [];
     trees.forEach((raw, i) => {
       const under = new Map<string, string[][]>();
-      for (const [name, ...rest] of level[i]!.rest) under.set(name!, [...(under.get(name!) ?? []), rest]);
+      for (const [name, ...rest] of level[i]!.rest) {
+        const same = under.get(name!);
+        if (same) same.push(rest);
+        else under.set(name!, [rest]);
+      }
       for (const e of treeEntries(raw, base.length / 2)) {
         out.push(e.name);
         const wanted = under.get(e.name.toString('latin1'));

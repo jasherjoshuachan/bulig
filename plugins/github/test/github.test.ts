@@ -3977,6 +3977,13 @@ describe('the github door', () => {
         expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['secret-assignment'] });
       });
 
+      it('is warned about when a new private key goes under the old header', async () => {
+        const key = (body: string) => ['-----BEGIN ', `PRIVATE KEY-----\n${body}\n-----END `, 'PRIVATE KEY-----\n'].join('');
+        const { out } = await change(key('REPLACE ME'), key('0a1b2c3d4e5f6071\n8293a4b5c6d7e8f9'));
+        expect(out.type).toBe('pr.opened');
+        expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['private-key'] });
+      });
+
       it('is warned about when a stage wrote the new one into the local copy of the base', async () => {
         const fresh = SHAPE.replace('ZZ3', 'YY4');
         const h = await start();

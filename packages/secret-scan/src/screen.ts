@@ -251,15 +251,21 @@ function buildNeedles(opts: ScreenOptions | undefined): { needles: Needle[]; ski
 const SRI_HASH =
   /\bsha(?:1-[A-Za-z0-9+/]{27}=|256-[A-Za-z0-9+/]{43}=|384-[A-Za-z0-9+/]{64}|512-[A-Za-z0-9+/]{86}==)(?![A-Za-z0-9+/=])/g;
 
-/** `find` on `text`, less the `random-string` hit of an exact integrity hash. Any other shape inside a hash still counts. */
-function shapeKinds(text: string, find: (text: string) => SecretKind[] = findSecrets): SecretKind[] {
+/** `text` with its exact integrity hashes taken out, and those hashes as a text of their own, one a line. */
+function splitHashes(text: string): { rest: string; hashes: string } {
   const hashes: string[] = [];
   const rest = text.replace(SRI_HASH, (m) => {
     hashes.push(m.slice(m.indexOf('-') + 1));
     return ' ';
   });
+  return { rest, hashes: hashes.join('\n') };
+}
+
+/** `find` on `text`, less the `random-string` hit of an exact integrity hash. Any other shape inside a hash still counts. */
+function shapeKinds(text: string, find: (text: string) => SecretKind[] = findSecrets): SecretKind[] {
+  const { rest, hashes } = splitHashes(text);
   const found = new Set(find(rest));
-  if (hashes.length > 0) for (const k of find(hashes.join(' '))) if (k !== 'random-string') found.add(k);
+  if (hashes) for (const k of find(hashes)) if (k !== 'random-string') found.add(k);
   return [...found];
 }
 
@@ -274,11 +280,11 @@ const utf8 = (bytes: Uint8Array): string | undefined => {
 };
 
 /**
- * Those of `items` that hold a credential shape none of `old` holds, each whole. For a door that sends a file whole when the other side
+ * Those of `items` that hold a credential shape on a line none of `old` has, each whole. For a door that sends a file whole when the other side
  * already has an older version of it. It is for shape rules only: a caller must have run `screen` on every item for the exact values first.
  */
 export function withNewShapes<T extends Uint8Array>(items: readonly T[], old: readonly Uint8Array[]): T[] {
-  const find = newSecretsFinder(old.map(utf8).filter((t) => t !== undefined));
+  const find = newSecretsFinder(old.flatMap((item) => Object.values(splitHashes(utf8(item) ?? ''))));
   return items.filter((item) => shapeKinds(utf8(item) ?? '', find).length > 0);
 }
 

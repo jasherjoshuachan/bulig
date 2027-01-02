@@ -78,7 +78,7 @@ export async function screenCommit(pin: GitPin, head: string | undefined, messag
  *
  * A changed file is sent whole, so it is screened whole: a held value or a canary anywhere in it refuses. A shape the base already has in
  * one of the changed files is another matter. It is on the remote, and a card that warns of it each time is a card nobody believes. So when
- * shapes were all that was found, the push is looked at once more with only those objects that hold a shape the base's versions do not.
+ * shapes were all that was found, the push is looked at once more with only those objects that hold a shape on a line the base's versions do not have.
  * The base is read from its commit id down with every object checked against its id, so a stage cannot pass a new secret off as an old one.
  * If that look cannot be made, the first answer stands.
  */

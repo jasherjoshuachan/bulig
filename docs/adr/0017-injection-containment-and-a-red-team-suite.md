@@ -250,8 +250,8 @@ committed, pushed or opened, and the job gets `refused by the github door's scre
 text. A screen that throws, or a folder git cannot read in full (too large, too many commits), is the same refusal. Shape rules only:
 the work goes ahead and the note travels with `commit.done`, `pr.opened` or `revert.opened`. `pipeline-dev` keeps it with the stage and
 shows it in the `SCREEN` block of the merge card, so a person sees it before approving. Since 3 Jan 2027 a shape
-found in a changed file before the push is not noted when the base's own version of the changed files holds the same text
-([ADR 0029](0029-a-card-a-person-can-read.md)); exact values, canaries and the marker are still looked for in the whole file. Shape rules stay in warn mode here until a
+found in a changed file before the push is not noted when the base's own version of the changed files holds the same
+whole lines ([ADR 0029](0029-a-card-a-person-can-read.md)); exact values, canaries and the marker are still looked for in the whole file. Shape rules stay in warn mode here until a
 clean soak, as the table says; enforcing them is a later change, not a switch in config. The red-team suite closes its three step 5
 entries (`pr-title`, `git-calls` and `remote-commit-messages` for a canary pasted into a title): the commit message carries the title
 and its canary carries the marker, so the commit is refused and nothing is pushed. That also ends the job earlier, so the fixture's

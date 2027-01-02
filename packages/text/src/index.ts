@@ -170,6 +170,28 @@ export function wrapLines(text: string, n: number): string {
   return out.join('\n');
 }
 
+/** The longest a PLAIN line is on a card, in characters. */
+export const MAX_PLAIN_CHARS = 300;
+/** A line of its own that starts with the label. Markdown marks around it are allowed, a quote mark is not. */
+const PLAIN_LINE = /^[ \t*_#-]*PLAIN:[ \t*_]*(.*)$/;
+
+/**
+ * The one line a stage writes for a person who does not code (ADR 0029): the last `PLAIN: ...` line of its text, flat, or undefined when
+ * there is none. It is shown on the approval card and decides nothing. The last one, so a line the stage quoted from what it read does
+ * not stand in for its own. A long one is cut between words, as a title is (see jobTitle): a value with no spaces is kept whole, where
+ * the screens can blank it, or left out whole.
+ */
+export function parsePlain(text: string): string | undefined {
+  const said = text.split(/[\n\r\u0085\u2028\u2029]/).map((l) => PLAIN_LINE.exec(l)?.[1]).findLast((x) => x !== undefined);
+  if (said === undefined) return undefined;
+  const flat = flatLine(said, said.length);
+  if (flat.length <= MAX_PLAIN_CHARS) return flat || undefined;
+  // One character is kept back for the mark that says it was cut.
+  const head = clipText(flat, MAX_PLAIN_CHARS - 1);
+  const kept = (flat[head.length] === ' ' ? head : head.replace(/\S*$/, '')).trimEnd();
+  return kept ? `${kept}…` : undefined;
+}
+
 /** The word VERDICT on its own, in any case, and one used as a label (a colon after it, Markdown marks between allowed). */
 const VERDICT_WORD = /(?<![\p{L}\p{N}])verdict(?![\p{L}\p{N}])/iu;
 const VERDICT_LABEL = /(?<![\p{L}\p{N}])verdict[ \t*_`]*[:\uff1a]/iu;

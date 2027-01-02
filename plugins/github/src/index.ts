@@ -1,4 +1,6 @@
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { inspect } from 'node:util';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
@@ -147,6 +149,23 @@ export function parseStatusZ(out: string): string[] {
   return [...seen].sort();
 }
 
+type Changed = { mode: string; path: string };
+const RAW_HEADER = /^:\d{6} (\d{6}) [0-9a-f]{40,64} [0-9a-f]{40,64} [A-Z]\d*$/;
+
+/** `git diff --raw -z --no-abbrev --no-renames` as each path with its new mode, or undefined when any part of it does not read. */
+export function parseRawDiffZ(out: string): Changed[] | undefined {
+  const parts = out.split('\0');
+  if (parts.pop() !== '' || parts.length % 2) return undefined;
+  const changed: Changed[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const mode = RAW_HEADER.exec(parts[i]!)?.[1];
+    const path = parts[i + 1];
+    if (!mode || !path) return undefined;
+    changed.push({ mode, path });
+  }
+  return changed;
+}
+
 /** The first part of this path (from the repo root down) that is a symlink, or undefined. A part that does not exist is fine. */
 export function symlinkOnPath(root: string, rel: string): string | undefined {
   const parts = rel.split('/');
@@ -185,9 +204,9 @@ export interface ScopeRules {
 /**
  * Read and check the scope that came with a commit request. This is the enforcement point, so it trusts nothing:
  * a missing, empty, malformed, absolute, ".." or too broad scope is refused, and so is a scope line that names a
- * symlink (or a path behind one) in this worktree.
+ * symlink (or a path behind one) in this worktree. With no worktree given, that last look is left out.
  */
-export function readScopeRules(payload: unknown, cwd: string): ScopeRules {
+export function readScopeRules(payload: unknown, cwd: string | undefined): ScopeRules {
   const p = (payload ?? {}) as Record<string, unknown>;
   const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
   const given = strings(p.scope);
@@ -208,7 +227,7 @@ export function readScopeRules(payload: unknown, cwd: string): ScopeRules {
         problems.push(r.error);
         continue;
       }
-      if (!hasWildcard(r.pattern)) {
+      if (cwd !== undefined && !hasWildcard(r.pattern)) {
         const link = symlinkOnPath(cwd, r.pattern);
         if (link) problems.push(`${JSON.stringify(raw)}: ${JSON.stringify(link)} is a symlink, and a symlink is never part of the scope`);
       }
@@ -285,7 +304,7 @@ export type NamedCheck = { name: string; link?: string };
 /** How a wait for a commit's checks ended. `stopped`: the job ended, the plugin stopped, or the gate already answered for itself. */
 export type ChecksOutcome =
   | { outcome: 'stopped' }
-  | { outcome: 'passed'; count: number }
+  | { outcome: 'passed'; count: number; skipped?: number }
   | { outcome: 'failing'; failing: string[]; named: NamedCheck[] }
   | { outcome: 'pending'; pending: string[]; minutes: number }
   | { outcome: 'nochecks' }
@@ -751,6 +770,50 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         }
       });
 
+      /**
+       * What the reviewed commit changes, against the base it will merge into, held to the list the person approved (ADR 0029). The
+       * commit step reads only what is uncommitted, so a commit an edit stage made itself is seen here and not there. It reads what
+       * origin holds, after the push, in a new repository of its own: the job's git directory is the stage's to write, and git does not
+       * check an object there against its id, while a fetch works out the id of everything it receives. It reports and refuses nothing:
+       * the merge card shows it. Undefined when there is no list or git cannot say, so the card claims nothing.
+       */
+      const scopeReport = async (pin: GitPin, payload: unknown, base: string, reviewed: string) => {
+        // The worktree is not looked at: a link in the PR shows by its mode below, and is named there rather than ending the report.
+        let rules: ReturnType<typeof readScopeRules>;
+        try {
+          rules = readScopeRules(payload, undefined);
+        } catch {
+          return undefined;
+        }
+        let fresh: string | undefined;
+        try {
+          const url = must('git config', await runGit(pin, ['config', '--get', 'remote.origin.url']));
+          fresh = await mkdtemp(join(tmpdir(), 'bulig-scope-'));
+          const own = fresh;
+          must('git init', await runGit(own, ['init', '--quiet', '--bare', '--template=', '.']));
+          // Names and modes are all the list needs, so no file content is asked for.
+          must('git fetch', await again(() => runGit(own, ['fetch', '--quiet', '--no-tags', '--filter=blob:none', url, base, reviewed], true)));
+          // The stage shapes the history. With two merge bases git compares with one of them, and a file put back to that one's version would not show.
+          const shared = must('git merge-base', await runGit(own, ['merge-base', '--all', base, reviewed])).split(/\s+/);
+          if (shared.length !== 1) throw new StepError('the PR and its base have more than one merge base');
+          const diff = await runGit(own, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', shared[0]!, reviewed, '--']);
+          if (diff.code !== 0) throw new StepError(`git diff failed: ${clipText(diff.stderr.trim(), 200)}`);
+          const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);
+          const changed = parseRawDiffZ(diff.stdout);
+          if (!changed) throw new StepError('git listed a change in a form that is not known');
+          // The commit step never commits a symlink or a submodule link, so one in the PR is outside whatever the lists say.
+          const isLink = (c: Changed) => c.mode === '120000' || c.mode === '160000';
+          const unlisted = changed.filter((c) => isLink(c) || !matches(c.path, rules.scope));
+          const outside = unlisted.filter((c) => isLink(c) || !matches(c.path, rules.allow)).map((c) => c.path);
+          return { outside: outside.slice(0, 50), outsideCount: outside.length, allowed: unlisted.length - outside.length };
+        } catch (err) {
+          ctx.log.warn(`github: the PR's files were not held to the approved list, so the merge card claims nothing about them: ${message(err)}`);
+          return undefined;
+        } finally {
+          if (fresh) await rm(fresh, { recursive: true, force: true }).catch(() => {});
+        }
+      };
+
       ctx.on('pr.requested', async (event: BuligEvent) => {
         // The branch this request has put on origin. Set only once the push succeeded: from then on a failure leaves work on GitHub.
         let pushed: string | undefined;
@@ -805,12 +868,13 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (view.headRefOid !== reviewed) {
             throw new StepError(`the PR head is ${short(view.headRefOid)} but the reviewed commit is ${short(reviewed)}`);
           }
+          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, event.payload, base, reviewed);
           // A PR from an earlier round still holds that round's review, which would speak for code it never saw. This body went through the
           // door above. Not `gh pr edit`: old versions of gh fail in it over project boards, whatever is being edited.
           if (reused && typeof body === 'string' && body) {
             must('gh api (update the PR text)', await again(() => runGh(pin, ['api', '--method', 'PATCH', `repos/{owner}/{repo}/pulls/${Number(view.number)}`, '--raw-field', `body=${body}`, '--silent'])));
           }
-          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }) }, event.jobId);
+          ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }), ...(scopeCheck && { scopeCheck }) }, event.jobId);
         } catch (err) {
           const refused = (err as { screen?: ScreenNote }).screen;
           // The branch comes first: the channels show only the start of an error.
@@ -937,7 +1001,11 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
               const named = got.list.filter((c) => failing.includes(c.name ?? '(unnamed)')).map((c) => ({ name: c.name ?? '(unnamed)', ...(c.link && { link: c.link }) }));
               return { outcome: 'failing', failing, named };
             }
-            if (pending.length === 0) return { outcome: 'passed', count: got.list.length };
+            if (pending.length === 0) {
+              // A skipped or neutral check does not fail the merge, and it tested nothing, so the card is told how many there were.
+              const skipped = got.list.filter((c) => c.bucket === 'skipping').length;
+              return { outcome: 'passed', count: got.list.length, ...(skipped && { skipped }) };
+            }
             waitingOn = { pending };
           }
           const left = deadline - Date.now();
@@ -995,7 +1063,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
               return;
             case 'passed':
               if (await over()) return;
-              ctx.emit('checks.passed', { count: got.count }, event.jobId);
+              ctx.emit('checks.passed', { count: got.count, ...(got.skipped && { skipped: got.skipped }) }, event.jobId);
               return;
             case 'failing':
               return failed('failing', `checks failing: ${got.failing.join(', ')}`, got.named);

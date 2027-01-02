@@ -54,7 +54,7 @@ async function rig() {
   const cards = (kind: 'plan' | 'merge'): Card[] =>
     fake
       .of('sendMessage')
-      .filter((c) => String(c.params.text).includes(`approval needed: ${kind}`) && c.params.reply_markup)
+      .filter((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${kind}:`))
       .map((c) => {
         const row = (c.params.reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard[0]!;
         return { chat: c.params.chat_id as number, id: c.params.__id as number, text: String(c.params.text), approve: row[0]!.callback_data, deny: row[1]!.callback_data };

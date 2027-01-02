@@ -42,7 +42,16 @@ export const HARDENING: readonly string[] = [
   // refs/replace/ is shared by every worktree of a repository, so a stage in any job can write one. Git would then read a commit, tree or
   // blob as another one (a revert would write the replacement's text into a real blob). Every kernel call reads the real objects.
   'core.useReplaceRefs=false',
+  // objects/info/commit-graph is a cache of each commit's parents. A stage can write it, and git would believe it over the commits.
+  'core.commitGraph=false',
+  'advice.graftFileDeprecated=false', // or git prints a hint about HISTORY_ENV's empty grafts file, into the text of our errors
 ];
+
+/**
+ * info/grafts in the shared git directory says what a commit's parents are, whatever the commit says, so a stage that writes one hides a
+ * commit from every list of changes. No setting turns it off; naming an empty file does.
+ */
+const HISTORY_ENV = { GIT_GRAFT_FILE: '/dev/null' } as const;
 
 /**
  * Commands that can run an external diff program named by diff.external or GIT_EXTERNAL_DIFF. An empty `-c diff.external=` does not
@@ -89,6 +98,7 @@ export function kernelGit(args: readonly string[], opts: KernelGitOptions = {}):
   }
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
+  Object.assign(env, HISTORY_ENV);
   if (!ambient) env.GIT_CONFIG_GLOBAL = '/dev/null';
   const config = [...HARDENING, ...(ambient ? [] : ['credential.helper=']), ...(opts.config ?? [])];
   // The command name is the first word that is not an option or the value of a `-c`.
@@ -106,7 +116,7 @@ export function kernelGit(args: readonly string[], opts: KernelGitOptions = {}):
  */
 export function gitConfigEnv(config: readonly string[] = []): Record<string, string> {
   const all = [...HARDENING, ...config];
-  const env: Record<string, string> = { GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: String(all.length) };
+  const env: Record<string, string> = { GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...HISTORY_ENV, GIT_CONFIG_COUNT: String(all.length) };
   all.forEach((kv, n) => {
     const at = kv.indexOf('=');
     env[`GIT_CONFIG_KEY_${n}`] = kv.slice(0, at);

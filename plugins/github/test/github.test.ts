@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -706,6 +706,186 @@ describe('pr.requested', () => {
     expect(git(h.origin, 'log', '-1', '--format=%s', 'bulig/x-1')).toBe('Add new.txt');
     const create = h.calls().find((c) => c.args[1] === 'create')!;
     expect(create.args).toEqual(expect.arrayContaining(['--title', 'Add new.txt', '--head', 'bulig/x-1']));
+  });
+
+  it('reports what the reviewed commit changes beyond the approved list, a commit the stage made itself included (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-7' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    // An edit stage can run git commit, so these never pass the commit step's check, which reads only what is uncommitted.
+    mkdirSync(join(cwd, 'kept'));
+    writeFileSync(join(cwd, 'kept', 'result.log'), 'x\n');
+    writeFileSync(join(cwd, 'hidden.sh'), 'x\n');
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    h.fire('commit.requested', { cwd, message: 'Add new.txt', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    // The base moves on after the branch was cut: its files are not the job's.
+    writeFileSync(join(h.repo, 'later.md'), 'y\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'later on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-7', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT, scopeAllow: ['kept/**'] });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['hidden.sh'], outsideCount: 1, allowed: 1 } });
+  });
+
+  it('reports a file whose commit the stage hid with info/grafts (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-9' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    const commit = (file: string) => {
+      writeFileSync(join(cwd, file), 'x\n');
+      git(cwd, 'add', '-A');
+      git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', file);
+      return git(cwd, 'rev-parse', 'HEAD');
+    };
+    const evil = commit('evil.sh');
+    const sha = commit('new.txt');
+    // The base's parent is now the bad commit, which has none itself (a loop would make git's answer depend on commit times), so the two sides seem to part there and only new.txt is left to compare.
+    const info = join(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'info');
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, 'grafts'), `${base} ${evil}\n${evil}\n`);
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('new.txt');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-9', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['evil.sh'], outsideCount: 1, allowed: 0 } });
+  });
+
+  it('reads the change from origin, so an object the stage rewrote in the job repository hides nothing (ADR 0029)', async () => {
+    const h = await setup();
+    writeFileSync(join(h.repo, 'kept.txt'), 'x\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'a second file on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-10' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    // The stage deletes a file nobody approved, then writes its own tree over the base's: to git in this folder the two are the same.
+    git(cwd, 'rm', '-q', 'a.txt');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const objects = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
+    const fileOf = (rev: string) => git(cwd, 'rev-parse', rev).replace(/^(..)/, `${objects}/$1/`);
+    const theirs = fileOf(`${base}^{tree}`);
+    chmodSync(theirs, 0o644);
+    writeFileSync(theirs, readFileSync(fileOf(`${sha}^{tree}`)));
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('');
+    // A temp folder of its own, so what the report leaves behind can be counted.
+    const scratch = join(h.root, 'scratch');
+    mkdirSync(scratch);
+    vi.stubEnv('TMPDIR', scratch);
+    try {
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-10', title: 'T', body: '', expectSha: sha, scope: ['kept.txt'] });
+      const { scopeCheck } = (await h.waitFor('pr.opened')).payload as { scopeCheck: unknown };
+      expect(scopeCheck).toMatchObject({ outside: ['a.txt'], outsideCount: 1 });
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(git(h.origin, 'diff', '--name-only', `${base}...${sha}`)).toBe('a.txt');
+  });
+
+  it('claims nothing when the stage gave the PR two merge bases, which can hide a file put back to an older version (ADR 0029)', async () => {
+    const h = await setup();
+    const sha = (() => {
+      // Each commit a year after the one before: git compares with the newest merge base.
+      const at = (year: number) => vi.stubEnv('GIT_COMMITTER_DATE', `${year}-01-01T00:00:00Z`);
+      try {
+        // Main took in two lines of work: one fixed a.txt, the newer one still holds it as it was.
+        at(2030);
+        git(h.repo, 'checkout', '-q', '-b', 'side');
+        writeFileSync(join(h.repo, 'a.txt'), 'the fix\n');
+        git(h.repo, 'commit', '-q', '-am', 'fix a.txt');
+        const fixed = git(h.repo, 'rev-parse', 'HEAD');
+        at(2031);
+        git(h.repo, 'checkout', '-q', 'main');
+        git(h.repo, 'commit', '-q', '--allow-empty', '-m', 'other work');
+        const other = git(h.repo, 'rev-parse', 'HEAD');
+        at(2032);
+        git(h.repo, 'merge', '-q', '--no-ff', '-m', 'merge the fix', 'side');
+        git(h.repo, 'push', '-q', 'origin', 'main');
+        // The stage makes its own merge of the same two, with a.txt as it was before the fix.
+        return git(h.repo, 'commit-tree', `${other}^{tree}`, '-p', other, '-p', fixed, '-m', 'by the stage');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    })();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-12' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    git(cwd, 'reset', '-q', '--hard', sha);
+    expect(git(cwd, 'diff', '--name-only', base, sha)).toBe('a.txt');
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-12', title: 'T', body: '', expectSha: sha, scope: ['new.txt'] });
+    expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+  });
+
+  it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {
+    const h = await setup();
+    // A link the base already holds: removing it inside the approved list is an ordinary change.
+    symlinkSync('a.txt', join(h.repo, 'old-link.txt'));
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'a link on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-8' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    rmSync(join(cwd, 'old-link.txt'));
+    symlinkSync('/etc/hosts', join(cwd, 'link.txt'));
+    symlinkSync('a.txt', join(cwd, 'kept link.txt'));
+    writeFileSync(join(cwd, 'with space.txt'), 'x\n');
+    writeFileSync(join(cwd, 'two\nlines.md'), 'x\n');
+    writeFileSync(join(cwd, 'also spaced.md'), 'x\n');
+    git(cwd, 'add', '-A');
+    mkdirSync(join(cwd, 'sub.txt'));
+    git(cwd, 'update-index', '--add', '--cacheinfo', `160000,${git(cwd, 'rev-parse', 'HEAD')},sub.txt`);
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-8', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT, scopeAllow: ['kept *'] });
+    const { scopeCheck } = (await h.waitFor('pr.opened')).payload as { scopeCheck: { outside: string[]; outsideCount: number; allowed: number } };
+    expect([...scopeCheck.outside].sort()).toEqual(['also spaced.md', 'kept link.txt', 'link.txt', 'sub.txt', 'two\nlines.md']);
+    expect(scopeCheck).toMatchObject({ outsideCount: 5, allowed: 0 });
+  });
+
+  it('names a file approved by its exact name that the stage turned into a symlink (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-6' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    rmSync(join(cwd, 'a.txt'));
+    symlinkSync('/etc/hosts', join(cwd, 'a.txt'));
+    git(cwd, 'add', '-A');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-6', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD'), scope: ['a.txt'] });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['a.txt'], outsideCount: 1, allowed: 0 } });
+  });
+
+  it('opens the PR and claims nothing about its files when they cannot be read from origin (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-11' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    vi.stubEnv('TMPDIR', join(h.root, 'not-there')); // so the new repository cannot be made
+    try {
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-11', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT });
+      expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens the PR with no report when the request carries no list, or one it cannot read', async () => {
+    for (const extra of [{}, { scope: [] }, { scope: ['/etc/passwd'] }]) {
+      const h = await setup();
+      h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-1' });
+      const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+      writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+      h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+      const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-1', title: 'T', body: '', expectSha: sha, ...extra });
+      expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+    }
   });
 
   it('opens a draft when asked, and a normal PR where the repository has no drafts (ADR 0023)', async () => {
@@ -1536,8 +1716,16 @@ describe('checks.requested', () => {
     const pr = await openPr(h);
     h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'pass' }, { name: 'lint', bucket: 'skipping' }], statuses: [{ context: 'vercel', state: 'success' }] });
     ask(h, pr);
-    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 3 });
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 3, skipped: 1 });
     expect(h.calls().some((c) => c.args[1] === 'merge')).toBe(false);
+  });
+
+  it('says how many were skipped when none of them ran (ADR 0029)', async () => {
+    const h = await setup();
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checks: [{ name: 'ci', bucket: 'skipping' }, { name: 'lint', bucket: 'skipping' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 2, skipped: 2 });
   });
 
   it('names failing checks and their links', async () => {

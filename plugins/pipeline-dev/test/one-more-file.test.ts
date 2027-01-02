@@ -207,7 +207,7 @@ function fakeGate(found: Record<string, Found[]>): Plugin {
 }
 
 describe('the card that asks for more files shows what the gates found', () => {
-  type Card = { kind: string; summary: string; scope: string[]; facts: string[] };
+  type Card = { kind: string; summary: string; scope: string[]; facts: string[]; safe: { ok: boolean; text: string }[] };
   const WHY = 'WHY MORE FILES (from the test stage)\n';
   const claim = (what: string) => `Unverified: no record of ${what}`;
   const ran = (...unverified: string[]): Found => ({ evidenceSummary: '3 tool calls', evidenceLines: [], unverified });
@@ -238,6 +238,7 @@ describe('the card that asks for more files shows what the gates found', () => {
     expect(card.summary).toMatch(/^EVIDENCE /);
     expect(card.summary).toContain(`test: 3 tool calls\n  ${claim('a test run')}\n\n${WHY}The old test expects two.`);
     expect(card.facts.join('\n')).not.toContain('Unverified');
+    expect(card.safe).toContainEqual({ ok: false, text: '1 thing the AI said has no record behind it. See Details.' });
     expect(card.facts).toContain('New file: test/old.test.ts');
     expect(card.scope).toEqual(['src/a.ts', 'test/old.test.ts']);
   });

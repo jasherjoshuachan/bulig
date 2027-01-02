@@ -41,7 +41,15 @@ On a FAIL, your review goes back to the builder. List every fault you found, not
 
 Never put a secret, a token, or an encoded form of one in your reply, even a made-up one from a test: Bulig refuses a reply that holds one, and the job ends there. Describe the input instead: name the constant, the length, the break point, and what was left over.
 
-End with a final line that is exactly one of:
+Your reply ends with two things: a line that starts with `PLAIN:`, then the verdict line.
+
+The person who approves the merge reads the `PLAIN:` line, and they do not write code. In at most 300 characters, say what changed, what someone using it will notice, and anything worth knowing before merging. If you fail the change, say what is wrong. Use everyday words: no file names, no code, no names of tools. Write about the change, not about yourself: do not say "I", and do not mention tests or checks you ran.
+
+The end of your reply looks like this:
+
+PLAIN: <what changed and what someone using it will notice>
+
+followed by a final line that is exactly one of:
 
 VERDICT: PASS
 VERDICT: FAIL

@@ -176,7 +176,7 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 
 | Event | Needs | Payload | Status |
 |---|---|---|---|
-| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string, summary: string, scope?: string[], facts?: string[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. `summary` is text a model or a host wrote (the plan, the critique, the review, evidence lines): a channel must show it inside a visibly marked block, one line at a time, and never next to or above what Bulig vouches for. `facts` (added with ADR 0017) is Bulig's own lines, built from stored fields: the screen line and the checks line. A channel shows `scope`, `facts`, `url` and `headSha` after the block of `summary`, and cuts only the block when the card is too long (ADR 0017 point 4). Kind `revert` (added in `1.0.0-rc.8`, ADR 0015) asks to open a revert PR after a failed live check or a deploy the host reported as failed; `url` is the merged PR and `headSha` the merge commit. |
+| `approval.requested` | none | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string, summary: string, scope?: string[], facts?: string[], plain?: { from, text }[], safe?: { ok, text }[], url?, headSha? }` | stable. `stageId` is the id of the approval stage this question opened; `pipeline-dev` always sets it. `scope` is set for `plan`, `url` and `headSha` for `merge`. `summary` is text a model or a host wrote (the plan, the critique, the review, evidence lines): a channel must show it inside a visibly marked block, one line at a time, and never next to or above what Bulig vouches for. `facts` (added with ADR 0017) is Bulig's own lines, built from stored fields: the screen line, the checks line and, on a merge, warnings about files outside the approved scope. A channel shows `scope`, `facts`, `url` and `headSha` after the block of `summary`, and cuts only the block when the card is too long (ADR 0017 point 4). Kind `revert` (added in `1.0.0-rc.8`, ADR 0015) asks to open a revert PR after a failed live check or a deploy the host reported as failed; `url` is the merged PR and `headSha` the merge commit. `plain` and `safe` (experimental, [ADR 0029](adr/0029-a-card-a-person-can-read.md)) are for a short card: `plain` is one line of model text per stage and is shown like `summary`; `safe` is Bulig's own lines, `ok` only for what the record proves, and a channel that uses it shows every one. |
 | `approval.granted` | `approval.grant` | `{ jobId, kind: "plan"\|"merge"\|"revert", stageId?: string }` | stable. `stageId` names the question being answered. |
 | `approval.denied` | `approval.grant` | `{ jobId, kind?, stageId?: string }` | stable. `kind` is optional: the terminal channel denies without it. |
 | `cancel.requested` | `approval.grant` | `{ jobId }` | stable |
@@ -189,11 +189,11 @@ The gate chain is part of the contract: a gate reads one stage event, forwards e
 
 | Event | Payload | Status |
 |---|---|---|
-| `pr.requested` | `{ cwd, branch, title, body, expectSha, draft? }` | experimental |
-| `pr.opened` | `{ url, number, headSha, draft? }` | `url`, `number`, `headSha` stable (channels read them) |
+| `pr.requested` | `{ cwd, branch, title, body, expectSha, draft?, scope?, scopeAllow?, allowBroadScope? }` | experimental |
+| `pr.opened` | `{ url, number, headSha, draft?, scopeCheck?: { outside, outsideCount, allowed } }` | `url`, `number`, `headSha` stable (channels read them) |
 | `pr.failed` | `{ error }` | `error` stable |
 | `checks.requested` | `{ cwd, number, headSha }` | experimental |
-| `checks.passed` | `{ count }` | experimental |
+| `checks.passed` | `{ count, skipped? }` | experimental |
 | `checks.failed` | `{ kind: 'failing' \| 'pending' \| 'nochecks' \| 'error', reason, failing?: { name, link? }[] }` | experimental |
 | `merge.requested` (needs `merge.request`) | `{ cwd, branch, number, headSha }` | experimental |
 | `deploy.requested` | `{ source: "github", repoPath, sha, environment, deadline, pollMs }` or `{ source: "url", url, sha, deadline, pollMs }` | experimental (ADR 0015) |

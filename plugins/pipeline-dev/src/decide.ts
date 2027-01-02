@@ -53,6 +53,8 @@ export interface StageOutput {
   outOfScope?: string[];
   /** On an edit stage that was committed in warn mode: the files that were outside the approved scope. */
   scopeWarning?: string[];
+  /** On a pr stage: what the reviewed commit changes beyond the approved scope, as the github plugin read it from origin after the push (ADR 0029). */
+  scopeCheck?: { outside: string[]; outsideCount: number; allowed: number };
   /** Set when a gate (gate-evidence) checked the run: a count of tool calls, the distinct ones, and the claims that had no record. */
   evidenceSummary?: string;
   evidenceLines?: string[];
@@ -67,6 +69,8 @@ export interface StageOutput {
   failing?: FailingCheck[];
   /** On a checks stage that passed: how many checks the PR head has. */
   count?: number;
+  /** How many of those were skipped or neutral, so tested nothing. */
+  skippedCount?: number;
   /** On a deploy or live stage that was not run, closed as passed: why (ADR 0015). */
   skipped?: string;
   /** On an Eyes stage closed by /cancel: the watching was stopped. The change stays merged. */

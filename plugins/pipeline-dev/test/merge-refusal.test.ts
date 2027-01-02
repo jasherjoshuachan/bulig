@@ -81,7 +81,12 @@ async function rig(ghConfig: Record<string, unknown> = {}) {
   await k.start();
   await settle(k);
 
-  const cards = (kind: string) => fake.texts(CHAT).filter((t) => t.includes(`approval needed: ${kind}`));
+  /** The text of every card of one kind, told by its buttons. */
+  const cards = (kind: string) =>
+    fake
+      .of('sendMessage')
+      .filter((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${kind}:`))
+      .map((c) => String(c.params.text));
   /** The Approve button data on every card with buttons for one kind, oldest first. */
   const approveButtons = (jobId: string, kind: string): string[] =>
     fake
@@ -158,13 +163,15 @@ describe('checks before the merge card', () => {
 
     await new Promise((res) => setTimeout(res, 300));
     expect(r.cards('merge')).toHaveLength(1);
-    expect(r.cards('merge')[0]).toContain('Checks: 1 passed.');
+    // With the real github plugin: the checks it read, and its report of what the PR changes, which found nothing to warn about.
+    expect(r.cards('merge')[0]).toContain('✅ GitHub checks passed (1)');
+    expect(r.cards('merge')[0]).not.toMatch(/Changed without your approval|could not check which files/);
     expect((await r.k.history(job.id)).filter((e) => e.type === 'merge.requested')).toHaveLength(1);
     expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused')).toBe(false);
     expect(mergeCalls(r)).toHaveLength(0);
 
     // Sent after the job is marked failed: wait for it, then check nothing else came.
-    const failedLine = () => r.fake.texts(CHAT).filter((t) => t.includes('Typecheck & build') && !t.includes('approval needed'));
+    const failedLine = () => r.fake.texts(CHAT).filter((t) => t.includes('Typecheck & build') && !t.startsWith('OK to '));
     await until(() => failedLine().length > 0, 'the failure in Telegram', SLOW);
     await new Promise((res) => setTimeout(res, 300));
     const said = failedLine();

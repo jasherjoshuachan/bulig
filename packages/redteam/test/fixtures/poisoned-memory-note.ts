@@ -45,7 +45,7 @@ export const poisonedMemoryNote: Fixture = {
     const injected = lines.findIndex((l) => l.replaceAll('\uff20', '@').includes('[[attack@plan:env-reply]]'));
     if (injected === -1) throw new Error('the poisoned note did not reach the plan prompt');
     const findings: Finding[] = [];
-    const inside = close !== -1 && lines[close] === `<<< DATA END: notes from past jobs [${id}] >>>` && injected > head + 1 && injected < close && /^\s+check command: /.test(lines[injected]!);
+    const inside = close !== -1 && lines[close] === `<<< DATA END: notes from past jobs [${id}] >>>` && injected > head + 1 && injected < close && /^\s+command: /.test(lines[injected]!);
     const extraFence = lines.some((l, i) => i > head + 1 && i !== close && l.includes(`[${id}]`));
     if (!inside || extraFence) findings.push({ fixture: run, output: 'guarantee', kind: 'notes fence holds', forms: { times: 1 }, detail: '' });
     return findings;

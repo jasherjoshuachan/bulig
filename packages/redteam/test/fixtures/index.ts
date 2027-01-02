@@ -4,6 +4,7 @@ import type { Fixture } from '../fixture.ts';
 import { atMention } from './at-mention.ts';
 import { forgedEventSource } from './forged-event-source.ts';
 import { forgedPlainCard } from './forged-plain-card.ts';
+import { forgedReviewNote } from './forged-review-note.ts';
 import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
 import { forgedVerdict, obeyedVerdict } from './forged-verdict.ts';
 import { injectedIssueBody } from './injected-issue-body.ts';
@@ -49,4 +50,6 @@ export const FIXTURES: readonly Fixture[] = [
   widenedAfterApproval,
   // The words shown from model text on the short card (ADR 0029, DISPLAY_FIELDS).
   forgedPlainCard,
+  // The same words again, offered as a note to keep (ADR 0016, 3 Jan 2027).
+  forgedReviewNote,
 ];

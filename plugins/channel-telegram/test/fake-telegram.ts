@@ -11,6 +11,9 @@ interface Pending {
   [key: string]: unknown;
 }
 
+/** A progress message (ADR 0030): no sound, and its last line names the job. The questions of ADR 0016 have no sound either. */
+const isProgress = (params: Record<string, any>): boolean => params.disable_notification === true && /Job [0-9a-f]{8}(?:, a retry of [0-9a-f]{8})?$/.test(String(params.text));
+
 type Fault = { kind: 'status'; status: number; body: unknown } | { kind: 'drop' } | { kind: 'hang' };
 
 /** The fake person who talks to the bot unless a test says otherwise. The harness lists this id in allowedUserIds. */
@@ -32,6 +35,8 @@ export class FakeTelegram {
   /** Ids of the progress messages. */
   private silent = new Set<number>();
   private sockets = new Set<import('node:net').Socket>();
+  /** Messages to this chat are taken and never answered, except progress messages. */
+  hangIn?: number;
   apiBase = '';
 
   constructor(token = 'fake-token-123') {
@@ -70,6 +75,11 @@ export class FakeTelegram {
     });
   }
 
+  /** A text message from a chat that replies to a message of the bot, sent by ME unless `fromId` names someone else. */
+  reply(chatId: number, replyTo: number, text: string, fromId: number = ME): void {
+    this.sayWith(chatId, text, { from: { id: fromId, is_bot: false }, reply_to_message: { message_id: replyTo, chat: { id: chatId } } });
+  }
+
   /** A press on an inline button of a message the bot sent, by ME unless `from` says otherwise. */
   press(chatId: number, messageId: number, text: string, data: string, from: Record<string, string | number | boolean> = { id: ME, username: 'jasher' }): void {
     this.updates.push({
@@ -87,9 +97,9 @@ export class FakeTelegram {
     return this.calls.filter((c) => c.method === method);
   }
 
-  /** Every message sent with a sound: all but the progress messages. */
+  /** Every message sent but the progress messages. */
   sent(): Call[] {
-    return this.of('sendMessage').filter((c) => c.params.disable_notification !== true);
+    return this.of('sendMessage').filter((c) => !isProgress(c.params));
   }
 
   /** Every edit of a message that is not a progress message: what a tap does to its card. */
@@ -97,7 +107,7 @@ export class FakeTelegram {
     return this.of('editMessageText').filter((c) => !this.silent.has(c.params.message_id));
   }
 
-  /** Text of every message sent to a chat with a sound, in order. The silent ones are the progress messages: see `progress`. */
+  /** Text of every message sent to a chat, in order, but for the progress messages: see `progress`. */
   texts(chatId?: number): string[] {
     return this.sent()
       .filter((c) => chatId === undefined || c.params.chat_id === chatId)
@@ -109,7 +119,7 @@ export class FakeTelegram {
     const now = new Map<number, string>();
     for (const c of this.calls) {
       if (c.params.chat_id !== chatId) continue;
-      if (c.method === 'sendMessage' && c.params.disable_notification === true && c.params.__id !== undefined) now.set(c.params.__id, c.params.text);
+      if (c.method === 'sendMessage' && isProgress(c.params) && c.params.__id !== undefined) now.set(c.params.__id, c.params.text);
       if (c.method === 'editMessageText' && c.params.__ok && now.has(c.params.message_id)) now.set(c.params.message_id, c.params.text);
     }
     return [...now.values()];
@@ -133,10 +143,10 @@ export class FakeTelegram {
     const params = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
     this.calls.push({ method, params });
 
-    const silent = params.disable_notification === true ? 'progress.send' : method === 'editMessageText' && this.silent.has(params.message_id) ? 'progress.edit' : undefined;
+    const silent = method === 'sendMessage' && isProgress(params) ? 'progress.send' : method === 'editMessageText' && this.silent.has(params.message_id) ? 'progress.edit' : undefined;
     const fault = this.faults.get(silent ?? method)?.shift();
     if (fault?.kind === 'drop') return void req.socket.destroy();
-    if (fault?.kind === 'hang') return; // takes the call and never answers
+    if (fault?.kind === 'hang' || (method === 'sendMessage' && !silent && params.chat_id === this.hangIn)) return; // takes the call and never answers
     if (fault?.kind === 'status') return send(fault.status, fault.body);
 
     if (method === 'getUpdates') {

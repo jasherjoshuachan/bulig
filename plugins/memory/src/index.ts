@@ -3,7 +3,7 @@ import { findSecrets } from '@bulig/secret-scan';
 import { startDaily, type Daily } from './daily.ts';
 import { writeScopeFile } from './export.ts';
 import { shouldDrop, type UpkeepReport } from './upkeep.ts';
-import { lessonsFor, noteRuns, parseTrack, type Lesson } from './lessons.ts';
+import { lessonsFor, noteForms, noteRuns, parseTrack, reviewNote, type Lesson } from './lessons.ts';
 import {
   MAX_PER_SCOPE,
   MAX_REPO_CHARS,
@@ -29,7 +29,8 @@ import {
 } from './records.ts';
 
 export * from './records.ts';
-export { lessonsFor, noteRuns, parseTrack, isCheckCommand, type JobTrack, type Lesson, type RunNote } from './lessons.ts';
+export { lessonsFor, noteForms, noteRuns, parseTrack, reviewNote, isCheckCommand, REVIEW_LABEL, type FormNote, type JobTrack, type Lesson, type RunNote } from './lessons.ts';
+export { formsThatWorked } from './forms.ts';
 export { renderScope, exportFileName } from './export.ts';
 export { shouldDrop, DROP_AFTER_DAYS, type UpkeepReport } from './upkeep.ts';
 export { DAY_MS, DAILY_CHECK_MS, DAILY_FIRST_MS, startDaily } from './daily.ts';
@@ -42,9 +43,10 @@ export interface MemoryConfig {
   /**
    * The channel plugins whose `memory.add.requested` and `memory.remove.requested` are accepted. Default: `channel-telegram` and
    * `channel-cli`. Every entry must be a channel's name (`channel-...`): a person's record never fades, so no other plugin may plant one.
+   * Only a deny from one of them is followed by a question for the reason.
    */
   personSources?: string[];
-  /** Plugins whose `stage.completed` evidence is believed for the check-command lesson. Default: `worker-claude-code` and `worker-gateway`. */
+  /** Plugins whose `stage.completed` evidence is believed for the lessons about commands. Default: `worker-claude-code` and `worker-gateway`. */
   evidenceSources?: string[];
   /**
    * Plugins whose recalls count as a use: they bump `uses` and `lastUsedAt` and tie the records to the job's outcome for confidence.
@@ -104,8 +106,10 @@ function checkConfig(cfg: MemoryConfig): void {
  * The memory plugin (ADR 0016, step 3). Keeps typed records in its own state, one key per record (`mem:<scope>:<id>`):
  *
  *   job.status (done, failed, cancelled)  write the job's lessons, template sentences over facts on record -> memory.added
- *   stage.completed (an evidence source)  note check commands that fail and later pass, until the job ends
- *   memory.add.requested (a channel)      add a person's note, source "person" -> memory.added
+ *                                         and offer the reviewer's words, stored only on a person's tap -> memory.keep.requested
+ *   stage.completed (an evidence source)  note commands that fail and later pass, or work in another form, until the job ends
+ *   approval.denied (a channel)           ask why, for whoever can ask the person -> memory.reason.requested
+ *   memory.add.requested (a channel)      add a person's note, source "person", or a kept offer, source "review" -> memory.added
  *   memory.remove.requested (a channel)   remove a record by id -> memory.removed
  *   memory.recall.requested               the best records for a repo and task -> memory.recalled { items, requestedBy, ref? }
  *                                         (shadow: true answers the same and changes no counter)
@@ -128,8 +132,8 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
       version: '0.1.0',
       sdk: '1',
       description: 'Keeps lessons from finished jobs and notes from a person, per repo or global, ranked for recall and exported as Markdown.',
-      subscribes: ['job.status', 'stage.completed', 'memory.add.requested', 'memory.remove.requested', 'memory.recall.requested'],
-      emits: ['memory.added', 'memory.removed', 'memory.refused', 'memory.recalled', 'memory.upkeep'],
+      subscribes: ['job.status', 'stage.completed', 'memory.add.requested', 'memory.remove.requested', 'memory.recall.requested', 'approval.denied'],
+      emits: ['memory.added', 'memory.removed', 'memory.refused', 'memory.recalled', 'memory.upkeep', 'memory.reason.requested', 'memory.keep.requested'],
       needs: ['memory.write', 'fs.export'],
     },
     stop() {
@@ -206,10 +210,12 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           return false;
         }
         const key = recordKey(rec.scope, rec.id);
+        const added = () => ctx.emit('memory.added', { id: rec.id, scope: rec.scope, type: rec.type, source: rec.source, ...(meta.ref && { ref: meta.ref }) }, meta.jobId);
         const existing = parseRecord(await ctx.state.get(key));
         if (existing) {
           // The same lesson again: it is proven again, so it counts as fresh. Nothing else about it changes.
           await ctx.state.set(key, { ...existing, lastUsedAt: rec.lastUsedAt });
+          if (meta.ref) added(); // somebody waits for the answer: an offer that was kept twice
           return true;
         }
         if ((await ctx.state.list(scopePrefix(rec.scope))).length >= MAX_PER_SCOPE) {
@@ -218,7 +224,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           return false;
         }
         await ctx.state.set(key, rec);
-        ctx.emit('memory.added', { id: rec.id, scope: rec.scope, type: rec.type, source: rec.source, ...(meta.ref && { ref: meta.ref }) }, meta.jobId);
+        added();
         return true;
       }
 
@@ -233,6 +239,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           const track = parseTrack(before);
           const was = JSON.stringify(track);
           noteRuns(track, p.stage, p.evidence);
+          noteForms(track, p.stage, p.evidence);
           if (JSON.stringify(track) !== was) await ctx.state.set(jobKey(e.jobId), track);
         }),
       );
@@ -244,6 +251,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           const jobId = e.jobId;
           const changed = new Set<string>();
           const job = await ctx.jobs.get(jobId);
+          const stages = job ? await ctx.jobs.stages(jobId) : [];
           const repoKinds = job ? screenRepo(job.repo) : [];
           if (repoKinds.length) {
             // The repo path names the scope. Screened whole before it is cut to an alias; a hit stores nothing for this job.
@@ -251,7 +259,7 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
             refuse('credential', { kinds: repoKinds }, jobId);
           } else if (job) {
             const scope = repoScope(aliasOf(job.repo, repos));
-            const lessons: Lesson[] = lessonsFor(await ctx.jobs.stages(jobId), parseTrack(await ctx.state.get(jobKey(jobId))));
+            const lessons: Lesson[] = lessonsFor(stages, parseTrack(await ctx.state.get(jobKey(jobId))));
             const at = new Date(now());
             for (const l of lessons) {
               if (l.refused) {
@@ -267,8 +275,18 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           await ctx.state.delete(jobKey(jobId));
           await ctx.state.delete(recallKey(jobId));
           await exportScopes(changed);
+          if (!repoKinds.length) offerReview(jobId, reviewNote(stages));
         }),
       );
+
+      /** Offer the reviewer's words to the person, through a channel. Nothing is stored here: only a tap sends them back as memory.add.requested. */
+      function offerReview(jobId: string, text: string | undefined): void {
+        if (!text || !ctx.can('memory.write')) return;
+        const kinds = findSecrets(text);
+        if (!kinds.length) return ctx.emit('memory.keep.requested', { text }, jobId);
+        ctx.log.warn(`memory: did not offer the reviewer's words on job ${jobId}: they look like a credential (${kinds.join(', ')})`);
+        refuse('credential', { kinds }, jobId);
+      }
 
       /** A recalled record's confidence rises when its job ends done and falls when it fails (ADR 0016 point 4). Returns the scopes changed. */
       async function settleRecalls(jobId: string, to: string): Promise<string[]> {
@@ -314,11 +332,15 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
             ctx.log.warn(`memory: refused a person record: it looks like a credential (${sentKinds.join(', ')})`);
             return refuse('credential', { kinds: sentKinds, ...extra }, e.jobId);
           }
+          // The reviewer's words, sent back because a person tapped Keep. They stay marked as the AI's.
+          const kept = p.from === 'review';
+          if (p.from !== undefined && !kept) return refuse('invalid', extra, e.jobId);
           const type = p.type ?? 'preference';
           if (!(MEMORY_TYPES as readonly unknown[]).includes(type)) return refuse('invalid', extra, e.jobId);
           if (p.repo !== undefined && (typeof p.repo !== 'string' || !p.repo.trim())) return refuse('invalid', extra, e.jobId);
           const scope = typeof p.repo === 'string' ? repoScope(aliasOf(p.repo, repos)) : 'global';
-          const rec = newRecord({ id: personId(), type: type as MemoryType, scope, text, source: 'person' }, new Date(now()));
+          // A kept offer has the id of what it says, so the same tap twice is one record.
+          const rec = newRecord({ id: kept ? lessonId(scope, type as MemoryType, text) : personId(), type: type as MemoryType, scope, text, source: kept ? 'review' : 'person' }, new Date(now()));
           if (await write(rec, { ...(e.jobId && { jobId: e.jobId }), ...extra })) await exportScopes([scope]);
         }),
       );
@@ -427,6 +449,17 @@ export function createMemoryPlugin(options: { now?: () => number; firstUpkeepMs?
           }
         }),
       );
+
+      // ----- why a person said no -----
+
+      // Last, so no handler above moves: a handler's place is part of the ids of the events it causes. Asking changes nothing about the
+      // job, which ends at the deny. A channel asks only for a deny that came from a tap of its own; others have nobody to ask.
+      ctx.on('approval.denied', async (e: BuligEvent) => {
+        const { stageId } = (e.payload ?? {}) as { stageId?: unknown };
+        if (!e.jobId || typeof stageId !== 'string' || !personSources.has(e.source) || !ctx.can('memory.write')) return;
+        const job = await ctx.jobs.get(e.jobId);
+        if (job && !screenRepo(job.repo).length) ctx.emit('memory.reason.requested', { stageId }, e.jobId);
+      });
     },
   });
 }

@@ -15,12 +15,13 @@ One key per record in the plugin's own state, `mem:<scope>:<id>`, where scope is
 ```
 
 - `type` is `correction`, `decision`, `preference` or `fact`, and sets `importance` (1.0, 0.8, 0.7, 0.5).
-- `source` is `lesson` (written by this plugin at job end) or `person` (added through a channel).
+- `source` is `lesson` (written by this plugin at job end), `person` (added through a channel) or `review` (the AI reviewer's words, kept
+  because a person tapped Keep).
 - `confidence` starts at 0.5. A record that was recalled for a job moves up 0.1 when that job ends done (and `wins` goes up by one),
   and down 0.1 when it fails. A cancelled job changes nothing.
 - `uses` and `lastUsedAt` change on each counted recall (see Recall).
-- `data.command` is the one value a model chose that is kept: a check command's text, screened whole, then flattened and cut to at most
-  200 characters at a whole word (see below). It is never part of `text`.
+- `data.command` is the one value a model chose that is kept: the text of a command, screened whole and at most 200 characters. A
+  check command is flattened and cut to that at a whole word (see below); a form that worked is kept whole or not at all. It is never part of `text`.
 
 The alias is the name under `repos` in this plugin's config when the job's repo path is listed there, and otherwise the last part of
 the path, limited to letters, digits, `.`, `_` and `-`. Two repos with the same folder name share an alias unless `repos` tells them
@@ -55,6 +56,7 @@ not the review, not the plan, not a gate's warning lines, not a command's output
 | Kind | Type | From | Example |
 |---|---|---|---|
 | A check command that failed and later passed | fact | `stage.completed` evidence from an evidence source: a `run` record that failed, then the same command passing | A check command failed in the build stage and later passed in the test stage of the same job. (command in `data`) |
+| A command that failed in one form and worked in another | fact | the same evidence, within one run of a stage: see below | A command failed in the test stage, and this form of it then worked. (command in `data`) |
 | A review stage that sent the job back to build | fact | a failed `test` or `review` stage with a later `build` stage | The review stage sent the job back to build 2 times (review attempts 1 and 2). |
 | A person's deny of a named stage | correction | an `approve-*` stage closed failed with `deniedBy` (a cancel is not a deny) | A person denied the approve-plan stage. |
 | A person's refusal of more files | correction | an `approve-plan` stage closed failed with `deniedBy`, when the last `plan`, `approve-plan` or `test` stage before it (interrupted ones skipped) is a `test` stage with files in `extraScope`. It replaces the sentence above, and the file names are not kept | A person refused more files for an approved plan. |
@@ -62,11 +64,20 @@ not the review, not the plan, not a gate's warning lines, not a command's output
 | A gate warning that repeated | fact | two or more attempts of one stage whose output kept gate warnings (`unverified` for gate-evidence, `promises` for gate-promise) | gate-evidence warned on the build stage 2 times in one job. |
 
 A check command is one whose words include `test`, `lint`, `tsc`, `typecheck`, `build`, `check`, `verify` or a known test runner.
+
+**Another form of the same command** (`src/forms.ts`) is a line with the same words that sends its output to other files: `pnpm install >
+install.log 2>&1` failed, `pnpm install 2>&1` worked. Any other difference (a flag, a folder, a variable) is another command, and is not
+paired. Only commands known to just look, and file reads, may stand between the two. Nothing is learned from a line whose end says nothing
+about the command (`x | tail`, `x; echo`), or from a line at the worker's 300-character cap. A form with an absolute or home path (but
+`/dev/null`), a name made for one run (`tmp.Ab12Cd`, a long number, mixed letters and digits) or a credential is not kept. Only package managers (`install`, `test`, `run`, ...) and common build and test
+tools teach one, and never a line with `NAME=value` on it. At most three
+per job.
+
 The same lesson from a later job is the same record (its id is a hash of what it says); it is made fresh again (`lastUsedAt`).
 
 ## A person's notes
 
-`memory.add.requested { text, type?, repo?, ref? }` adds a note with `source: "person"`; `type` defaults to `preference`, and a `repo`
+`memory.add.requested { text, type?, repo?, from?, ref? }` adds a note with `source: "person"`; `type` defaults to `preference`, and a `repo`
 makes it repo-scoped (global otherwise). The text is flattened to one line and must be 1 to 500 characters. `memory.remove.requested
 { id, ref? }` removes a record by id. Both are accepted only when the event's source, which the kernel stamps with the sending
 plugin's name, is in `personSources` (default `channel-telegram` and `channel-cli`, and every entry must be a channel). A person's
@@ -74,7 +85,19 @@ record never fades, so no other plugin may plant or remove one. The answer is `m
 `memory.removed { id, removed, ref? }` or `memory.refused { reason, kinds?, ref? }`, with `ref` echoed when it is a short plain token
 that the credential screen passes.
 
-The Telegram `/remember` and `/forget` commands that send these are a separate change.
+Telegram's `/remember` and `/forget` send these.
+
+## What it asks a person
+
+Both need `memory.write`, and a channel that listens (Telegram does, the terminal does not). Neither holds a job up.
+
+- **Why they said no.** On an `approval.denied` from a listed channel the plugin emits `memory.reason.requested { stageId }`. Telegram
+  asks the person who tapped, and sends the reply as an ordinary note of type `correction`.
+- **Whether to keep the reviewer's words.** When a job ends and a `review` stage in it had failed, the plugin emits
+  `memory.keep.requested { text }` with the plain line (ADR 0029) of the last one that said FAIL and wrote one, after "The AI reviewer sent the
+  work back: ". It stores nothing. A tap on Keep sends the same text back as `memory.add.requested` with `from: "review"`, which makes a
+  record with `source: "review"`. Its id comes from what it says, so a second tap is the same record, and it fades as a lesson does. Text
+  that looks like a credential is not offered: `memory.refused` names the kinds.
 
 ## Recall and ranking
 

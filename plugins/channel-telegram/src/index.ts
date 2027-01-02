@@ -83,6 +83,23 @@ interface ProgressRecord {
 }
 const progressKey = (jobId: string) => `progress:${jobId}`;
 
+/** What a person said no to, and how a note about it begins. */
+const SAID_NO = { plan: 'the plan', files: 'changing more files', merge: 'the merge', revert: 'undoing the change' } as const;
+/** A "why not?" message: the job its replies are about, and what was refused. Under why:<chat>:<message id>, so a reply names one job, after a restart too. */
+interface WhyRecord {
+  jobId: string;
+  no: keyof typeof SAID_NO;
+}
+const whyKey = (chat: number, messageId: number) => `why:${chat}:${messageId}`;
+
+/** The reviewer's words as offered for a job: exactly what Keep saves. Kept after the answer, without the text, so a job is asked about once. Under offer:<jobId>. */
+interface OfferRecord {
+  text: string;
+  sent: boolean;
+  answered?: boolean;
+}
+const OFFER = 'offer:';
+
 export interface TelegramChannelOptions {
   fetch?: FetchLike;
   sleep?: Sleep;
@@ -114,6 +131,8 @@ export interface TgMessage {
   text?: string;
   chat: { id: number };
   from?: TgUser;
+  /** The message this one replies to. */
+  reply_to_message?: { message_id?: number };
   /** Set when a message was sent on behalf of a chat (a channel, or an anonymous group admin). */
   sender_chat?: unknown;
   /** The bot a message was sent through (inline mode). */
@@ -244,6 +263,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
+  'With memory on, I ask why after a Deny, and offer to keep what the AI reviewer sent back. You can ignore both.',
   'Each job has one silent message here that keeps itself up to date. A new message about a job comes only when it failed or needs you.',
   'Details under a card shows the technical text.',
 ].join('\n');
@@ -256,6 +276,8 @@ const HELP = [
 const MEMORY_REPLIES = ['memory.added', 'memory.removed', 'memory.refused'];
 /** Answers are believed only from the plugin of this name. Any plugin that listens to the requests sees their ref. */
 const MEMORY_PLUGIN = 'memory';
+/** What the memory plugin asks a person: why they said no, and whether to keep the reviewer's words (ADR 0016, 3 Jan 2027). */
+const MEMORY_ASKS = ['memory.reason.requested', 'memory.keep.requested'] as const;
 /** The longest note the memory plugin keeps, after it is flattened to one line. */
 export const MAX_NOTE = 500;
 /** A record id as the memory plugin makes them. */
@@ -439,7 +461,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS, ...STEP_BEGINS],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS, ...STEP_BEGINS, ...MEMORY_ASKS],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -658,6 +680,115 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       // Last, for the same reason. A step that begins moves the job's progress message on.
       for (const type of STEP_BEGINS) ctx.on(type, (e) => refresh(e.jobId));
+
+      // ----- what memory asks (ADR 0016, 3 Jan 2027): why a person said no, and whether to keep the reviewer's words -----
+
+      // Both are optional, so both go without a sound (ADR 0030), one try at a time, and no job waits for them.
+      ctx.on(MEMORY_ASKS[0], (e) => {
+        const stageId = (e.payload as { stageId?: unknown } | null)?.stageId;
+        const no = e.source === MEMORY_PLUGIN && typeof stageId === 'string' ? denied.get(stageId) : undefined;
+        if (!e.jobId || !no || no.asked) return;
+        no.asked = true;
+        later(() => askWhy(e.jobId!, no.chat, no.kind));
+      });
+      ctx.on(MEMORY_ASKS[1], (e) => {
+        const text = (e.payload as { text?: unknown } | null)?.text;
+        if (e.source !== MEMORY_PLUGIN || !e.jobId || typeof text !== 'string') return;
+        offer(e.jobId, text);
+      });
+
+      /** Approval stages answered by a tap in this run: where, and whether there is nothing (more) to ask. The first tap is the one that counts. Another way to say no has no one to ask. */
+      const denied = new Map<string, { chat: number; kind: string; asked: boolean }>();
+
+      /** The job's title in quotes, for a line of Bulig's. Empty when the job cannot be read. */
+      const titleOf = async (jobId: string): Promise<string> => {
+        const job = await ctx.jobs.get(jobId).catch(() => undefined);
+        return job ? `"${plainLine(blankText(job.title, jobId), 200)}"` : 'the job';
+      };
+
+      async function askWhy(jobId: string, chat: number, kind: string): Promise<void> {
+        const title = await titleOf(jobId);
+        const card = await ctx.state.get<CardRecord>(cardKey(jobId));
+        const files = kind === 'plan' && Array.isArray(card?.payload.plain) && card.payload.plain.some((x) => (x as { from?: unknown } | null)?.from === 'test');
+        const what = kind === 'revert' ? `The change from ${title} stays.` : `Stopped: ${title}.`;
+        const sent = await api.call<{ message_id: number }>(
+          'sendMessage',
+          { chat_id: chat, text: shown(`${what} Why not? Reply to this message and I'll remember it. No reply needed.`, jobId), disable_notification: true },
+          { maxAttempts: 1 },
+        );
+        await ctx.state.set(whyKey(chat, sent.message_id), { jobId, no: files ? 'files' : (kind as WhyRecord['no']) } satisfies WhyRecord);
+      }
+
+      /** Send a person's reason to memory, as a note on the repo of the job it is about. Each reply to the same question is one more note. */
+      async function answerWhy(chat: number, { jobId, no }: WhyRecord, text: string): Promise<void> {
+        const job = await ctx.jobs.get(jobId);
+        if (!job) return say([chat], 'That job is no longer on record, so I did not keep your answer.');
+        const lead = `A person said no to ${SAID_NO[no]}`;
+        const answer = flattenNote(text);
+        // The title goes in whole or not at all: a cut could leave a piece of something the screen would have found.
+        const full = `${lead}, in the job "${job.title}": ${answer}`;
+        const note = full.length <= MAX_NOTE ? full : `${lead}: ${answer}`;
+        const most = MAX_NOTE - lead.length - 2;
+        if (note.length > MAX_NOTE) return say([chat], `That answer is ${answer.length} characters. It can be at most ${most}, so I did not keep it. Reply again with a shorter one.`);
+        askMemory(chat, 'add', 'memory.add.requested', { text: note, type: 'correction', repo: job.repo }, 'Sent your answer to memory', jobId);
+      }
+
+      /** True when an offer may be on record that reached no chat: on start, and after a send that failed. */
+      let offersLeft = true;
+      /** Jobs whose offer went out in this run, so a store that could not note it does not make the timer send it again. */
+      const sentOffers = new Set<string>();
+      /** Offer the reviewer's words, once per job. What is on record is what the message shows and what Keep saves. */
+      function offer(jobId: string, raw: string): void {
+        later(async () => {
+          if (await ctx.state.get(`${OFFER}${jobId}`)) return;
+          const text = plainLine(raw, MAX_NOTE);
+          // A note is saved as shown, so one with a held value in it is not offered with a blank in its place.
+          if (!text || raw.length > MAX_NOTE || blankText(text, jobId) !== text) return ctx.log.warn(`channel-telegram: did not offer the reviewer's words on job ${jobId}: they cannot be shown as they are`);
+          const record: OfferRecord = { text, sent: false };
+          await ctx.state.set(`${OFFER}${jobId}`, record);
+          await sendOffer(jobId, record);
+        });
+      }
+
+      async function sendOffer(jobId: string, record: OfferRecord): Promise<void> {
+        const text = [`${await titleOf(jobId)}: the AI reviewer sent this job back. Keep this note for next time?`, '', `| ${record.text}`, '', "These are the AI's words. Nothing is saved unless you tap Keep."].join('\n');
+        const reply_markup = { inline_keyboard: [[{ text: 'Keep', callback_data: `kp:${jobId}` }, { text: 'Skip', callback_data: `sk:${jobId}` }]] };
+        let sent = false;
+        const chats = await targets(jobId);
+        /** Every chat said no for good (the bot is blocked, the chat is gone), so another try would hear the same. */
+        let refused = chats.length > 0;
+        for (const chat_id of chats) {
+          try {
+            await api.call('sendMessage', { chat_id, text: shown(text, jobId), disable_notification: true, reply_markup }, { maxAttempts: 1 });
+          } catch (err) {
+            if (!(err instanceof TelegramError && (err.code === 400 || err.code === 403))) refused = false;
+            ctx.log.warn(`channel-telegram: the reviewer's words on job ${jobId} could not be offered in a chat: ${err instanceof Error ? err.message : String(err)}`);
+            continue;
+          }
+          if (sent) continue;
+          // Noted at the first chat that took it: a person there can answer while the next chat is still being tried, and that answer stays.
+          sent = true;
+          sentOffers.add(jobId);
+          if (!(await ctx.state.get<OfferRecord>(`${OFFER}${jobId}`))?.answered) await ctx.state.set(`${OFFER}${jobId}`, { ...record, sent });
+        }
+        if (sent) return;
+        // Given up, it reads as answered: an offer is optional, and nothing was kept.
+        if (refused) await ctx.state.set(`${OFFER}${jobId}`, { text: '', sent: true, answered: true } satisfies OfferRecord);
+        else offersLeft = true;
+      }
+
+      /** Send each offer that reached no chat. */
+      async function resendOffers(): Promise<void> {
+        if (!offersLeft) return;
+        offersLeft = false;
+        try {
+          for (const { key, value } of await ctx.state.list<OfferRecord>(OFFER)) if (!value.sent && !sentOffers.has(key.slice(OFFER.length))) await sendOffer(key.slice(OFFER.length), value);
+        } catch (err) {
+          // The store can fail for a moment. What else the timer does must still run.
+          offersLeft = true;
+          ctx.log.warn(`channel-telegram: could not look for unsent offers: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
 
       // ----- the message that follows a job (ADR 0030) -----
 
@@ -940,6 +1071,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         later(async () => {
           resendQueued = false;
           await resendCards();
+          await resendOffers();
           if (unsettled.size) await catchUp([...unsettled]);
         });
       }
@@ -1005,7 +1137,11 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         return `${s.name} #${s.attempt}  ${s.status}  ${secs}${note}`;
       }
 
-      async function handleText(chat: number, text: string): Promise<void> {
+      async function handleText(chat: number, text: string, replyTo?: number): Promise<void> {
+        if (replyTo !== undefined && !text.trim().startsWith('/')) {
+          const asked = await ctx.state.get<WhyRecord>(whyKey(chat, replyTo));
+          if (asked) return answerWhy(chat, asked, text);
+        }
         const [first = '', ...restLines] = text.trim().split('\n');
         const m = /^\/([a-z]+)(?:@\w+)?(?:\s+(.*))?$/i.exec(first.trim());
         if (!m) return say([chat], 'Send /help to see what I understand.');
@@ -1038,7 +1174,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       const memoryWaitMs = options.memoryWaitMs ?? DEFAULT_MEMORY_WAIT_MS;
       /** Emit a request to the memory plugin and wait for its answer. The text of a note is never logged. */
-      function askMemory(chat: number, asked: 'add' | 'remove', type: string, payload: Record<string, unknown>, sent: string): void {
+      function askMemory(chat: number, asked: 'add' | 'remove', type: string, payload: Record<string, unknown>, sent: string, jobId?: string): void {
         const ref = randomUUID();
         const timer = setTimeout(() => {
           if (!memoryWaits.delete(ref)) return;
@@ -1047,7 +1183,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         timer.unref();
         memoryWaits.set(ref, { chat, asked, timer });
         try {
-          ctx.emit(type, { ...payload, ref });
+          ctx.emit(type, { ...payload, ref }, jobId);
         } catch (err) {
           clearTimeout(timer);
           memoryWaits.delete(ref);
@@ -1284,6 +1420,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       // The stage part is optional only so that a card sent before stage ids existed is recognised and told it has expired.
       const CALLBACK = /^(ap|dn|dt):([0-9a-f-]{36}):(plan|merge|revert)(?::([0-9A-Za-z_-]{12}))?$/;
+      /** The buttons under the reviewer's words. One offer per job, so the job names it. */
+      const KEEP_OR_SKIP = /^(kp|sk):([0-9a-f-]{36})$/;
 
       async function handleButton(q: NonNullable<Update['callback_query']>): Promise<void> {
         const msg = q.message;
@@ -1303,6 +1441,30 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             .catch(() => undefined);
           return;
         }
+        const edit = (note: string) =>
+          api.call('editMessageText', {
+            chat_id: msg.chat.id,
+            message_id: msg.message_id,
+            text: shown(`${msg.text ?? ''}\n\n${note}`),
+            reply_markup: { inline_keyboard: [] },
+          });
+        const who = q.from?.username ? `@${q.from.username}` : (q.from?.first_name ?? 'you');
+        const [, answer, offered] = KEEP_OR_SKIP.exec(q.data ?? '') ?? [];
+        if (answer && offered) {
+          const record = await ctx.state.get<OfferRecord>(`${OFFER}${offered}`);
+          const job = await ctx.jobs.get(offered);
+          if (!record || record.answered || !job) {
+            await reply('This was already answered.');
+            await edit('Already answered.').catch(() => undefined);
+            return;
+          }
+          // Asked before it is marked: a stop in between lets the person tap again, and memory keeps the same words once.
+          if (answer === 'kp') askMemory(msg.chat.id, 'add', 'memory.add.requested', { text: record.text, type: 'fact', repo: job.repo, from: 'review' }, 'Sent the note to memory', offered);
+          await ctx.state.set(`${OFFER}${offered}`, { text: '', sent: true, answered: true } satisfies OfferRecord);
+          await reply(answer === 'kp' ? 'Keeping it' : 'Skipped');
+          await edit(answer === 'kp' ? `Keep tapped by ${who}.` : `Skipped by ${who}. Nothing was saved.`);
+          return;
+        }
         if (!m) return void (await reply('Unknown button.'));
         const [, action, jobId, kind, ref] = m as unknown as [string, 'ap' | 'dn' | 'dt', string, string, string | undefined];
         if (action === 'dt') {
@@ -1319,13 +1481,6 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           });
           return;
         }
-        const edit = (note: string) =>
-          api.call('editMessageText', {
-            chat_id: msg.chat.id,
-            message_id: msg.message_id,
-            text: shown(`${msg.text ?? ''}\n\n${note}`),
-            reply_markup: { inline_keyboard: [] },
-          });
 
         const job = await ctx.jobs.get(jobId);
         const open = job?.status === 'awaiting_approval' ? (await ctx.jobs.stages(jobId)).find((s) => s.name === `approve-${kind}` && s.status === 'running') : undefined;
@@ -1337,12 +1492,15 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           await edit('Expired: the job is not waiting for this any more.').catch(() => undefined);
           return;
         }
-        const who = q.from?.username ? `@${q.from.username}` : (q.from?.first_name ?? 'you');
         if (action === 'ap') {
+          // A Deny tapped right after this one does not count, so it must not be asked about.
+          if (!denied.has(open.id)) denied.set(open.id, { chat: msg.chat.id, kind, asked: true });
           ctx.emit('approval.granted', { jobId, kind, stageId: open.id }, jobId);
           await reply('Approved');
           await edit(`Approved by ${who}`);
         } else {
+          // Kept before the emit, so the question for the reason finds it. A second tap on the same card asks nothing more.
+          if (!denied.has(open.id)) denied.set(open.id, { chat: msg.chat.id, kind, asked: false });
           ctx.emit('approval.denied', { jobId, kind, stageId: open.id }, jobId);
           await reply('Denied');
           await edit(`Denied by ${who}`);
@@ -1367,7 +1525,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           ctx.log.warn(`channel-telegram: ignored a message from user ${msg.from?.id ?? 'unknown'}, who is not in allowedUserIds`);
           return;
         }
-        await handleText(msg.chat.id, msg.text);
+        await handleText(msg.chat.id, msg.text, msg.reply_to_message?.message_id);
       }
 
       // ----- the poll loop -----

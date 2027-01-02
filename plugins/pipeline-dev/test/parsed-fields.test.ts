@@ -40,6 +40,9 @@ const EXPECTED: Record<string, Expected> = {
   'packages/text/src/index.ts :: marker-regex :: VERDICT': { n: 2, why: 'VERDICT: parseVerdict, the verdict line and the check that a PASS is on it' },
   'packages/text/src/index.ts :: marker-regex :: PLAIN': { n: 1, why: 'PLAIN: parsePlain finds the line a stage wrote for the person (ADR 0029). Display only, see DISPLAY_FIELDS' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parsePlain': { n: 1, why: 'display only: the words on the short approval card. Nothing reads them back' },
+  'plugins/memory/src/forms.ts :: new-regexp :: RegExp': { n: 1, why: 'built from a fixed pattern. Reads a command from the worker\'s evidence, to drop one that gives a credential' },
+  'plugins/memory/src/lessons.ts :: call-with-text :: parseVerdict': { n: 1, why: 'only a review that said FAIL is offered to the person. It decides whether to ask, and nothing else' },
+  'plugins/memory/src/lessons.ts :: call-with-text :: parsePlain': { n: 1, why: 'display only: what the reviewer sent back, offered to the person word for word. Saved as a note, marked as the AI\'s, only on a tap (ADR 0016)' },
   'plugins/gate-evidence/src/claims.ts :: marker-regex :: VERDICT': { n: 1, why: 'CLAIMS: a "VERDICT: PASS" claim with no test run behind it' },
   'plugins/gate-evidence/src/claims.ts :: new-regexp :: RegExp': { n: 5, why: 'CLAIMS: claim patterns built from fixed pieces, not from text' },
   'plugins/gate-evidence/src/run-lines.ts :: new-regexp :: RegExp': { n: 2, why: 'the names of test and build runners, built from fixed pieces and matched on a recorded command, to pick the words of a warning' },
@@ -55,6 +58,7 @@ const EXPECTED: Record<string, Expected> = {
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 7, why: 'not a decision, only cut to length: the critique on the plan card, which a person reads (ADR 0028), the plan and the critique for the next stage\'s prompt, where renderPrompt fences them as data (ADR 0017 point 3), and, for the PR body, unfenced and screened by the github plugin before the push, the plan and the review, and on a hand-over (ADR 0023) the plan and what the failing stage said' },
   // Markers that are not read from model text.
   'plugins/channel-telegram/src/index.ts :: marker-regex :: (ap|dn|dt)': { n: 1, why: 'the data of a button a person taps, not model text' },
+  'plugins/channel-telegram/src/index.ts :: marker-regex :: (kp|sk)': { n: 1, why: 'the data of a button a person taps, not model text' },
   'plugins/channel-telegram/src/index.ts :: marker-regex :: HTTPS': { n: 1, why: 'the check on a link before it is shown as one' },
   'plugins/worker-gateway/src/address.ts :: marker-regex :: FFFF': { n: 1, why: 'an IP address' },
   'packages/text/src/index.ts :: new-regexp :: RegExp': { n: 1, why: 'a copy of a fixed pattern' },

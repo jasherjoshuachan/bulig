@@ -1,6 +1,6 @@
 # 0016. Memory, monitors and reflections
 
-Status: accepted, 22 Dec 2026 (Jasher). Shipped in #135 to #149 (84b4a79). Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
+Status: accepted, 22 Dec 2026 (Jasher). Point 3 amended 3 Jan 2027, approved by the owner: see "Amendment: what else it may learn". Shipped in #135 to #149 (84b4a79). Build order step 6 in the target spec. Roadmap v0.4 "Memory" (shipped after v0.5, as the spec's build
 order wins over the README table).
 
 ## Context
@@ -34,7 +34,7 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
 3. **Lessons come from facts already on record, with no model.** When a job ends (`job.status` done, failed or cancelled), the memory
    plugin writes repo-scoped lessons from structured fields only, never from free text a model wrote: a check command that failed and
    later passed (fact), a review stage that sent the job back to build, counted by stage and attempt and not quoting the reviewer
-   (fact), a person's deny of a named stage (correction; today's `approval.denied` carries no reason, so the lesson says which stage
+   (fact), a person's deny of a named stage (correction; `approval.denied` carries no reason, so the lesson says which stage
    was denied and nothing more. Addendum, 2 Jan 2027: [ADR 0026](0026-ask-for-one-more-file.md) asks for more files under the
    `approve-plan` name too, so a denial of that question is kept as "A person refused more files for an approved plan.", still with no
    file names), a revert offered by Eyes (fact), a gate warning that repeated (fact; the lesson names only the gate,
@@ -84,6 +84,42 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
     that requests recall). `fs.export` for the memory plugin's readable files. `net.http` for the monitor's HTTP checks. None is
     kernel-enforced at this step.
 
+## Amendment: what else it may learn (3 Jan 2027, approved by the owner)
+
+Point 3 kept facts only. A record of most jobs holds little that the next job can use, so three more things may become a note. Recall stays
+in shadow mode: none of this puts a note in a prompt.
+
+1. **Why a person said no.** After a tap on Deny the channel asks why, and a reply to that message becomes a note on the repo
+   (`correction`, `source: "person"`, so it does not fade). The job ends at the tap, as before, and nothing waits for an answer. The
+   memory plugin decides that a deny is worth a question (`memory.reason.requested`), so an install without it asks nothing. The channel
+   asks only for a deny that was a tap of its own: `/cancel`, a deny from the host and a deny in the terminal are not followed by a
+   question. A reply names its job by the message it replies to, kept in the channel's state, so two questions at once cannot be mixed up
+   and a restart loses none. It is read under the same rules as a command: an allowed chat, a person in `allowedUserIds`, no forward.
+2. **What the reviewer said when it sent the work back, if a person keeps it.** This is text a model wrote, which point 3 ruled out. It
+   is saved only on a person's tap. At the end of a job whose review failed, the plugin offers the `PLAIN` line (ADR 0029) of the last
+   review that said FAIL, once (`memory.keep.requested`), and the channel shows exactly the text that would be saved, as the AI's words, with
+   Keep and Skip. No tap, no note. A kept one starts with "The AI reviewer sent the work back:" and has `source: "review"`, so it reads as
+   the AI's wherever it goes. It fades as a lesson does, since the tap is a person's but the words are not. A line with a credential
+   whose shape the screen knows is not offered. One with a password made of plain words is, and the person sees it before it is saved. The
+   red-team fixture `forged-review-note` attacks it.
+3. **The form of a command that worked.** A command that fails in one form and works in another is a fact on record too, and it need not be
+   a check: an install that fails with its output sent to a file, and works without. It is read from the worker's evidence, never from a
+   reply. Two lines are the same command only when every word is the same and they differ in the files their output goes to, in one run of
+   one stage, with nothing in between but commands known to only look. That misses real cases (another flag, a variable in front), on
+   purpose: with a wider rule, a command that did less would pass for a fix. A form with an absolute or home path, a name made for one
+   run, or a credential is not kept, and none is cut to fit. Only lines of a short list of package managers, build and test tools are kept,
+   with no `NAME=value` on them: a password given to another program can be an ordinary word, and no screen knows it. A flag or setting
+   named like a credential drops the line, here and for a check command. What stays open: a password given as a bare
+   word, or after a name that is not on the rule's fixed list (`make seed swordfish`, `npm run seed -- -a swordfish`, `--pin`, `--pat`,
+   `--session-id`), and for a check command in any program. And a command that fails now and then can pass for one whose form mattered.
+
+The terminal channel asks neither question: it has no commands for notes. Nothing is saved there that a person did not ask for.
+
+What this costs: two optional messages without a sound. A question that Telegram did not take, or that a stop of Bulig cut off, is not
+asked again. An offer on record is, on the next start or the resend timer, until Telegram refuses it for good; one that
+Telegram took while its answer was lost can come twice. After a Keep that memory cannot save (it is full, or off) the person is told, and
+the buttons are gone: `/remember` still takes the words. A reply that looks like a credential is refused, and as with `/remember` it stays in the chat and in the event log.
+
 ## Order of work
 
 1. `ctx.state` list and delete, both adapters, shared suite (kernel, HIGH tier).
@@ -112,6 +148,8 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
 - Is 30 days the right half-life? It is a guess until there is a month of jobs to look at.
 
 ## In my words (Jasher)
+
+Written for the decision of 22 Dec 2026. Since the amendment of 3 Jan 2027 one thing a model said can be kept too, on a tap.
 
 Bulig should stop making the same mistake twice on the same repo. After a job it writes down what the record
 proves, not what a model guesses, and before the next job it reads its notes, first only into the log until I'm happy with them, then

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formsThatWorked } from '../src/forms.ts';
 import { isCheckCommand, noteRuns } from '../src/lessons.ts';
 import { createMemoryPlugin, MAX_PER_SCOPE, MAX_REPO_CHARS, aliasOf, cutWhole, flatten, screenRepo, newRecord, queryOf, rank, recordKey, screenRecord, tokenize, type MemoryRecord } from '../src/index.ts';
 import { fakeCtx } from './fake.ts';
@@ -12,6 +13,7 @@ import { fakeCtx } from './fake.ts';
  * - capped inside the step, so the cap is what is timed: isCheckCommand (reads 300 characters), aliasOf (over MAX_REPO_CHARS it
  *   names nothing), noteRuns (reads 1,000 characters of each record, and screens those whole), rank and the plugin's recall (read
  *   1,000 characters of the title), the plugin's add (refuses a note over 2,000 characters before any work).
+ * formsThatWorked skips a line at the worker's own cap, so it is timed on 300 lines just under it.
  * Each step takes a few ms on a laptop; the budget is about ten times the slowest, and the best of three runs is taken so a busy CI
  * machine does not flake it, while a quadratic step (seconds at 100 KB) still fails at once.
  */
@@ -75,6 +77,17 @@ describe(`hostile input: 1 MB of each shape finishes each step in under ${BUDGET
       const ev = Array.from({ length: 300 }, (_, i) => ({ kind: 'run', target: t, ok: i % 2 === 1 }));
       noteRuns({ runs: [] }, 'build', ev);
     });
+  });
+
+  it('the forms of 300 commands at the longest length read, and a 1 MB one', async () => {
+    const shapes = ['pnpm i > a 2>&1 && ', 'a > b ', '"$', "'", '\\a', '2>&1', 'a=$', '> '];
+    const slow: string[] = [];
+    for (const shape of [...SHAPES, ...shapes]) {
+      const records = [big(shape), ...Array.from({ length: 300 }, () => big(shape).slice(0, 299))].map((target, i) => ({ kind: 'run', tool: 'Bash', target, ok: i % 2 === 1 }));
+      const ms = await bestOf3(() => formsThatWorked(records));
+      if (ms >= BUDGET_MS) slow.push(`${JSON.stringify(shape)}: ${ms.toFixed(0)} ms`);
+    }
+    expect(slow).toEqual([]);
   });
 
   it('ranking a full scope against a 1 MB task title', async () => {

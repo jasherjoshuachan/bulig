@@ -107,7 +107,7 @@ const num = (p: unknown, key: string): number => {
 };
 
 /** Errors that usually pass if you try again: GitHub hiccups and network drops. */
-export const TRANSIENT = /internal server error|bad gateway|service unavailable|gateway time-?out|HTTP 5\d\d|\b50[0-4]\b|timed out|connection (reset|refused|closed)|(failed|couldn't) (to )?connect to|network is unreachable|no route to host|could not resolve host|temporarily unavailable|early EOF|RPC failed|unexpected disconnect/i;
+export const TRANSIENT = /internal server error|bad gateway|service unavailable|gateway time-?out|HTTP 5\d\d|\b50[0-4]\b|timed out|connection (reset|refused|closed)|(failed|couldn't) (to )?connect to|error connecting to|network is unreachable|no route to host|could not resolve host|temporarily unavailable|early EOF|RPC failed|unexpected disconnect/i;
 
 /**
  * Refuse to touch a job worktree that is reached through a symlink. `<repo>/.worktrees` and
@@ -970,7 +970,8 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
        * (is the PR still the one we mean); a gate that says no has already answered for itself. Pending checks are looked at again every
        * checksPollMs, up to checksWaitMs. A head with no checks yet is waited on for `graceMs` before it counts as having none. An
        * incomplete read is never judged: with `pollIncomplete` it is read again on the next round (and is an error once the wait runs
-       * out), otherwise it ends the wait at once.
+       * out), otherwise it ends the wait at once. The same goes for a read that still fails in a way that looks temporary after its tries:
+       * a network drop longer than the tries does not end a wait that has minutes left.
        */
       const awaitChecks = async (o: {
         cwd: string | GitPin;
@@ -985,12 +986,23 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         const deadline = started + checksWaitMs;
         for (;;) {
           if (await o.over()) return { outcome: 'stopped' };
-          if (!(await o.gate())) return { outcome: 'stopped' };
+          const readLater = (error: string) => o.pollIncomplete && TRANSIENT.test(error);
+          let gateError: string | undefined;
+          try {
+            if (!(await o.gate())) return { outcome: 'stopped' };
+          } catch (err) {
+            if (!readLater(message(err))) throw err;
+            gateError = message(err);
+          }
           const askedAt = Date.now();
-          const got = await readChecks(o.cwd, o.headSha, o.signal);
-          if ('error' in got) return (await o.over()) ? { outcome: 'stopped' } : { outcome: 'error', error: got.error };
-          let waitingOn: { pending: string[] } | { incomplete: string } | 'nochecks';
-          if ('incomplete' in got) {
+          // The checks are not read on a round whose gate could not be: nobody knows yet that the PR is still the one we mean.
+          const got = gateError === undefined ? await readChecks(o.cwd, o.headSha, o.signal) : { error: gateError };
+          let waitingOn: { pending: string[] } | { incomplete: string } | { unread: string } | 'nochecks';
+          if ('error' in got) {
+            if (await o.over()) return { outcome: 'stopped' };
+            if (!readLater(got.error)) return { outcome: 'error', error: got.error };
+            waitingOn = { unread: got.error };
+          } else if ('incomplete' in got) {
             if (await o.over()) return { outcome: 'stopped' };
             if (!o.pollIncomplete) return { outcome: 'incomplete', detail: got.incomplete };
             waitingOn = { incomplete: got.incomplete };
@@ -1015,6 +1027,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (left <= 0) {
             if (waitingOn === 'nochecks') return cfg.allowNoChecks ? { outcome: 'passed', count: 0 } : { outcome: 'nochecks' };
             if ('incomplete' in waitingOn) return { outcome: 'incomplete', detail: waitingOn.incomplete };
+            if ('unread' in waitingOn) return { outcome: 'error', error: waitingOn.unread };
             return { outcome: 'pending', pending: waitingOn.pending, minutes: Number((checksWaitMs / 60_000).toFixed(1)) };
           }
           await nap(Math.min(checksPollMs, left), o.signal);

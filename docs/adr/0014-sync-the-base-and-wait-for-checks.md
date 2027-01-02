@@ -58,6 +58,10 @@ Two new steps, both run by the github plugin without Claude, both recorded as st
 - **An incomplete read is read again in the checks step.** The merge step refuses at once on an incomplete read (asking again may read
   every page). The checks step has no person to ask, so it reads again on the next poll, never judges an incomplete read, and fails with
   `error` if the wait runs out first.
+- **So is a read that fails in a way that looks temporary.** A network drop can outlast the tries of one read (a few seconds), and the
+  checks step has up to `checksWaitMs`. It reads again on the next poll and fails with `error` once the wait runs out. An error that will
+  not pass, such as bad credentials, still fails the job at once. The merge step keeps its own rules: a PR
+  it cannot read is a refusal, and is asked again; checks it cannot read after the tries fail the job.
 - **A cancelled job does not wait for its checks stage.** Nothing in that stage writes into the worktree, so, like an approval stage,
   it does not hold up the cleanup of a job that ended. The github plugin says nothing when the job ended or the plugin stopped; a stop
   leaves the stage running, so a restart waits again.

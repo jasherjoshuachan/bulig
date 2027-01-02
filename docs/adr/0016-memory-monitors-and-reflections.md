@@ -99,8 +99,9 @@ in shadow mode: none of this puts a note in a prompt.
    is saved only on a person's tap. At the end of a job whose review failed, the plugin offers the `PLAIN` line (ADR 0029) of the last
    review that said FAIL, once (`memory.keep.requested`), and the channel shows exactly the text that would be saved, as the AI's words, with
    Keep and Skip. No tap, no note. A kept one starts with "The AI reviewer sent the work back:" and has `source: "review"`, so it reads as
-   the AI's wherever it goes. It fades as a lesson does, since the tap is a person's but the words are not. A line with a credential in it
-   is not offered. The red-team fixture `forged-review-note` attacks it.
+   the AI's wherever it goes. It fades as a lesson does, since the tap is a person's but the words are not. A line with a credential
+   whose shape the screen knows is not offered. One with a password made of plain words is, and the person sees it before it is saved. The
+   red-team fixture `forged-review-note` attacks it.
 3. **The form of a command that worked.** A command that fails in one form and works in another is a fact on record too, and it need not be
    a check: an install that fails with its output sent to a file, and works without. It is read from the worker's evidence, never from a
    reply. Two lines are the same command only when every word is the same and they differ in the files their output goes to, in one run of
@@ -109,14 +110,15 @@ in shadow mode: none of this puts a note in a prompt.
    run, or a credential is not kept, and none is cut to fit. Only lines of a short list of package managers, build and test tools are kept,
    with no `NAME=value` on them: a password given to another program can be an ordinary word, and no screen knows it. A flag or setting
    named like a credential drops the line, here and for a check command. What stays open: a password given as a bare
-   word, or after a flag whose name does not say so (`make seed swordfish`, `npm run seed -- -a swordfish`, and for a check command any
-   program). And a command that fails now and then can pass for one whose form mattered.
+   word, or after a name that is not on the rule's fixed list (`make seed swordfish`, `npm run seed -- -a swordfish`, `--pin`, `--pat`,
+   `--session-id`), and for a check command in any program. And a command that fails now and then can pass for one whose form mattered.
 
 The terminal channel asks neither question: it has no commands for notes. Nothing is saved there that a person did not ask for.
 
 What this costs: two optional messages without a sound. A question that Telegram did not take, or that a stop of Bulig cut off, is not
-asked again. An offer on record is, on the next start or the resend timer, until Telegram refuses it for good. A reply that looks like a credential is refused, and as with `/remember`
-it stays in the chat and in the event log.
+asked again. An offer on record is, on the next start or the resend timer, until Telegram refuses it for good; one that
+Telegram took while its answer was lost can come twice. After a Keep that memory cannot save (it is full, or off) the person is told, and
+the buttons are gone: `/remember` still takes the words. A reply that looks like a credential is refused, and as with `/remember` it stays in the chat and in the event log.
 
 ## Order of work
 

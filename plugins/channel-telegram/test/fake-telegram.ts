@@ -35,6 +35,8 @@ export class FakeTelegram {
   /** Ids of the progress messages. */
   private silent = new Set<number>();
   private sockets = new Set<import('node:net').Socket>();
+  /** Messages to this chat are taken and never answered, except progress messages. */
+  hangIn?: number;
   apiBase = '';
 
   constructor(token = 'fake-token-123') {
@@ -144,7 +146,7 @@ export class FakeTelegram {
     const silent = method === 'sendMessage' && isProgress(params) ? 'progress.send' : method === 'editMessageText' && this.silent.has(params.message_id) ? 'progress.edit' : undefined;
     const fault = this.faults.get(silent ?? method)?.shift();
     if (fault?.kind === 'drop') return void req.socket.destroy();
-    if (fault?.kind === 'hang') return; // takes the call and never answers
+    if (fault?.kind === 'hang' || (method === 'sendMessage' && !silent && params.chat_id === this.hangIn)) return; // takes the call and never answers
     if (fault?.kind === 'status') return send(fault.status, fault.body);
 
     if (method === 'getUpdates') {

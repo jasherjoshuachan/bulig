@@ -269,6 +269,24 @@ describe('keeping what the reviewer sent back', () => {
     expect(messages(fake, 'Keep this note')).toHaveLength(1);
   });
 
+  it('an answer given in one chat while another is still being tried stays the answer', async () => {
+    const fake = await startFake();
+    const b = await start(fake, { allowedChatIds: [CHAT, OTHER], resendCardsEverySec: 0 });
+    fake.hangIn = OTHER;
+    const job = await sentBack(b);
+    await until(() => fake.sent().some((c) => c.params.chat_id === OTHER && String(c.params.text).includes(SAID)), 'the second chat');
+    fake.press(CHAT, 5, OFFER, `sk:${job.id}`);
+    await until(() => fake.edits().length === 1, 'the tap');
+    await shutdown(b);
+    fake.hangIn = undefined;
+    const again = await start(fake, { allowedChatIds: [CHAT, OTHER] }, { dbPath: b.dbPath });
+    fake.press(CHAT, 5, OFFER, `kp:${job.id}`);
+    await until(() => fake.edits().length === 2, 'the second tap');
+    await quiet(again);
+    expect(String(fake.edits()[1]!.params.text)).toContain('Already answered.');
+    expect(await notes(again)).toEqual([]);
+  });
+
   it('an offer Telegram refuses for good is given up, not tried for ever', async () => {
     const fake = await startFake();
     const b = await start(fake, { resendCardsEverySec: 0.05 });

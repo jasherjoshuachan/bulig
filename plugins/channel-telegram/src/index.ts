@@ -754,22 +754,26 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const text = [`${await titleOf(jobId)}: the AI reviewer sent this job back. Keep this note for next time?`, '', `| ${record.text}`, '', "These are the AI's words. Nothing is saved unless you tap Keep."].join('\n');
         const reply_markup = { inline_keyboard: [[{ text: 'Keep', callback_data: `kp:${jobId}` }, { text: 'Skip', callback_data: `sk:${jobId}` }]] };
         let sent = false;
-        /** Every chat said no for good (the bot is blocked, the chat is gone), so another try would hear the same. */
         const chats = await targets(jobId);
+        /** Every chat said no for good (the bot is blocked, the chat is gone), so another try would hear the same. */
         let refused = chats.length > 0;
         for (const chat_id of chats) {
           try {
             await api.call('sendMessage', { chat_id, text: shown(text, jobId), disable_notification: true, reply_markup }, { maxAttempts: 1 });
-            sent = true;
           } catch (err) {
             if (!(err instanceof TelegramError && (err.code === 400 || err.code === 403))) refused = false;
             ctx.log.warn(`channel-telegram: the reviewer's words on job ${jobId} could not be offered in a chat: ${err instanceof Error ? err.message : String(err)}`);
+            continue;
           }
+          if (sent) continue;
+          // Noted at the first chat that took it: a person there can answer while the next chat is still being tried, and that answer stays.
+          sent = true;
+          sentOffers.add(jobId);
+          if (!(await ctx.state.get<OfferRecord>(`${OFFER}${jobId}`))?.answered) await ctx.state.set(`${OFFER}${jobId}`, { ...record, sent });
         }
-        if (sent) sentOffers.add(jobId);
+        if (sent) return;
         // Given up, it reads as answered: an offer is optional, and nothing was kept.
-        if (sent) await ctx.state.set(`${OFFER}${jobId}`, { ...record, sent });
-        else if (refused) await ctx.state.set(`${OFFER}${jobId}`, { text: '', sent: true, answered: true } satisfies OfferRecord);
+        if (refused) await ctx.state.set(`${OFFER}${jobId}`, { text: '', sent: true, answered: true } satisfies OfferRecord);
         else offersLeft = true;
       }
 

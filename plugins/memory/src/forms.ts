@@ -87,15 +87,16 @@ const mayTeach = ([program = '', first = '', second = '']: string[]): boolean =>
 const SETTING = /(?:^|[\s'"])[A-Za-z_]\w*[:+?]?=/;
 
 /** A name that says its value is a credential. Not `--passWithNoTests`, `--author` or `--keyword`. */
-const CREDENTIAL_NAME = /pass(?!-?with)|pwd|(?<![a-z])pw(?![a-z])|secret|token|key(?!word|board)|auth(?!or)|cred|login|otp(?![a-z])/i;
+const CREDENTIAL_NAME = /pass(?!-?with)|pwd|(?<![a-z])pw(?![a-z])|secret|token|key(?!word|board)|auth(?!ors?(?![a-z]))|bearer|cookie|cred|jwt|login|otp(?![a-z])/i;
 /** Such a name with its value behind a `:` or `=`: a setting, a header, a field of some JSON. */
 const NAMED_VALUE = new RegExp(`(?:${CREDENTIAL_NAME.source})[\\w-]*['"]?\\s*[:+?]?[:=]`, 'i');
 /**
  * Does a command name a credential it is given: a flag called that (`--password x`), a named value (`API_KEY=x`, `"X-Api-Key: x"`),
- * `-u name:word`, or `-pword`? findSecrets knows a credential by its shape, and a password made of words has none.
+ * a bearer token, `-u name:word`, or `-pword`? findSecrets knows a credential by its shape, and a password made of words has none.
  */
 export const givesCredential = (command: string): boolean =>
   NAMED_VALUE.test(command) ||
+  /\bbearer\s/i.test(command) ||
   /(?:^|\s)-p(?!arallel\b)[^\s=]|(?:^|\s)(?:-u|--user)[\s=]?[^\s:]+:\S/.test(command) ||
   command.split(/\s+/).some((w) => /^['"]?-/.test(w) && CREDENTIAL_NAME.test(w.split('=')[0]!));
 

@@ -1,4 +1,6 @@
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { inspect } from 'node:util';
 import { definePlugin, type BuligEvent, type Plugin, type PluginContext } from '@bulig/plugin-sdk';
@@ -770,28 +772,42 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
 
       /**
        * What the reviewed commit changes, against the base it will merge into, held to the list the person approved (ADR 0029). The
-       * commit step reads only what is uncommitted, so a commit an edit stage made itself is seen here and not there. It reports and
-       * refuses nothing: the merge card shows it. Undefined when there is no list or git cannot say, so the card claims nothing.
+       * commit step reads only what is uncommitted, so a commit an edit stage made itself is seen here and not there. It reads what
+       * origin holds, after the push, in a new repository of its own: the job's git directory is the stage's to write, and git does not
+       * check an object there against its id, while a fetch works out the id of everything it receives. It reports and refuses nothing:
+       * the merge card shows it. Undefined when there is no list or git cannot say, so the card claims nothing.
        */
       const scopeReport = async (pin: GitPin, payload: unknown, base: string, reviewed: string) => {
+        // The worktree is not looked at: a link in the PR shows by its mode below, and is named there rather than ending the report.
+        let rules: ReturnType<typeof readScopeRules>;
         try {
-          // The worktree is not looked at: a link in the PR shows by its mode below, and is named there rather than ending the report.
-          const rules = readScopeRules(payload, undefined);
-          // A shallow file ends the history where it says, which can move the point the two sides are compared from.
-          const shallow = await runGit(pin, ['rev-parse', '--is-shallow-repository']);
-          if (shallow.code !== 0 || shallow.stdout.trim() !== 'false') return undefined;
-          const diff = await runGit(pin, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
-          if (diff.code !== 0) return undefined;
+          rules = readScopeRules(payload, undefined);
+        } catch {
+          return undefined;
+        }
+        let fresh: string | undefined;
+        try {
+          const url = must('git config', await runGit(pin, ['config', '--get', 'remote.origin.url']));
+          fresh = await mkdtemp(join(tmpdir(), 'bulig-scope-'));
+          const own = fresh;
+          must('git init', await runGit(own, ['init', '--quiet', '--bare', '--template=', '.']));
+          // Names and modes are all the list needs, so no file content is asked for.
+          must('git fetch', await again(() => runGit(own, ['fetch', '--quiet', '--no-tags', '--filter=blob:none', url, base, reviewed], true)));
+          const diff = await runGit(own, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
+          if (diff.code !== 0) throw new StepError(`git diff failed: ${clipText(diff.stderr.trim(), 200)}`);
           const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);
           const changed = parseRawDiffZ(diff.stdout);
-          if (!changed) return undefined;
+          if (!changed) throw new StepError('git listed a change in a form that is not known');
           // The commit step never commits a symlink or a submodule link, so one in the PR is outside whatever the lists say.
           const isLink = (c: Changed) => c.mode === '120000' || c.mode === '160000';
           const unlisted = changed.filter((c) => isLink(c) || !matches(c.path, rules.scope));
           const outside = unlisted.filter((c) => isLink(c) || !matches(c.path, rules.allow)).map((c) => c.path);
           return { outside: outside.slice(0, 50), outsideCount: outside.length, allowed: unlisted.length - outside.length };
-        } catch {
+        } catch (err) {
+          ctx.log.warn(`github: the PR's files were not held to the approved list, so the merge card claims nothing about them: ${message(err)}`);
           return undefined;
+        } finally {
+          if (fresh) await rm(fresh, { recursive: true, force: true }).catch(() => {});
         }
       };
 
@@ -819,7 +835,6 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           }
           // The base is the remote's own answer, as a commit id, read now (see remoteBase). No short name is looked up after the stage.
           const base = await remoteBase(pin);
-          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, event.payload, base, reviewed);
           // The door, before the push: the branch name, the title, the body, and every commit `reviewed` holds that the base does not,
           // each by itself. Only the two commit ids go in; HEAD is not read.
           const screenNote = door(
@@ -847,6 +862,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           if (view.headRefOid !== reviewed) {
             throw new StepError(`the PR head is ${short(view.headRefOid)} but the reviewed commit is ${short(reviewed)}`);
           }
+          const scopeCheck = base === undefined ? undefined : await scopeReport(pin, event.payload, base, reviewed);
           // A PR from an earlier round still holds that round's review, which would speak for code it never saw. This body went through the
           // door above. Not `gh pr edit`: old versions of gh fail in it over project boards, whatever is being edited.
           if (reused && typeof body === 'string' && body) {

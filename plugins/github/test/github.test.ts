@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -752,6 +752,40 @@ describe('pr.requested', () => {
     expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['evil.sh'], outsideCount: 1, allowed: 0 } });
   });
 
+  it('reads the change from origin, so an object the stage rewrote in the job repository hides nothing (ADR 0029)', async () => {
+    const h = await setup();
+    writeFileSync(join(h.repo, 'kept.txt'), 'x\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-m', 'a second file on main');
+    git(h.repo, 'push', 'origin', 'main');
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-10' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    // The stage deletes a file nobody approved, then writes its own tree over the base's: to git in this folder the two are the same.
+    git(cwd, 'rm', '-q', 'a.txt');
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
+    const sha = git(cwd, 'rev-parse', 'HEAD');
+    const objects = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
+    const fileOf = (rev: string) => git(cwd, 'rev-parse', rev).replace(/^(..)/, `${objects}/$1/`);
+    const theirs = fileOf(`${base}^{tree}`);
+    chmodSync(theirs, 0o644);
+    writeFileSync(theirs, readFileSync(fileOf(`${sha}^{tree}`)));
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('');
+    // A temp folder of its own, so what the report leaves behind can be counted.
+    const scratch = join(h.root, 'scratch');
+    mkdirSync(scratch);
+    vi.stubEnv('TMPDIR', scratch);
+    try {
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-10', title: 'T', body: '', expectSha: sha, scope: ['kept.txt'] });
+      const { scopeCheck } = (await h.waitFor('pr.opened')).payload as { scopeCheck: unknown };
+      expect(scopeCheck).toMatchObject({ outside: ['a.txt'], outsideCount: 1 });
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(git(h.origin, 'diff', '--name-only', `${base}...${sha}`)).toBe('a.txt');
+  });
+
   it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {
     const h = await setup();
     // A link the base already holds: removing it inside the approved list is an ordinary change.
@@ -788,6 +822,22 @@ describe('pr.requested', () => {
     git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', 'by the stage');
     h.fire('pr.requested', { cwd, branch: 'bulig/x-6', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD'), scope: ['a.txt'] });
     expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['a.txt'], outsideCount: 1, allowed: 0 } });
+  });
+
+  it('opens the PR and claims nothing about its files when they cannot be read from origin (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-11' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    vi.stubEnv('TMPDIR', join(h.root, 'not-there')); // so the new repository cannot be made
+    try {
+      h.fire('pr.requested', { cwd, branch: 'bulig/x-11', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT });
+      expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('opens the PR with no report when the request carries no list, or one it cannot read', async () => {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,6 +98,50 @@ describe('bulig worker, arguments', () => {
     expect(w.err.join('\n')).not.toContain('a-canary-value');
     expect(w.stops).toHaveLength(0);
     expect(w.out.join('\n')).not.toContain('is asking');
+  });
+
+  describe('timing settings in the shared config', () => {
+    /** A world whose credentials plant a home canary, so a start that got that far leaves a file. */
+    const planting = (config: Record<string, unknown>) => {
+      const w = world(config);
+      const creds = join(w.root, 'creds');
+      mkdirSync(creds);
+      writeFileSync(join(creds, 'canaries'), 'file=a-home-canary-value\n');
+      w.io.env = { TOK: 'a-token-long-enough-0123', CREDENTIALS_DIRECTORY: creds };
+      return { ...w, planted: () => existsSync(join(w.io.home, '.aws')) };
+    };
+    const RANGES = { timeoutMs: '1 to 86400000', stopGraceMs: '0 to 3600000', installTimeoutMs: '1 to 86400000' };
+    const bad = Object.entries(RANGES).flatMap(([name, range]) => ['20 min', '1200000', null, -1, 1.5, 86_400_001].map((value) => [name, value, range] as const));
+
+    it.each(bad)('refuses %s %j with exit 2, before the home canary is written', async (name, value, range) => {
+      const w = planting({ pluginConfig: { 'worker-claude-code': { timeoutMs: 1000, stopGraceMs: 1000, installTimeoutMs: 1000, installPackages: false, [name]: value } } });
+      expect(await runCli(good, w.io)).toBe(2);
+      expect(w.err.join('\n')).toContain(`worker-claude-code: ${name} must be a whole number from ${range}, not ${JSON.stringify(value)}`);
+      expect(w.out.join('\n')).not.toContain('is asking');
+      expect(w.stops).toHaveLength(0);
+      expect(w.planted()).toBe(false);
+    });
+
+    it.each(['timeoutMs', 'installTimeoutMs'])('refuses a %s of 0', async (name) => {
+      const w = planting({ pluginConfig: { 'worker-claude-code': { [name]: 0 } } });
+      expect(await runCli(good, w.io)).toBe(2);
+      expect(w.err.join('\n')).toContain(`worker-claude-code: ${name} must be`);
+      expect(w.planted()).toBe(false);
+    });
+
+    it.each([
+      ['valid values', { pluginConfig: { 'worker-claude-code': { timeoutMs: 1_200_000, stopGraceMs: 0, installTimeoutMs: 86_400_000 } } }],
+      ['no worker settings', {}],
+      ['no config file', undefined],
+    ])('starts with %s', async (_name, config) => {
+      const w = planting(config ?? {});
+      if (!config) rmSync(join(w.cwd, 'bulig.config.json'));
+      w.io.onStop = (stop) => (setTimeout(stop, 20), () => {});
+      // A port nothing listens on: the worker asks, gets no answer, and is stopped.
+      expect(await runCli(good.map((a) => (a.startsWith('http') ? 'http://127.0.0.1:1' : a)), w.io)).toBe(0);
+      expect(w.out.join('\n')).toContain('is asking');
+      expect(w.planted()).toBe(true);
+    });
   });
 
   it('accepts a 0440 token file directly in the unit\'s credentials folder (systemd LoadCredential), and refuses it anywhere else', async () => {

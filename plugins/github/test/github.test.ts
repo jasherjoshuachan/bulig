@@ -743,10 +743,10 @@ describe('pr.requested', () => {
     };
     const evil = commit('evil.sh');
     const sha = commit('new.txt');
-    // The base's parent is now the bad commit, so the two sides seem to part there and only new.txt is left to compare.
+    // The base's parent is now the bad commit, which has none itself (a loop would make git's answer depend on commit times), so the two sides seem to part there and only new.txt is left to compare.
     const info = join(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'info');
     mkdirSync(info, { recursive: true });
-    writeFileSync(join(info, 'grafts'), `${base} ${evil}\n`);
+    writeFileSync(join(info, 'grafts'), `${base} ${evil}\n${evil}\n`);
     expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('new.txt');
     h.fire('pr.requested', { cwd, branch: 'bulig/x-9', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT });
     expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['evil.sh'], outsideCount: 1, allowed: 0 } });

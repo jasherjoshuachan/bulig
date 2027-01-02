@@ -786,31 +786,34 @@ describe('pr.requested', () => {
     expect(git(h.origin, 'diff', '--name-only', `${base}...${sha}`)).toBe('a.txt');
   });
 
+  /** Main took in two lines of work, and a stage's own merge of the same two holds a.txt as it was before the fix on main: two merge bases. */
+  const twoBases = (h: Awaited<ReturnType<typeof setup>>): string => {
+    // Each commit a year after the one before: git compares with the newest merge base.
+    const at = (year: number) => vi.stubEnv('GIT_COMMITTER_DATE', `${year}-01-01T00:00:00Z`);
+    try {
+      // Main took in two lines of work: one fixed a.txt, the newer one still holds it as it was.
+      at(2030);
+      git(h.repo, 'checkout', '-q', '-b', 'side');
+      writeFileSync(join(h.repo, 'a.txt'), 'the fix\n');
+      git(h.repo, 'commit', '-q', '-am', 'fix a.txt');
+      const fixed = git(h.repo, 'rev-parse', 'HEAD');
+      at(2031);
+      git(h.repo, 'checkout', '-q', 'main');
+      git(h.repo, 'commit', '-q', '--allow-empty', '-m', 'other work');
+      const other = git(h.repo, 'rev-parse', 'HEAD');
+      at(2032);
+      git(h.repo, 'merge', '-q', '--no-ff', '-m', 'merge the fix', 'side');
+      git(h.repo, 'push', '-q', 'origin', 'main');
+      // The stage makes its own merge of the same two, with a.txt as it was before the fix.
+      return git(h.repo, 'commit-tree', `${other}^{tree}`, '-p', other, '-p', fixed, '-m', 'by the stage');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+
   it('claims nothing when the stage gave the PR two merge bases, which can hide a file put back to an older version (ADR 0029)', async () => {
     const h = await setup();
-    const sha = (() => {
-      // Each commit a year after the one before: git compares with the newest merge base.
-      const at = (year: number) => vi.stubEnv('GIT_COMMITTER_DATE', `${year}-01-01T00:00:00Z`);
-      try {
-        // Main took in two lines of work: one fixed a.txt, the newer one still holds it as it was.
-        at(2030);
-        git(h.repo, 'checkout', '-q', '-b', 'side');
-        writeFileSync(join(h.repo, 'a.txt'), 'the fix\n');
-        git(h.repo, 'commit', '-q', '-am', 'fix a.txt');
-        const fixed = git(h.repo, 'rev-parse', 'HEAD');
-        at(2031);
-        git(h.repo, 'checkout', '-q', 'main');
-        git(h.repo, 'commit', '-q', '--allow-empty', '-m', 'other work');
-        const other = git(h.repo, 'rev-parse', 'HEAD');
-        at(2032);
-        git(h.repo, 'merge', '-q', '--no-ff', '-m', 'merge the fix', 'side');
-        git(h.repo, 'push', '-q', 'origin', 'main');
-        // The stage makes its own merge of the same two, with a.txt as it was before the fix.
-        return git(h.repo, 'commit-tree', `${other}^{tree}`, '-p', other, '-p', fixed, '-m', 'by the stage');
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    })();
+    const sha = twoBases(h);
     h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-12' });
     const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
     const base = git(cwd, 'rev-parse', 'HEAD');
@@ -819,6 +822,124 @@ describe('pr.requested', () => {
     expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('');
     h.fire('pr.requested', { cwd, branch: 'bulig/x-12', title: 'T', body: '', expectSha: sha, scope: ['new.txt'] });
     expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+  });
+
+  it('refuses to commit when the branch and its base have two merge bases, so the reviewer never gets a diff that can leave a change out', async () => {
+    const h = await setup();
+    const sha = twoBases(h);
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-13' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    git(cwd, 'reset', '-q', '--hard', sha);
+    writeFileSync(join(cwd, 'new.txt'), 'x\n');
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    expect((await h.waitFor('commit.failed')).payload).toMatchObject({ error: expect.stringContaining('more than one merge base') });
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+    expect(git(cwd, 'status', '--porcelain')).toBe('?? new.txt');
+  });
+
+  for (const [ref, config] of [['refs/remotes/origin/main', {}], ['refs/tags/origin/HEAD', {}], ['refs/tags/origin/main', { baseBranch: 'main' }]] as const) {
+    it(`gives the reviewer the base the remote holds, not one a stage wrote to ${ref}`, async () => {
+      const h = await setup(config);
+      h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-14' });
+      const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+      const base = git(cwd, 'rev-parse', 'HEAD');
+      writeFileSync(join(cwd, 'own.txt'), 'by the stage\n');
+      git(cwd, 'add', '-A');
+      git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-q', '-m', 'by the stage');
+      git(cwd, 'update-ref', ref, 'HEAD');
+      writeFileSync(join(cwd, 'new.txt'), 'x\n');
+      h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+      const done = (await h.waitFor('commit.done')).payload as { sha: string; base: string };
+      expect(done.base).toBe(base);
+      expect(git(cwd, 'diff', '--name-only', done.base, done.sha).split('\n')).toEqual(['new.txt', 'own.txt']);
+    });
+  }
+
+  it('works out the base from the commit it made: a merge the stage left half done does not hide what it put back', async () => {
+    const h = await setup();
+    const before = git(h.repo, 'rev-parse', 'main');
+    writeFileSync(join(h.repo, 'a.txt'), 'the fix\n');
+    git(h.repo, 'commit', '-q', '-am', 'fix a.txt');
+    git(h.repo, 'push', '-q', 'origin', 'main');
+    const tip = git(h.repo, 'rev-parse', 'main');
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-16' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    git(cwd, 'reset', '-q', '--hard', before);
+    git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'merge', '-q', '--no-commit', '--no-ff', '-s', 'ours', tip);
+    writeFileSync(join(cwd, 'new.txt'), 'x\n');
+    h.fire('commit.requested', { cwd, message: 'm', scope: ['new.txt'] });
+    const done = (await h.waitFor('commit.done')).payload as { sha: string; base: string };
+    expect(done.base).toBe(tip);
+    expect(git(cwd, 'diff', '--name-only', done.base, done.sha).split('\n')).toEqual(['a.txt', 'new.txt']);
+  });
+
+  it('reads the base for two jobs in one repository at the same time, after main moved', async () => {
+    const h = await setup({ retryDelayMs: 0 });
+    const cwds: string[] = [];
+    for (const n of [1, 2]) {
+      const job = await h.k.jobs.create({ repo: h.repo, title: `t${n}` });
+      h.fire('worktree.requested', { repoPath: h.repo, branch: `bulig/two-${n}` }, job.id);
+      cwds.push(((await h.waitFor('worktree.ready', n)).payload as { cwd: string }).cwd);
+    }
+    const other = join(h.root, 'other');
+    execFileSync('git', ['clone', '-q', h.origin, other], { stdio: 'ignore' });
+    for (let round = 1; round <= 3; round++) {
+      git(other, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'main moved');
+      git(other, 'push', '-q', 'origin', 'main');
+      for (const cwd of cwds) {
+        writeFileSync(join(cwd, `r${round}.txt`), 'x\n');
+        h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+      }
+      await until(() => h.seen.filter((e) => e.type === 'commit.done' || e.type === 'commit.failed').length === round * 2);
+    }
+    expect(h.seen.filter((e) => e.type === 'commit.failed').map((e) => e.payload)).toEqual([]);
+  });
+
+  it('keeps trying for the base longer than other calls do, and reads the files only after that wait', async () => {
+    const wrap = mkdtempSync(join(tmpdir(), 'bulig-wrap-'));
+    dirs.push(wrap);
+    const bin = join(wrap, 'git-wrapper.sh');
+    const count = join(wrap, 'count');
+    const late = join(wrap, 'late.sh');
+    // Once `count` is there, the remote cannot be reached four times, and the work changes during that wait.
+    writeFileSync(
+      bin,
+      `#!/bin/sh
+case " $* " in *" ls-remote "*)
+  n=$(cat "${count}" 2>/dev/null || echo 4)
+  if [ "$n" -lt 4 ]; then
+    echo $((n + 1)) > "${count}"; sh "${late}"
+    echo "fatal: unable to access 'https://x/': Failed to connect to x port 443 after 2 ms: Couldn't connect to server" >&2
+    exit 128
+  fi;;
+esac
+exec git "$@"
+`,
+    );
+    chmodSync(bin, 0o755);
+    const h = await setup({ gitBin: bin, tries: 1, retryDelayMs: 0, canaries: ['late-canary-value'] });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-17' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'new.txt'), 'early\n');
+    writeFileSync(late, `echo late-canary-value > "${join(cwd, 'new.txt')}"\n`);
+    writeFileSync(count, '0');
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    // Refused for what the file held after the wait, so the wait was ridden out and the screen came after it.
+    expect((await h.waitFor('commit.failed')).payload).toMatchObject({ screen: { refused: true, kinds: ['canary'] } });
+    expect(readFileSync(count, 'utf8').trim()).toBe('4');
+  });
+
+  it('commits nothing when the base cannot be read from the remote', async () => {
+    const h = await setup({ retryDelayMs: 0 });
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-15' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    renameSync(h.origin, `${h.origin}.gone`);
+    writeFileSync(join(cwd, 'new.txt'), 'x\n');
+    h.fire('commit.requested', { cwd, message: 'm', scope: SCOPE_TXT });
+    expect((await h.waitFor('commit.failed')).payload).toMatchObject({ error: expect.stringContaining('git ls-remote failed') });
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(cwd, 'status', '--porcelain')).toBe('?? new.txt');
   });
 
   it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {

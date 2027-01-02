@@ -36,7 +36,7 @@ export interface GithubConfig {
   allowNoChecks?: boolean;
   /** Base branch for new PRs. Default is the repo's default branch. */
   baseBranch?: string;
-  /** How many times to try a push or a PR call that fails in a way that looks temporary, 1 to 10. Default 3. */
+  /** How many times to try a push or a PR call that fails in a way that looks temporary, 1 to 10. Default 3. A commit reads the base branch with four more. */
   tries?: number;
   /** Wait before the second try, in ms, 0 to 600000. It doubles each time. Default 2000. */
   retryDelayMs?: number;
@@ -107,7 +107,7 @@ const num = (p: unknown, key: string): number => {
 };
 
 /** Errors that usually pass if you try again: GitHub hiccups and network drops. */
-export const TRANSIENT = /internal server error|bad gateway|service unavailable|gateway time-?out|HTTP 5\d\d|\b50[0-4]\b|timed out|connection (reset|refused|closed)|could not resolve host|temporarily unavailable|early EOF|RPC failed|unexpected disconnect/i;
+export const TRANSIENT = /internal server error|bad gateway|service unavailable|gateway time-?out|HTTP 5\d\d|\b50[0-4]\b|timed out|connection (reset|refused|closed)|(failed|couldn't) (to )?connect to|network is unreachable|no route to host|could not resolve host|temporarily unavailable|early EOF|RPC failed|unexpected disconnect/i;
 
 /**
  * Refuse to touch a job worktree that is reached through a symlink. `<repo>/.worktrees` and
@@ -471,10 +471,10 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         });
       // For calls that talk to GitHub. A temporary failure is tried again; any other failure is returned at once.
       // With a signal, the wait between tries ends when the signal fires, and no further try is made.
-      const again = async (call: () => Promise<ExecResult>, signal?: AbortSignal): Promise<ExecResult> => {
+      const again = async (call: () => Promise<ExecResult>, signal?: AbortSignal, upTo = tries): Promise<ExecResult> => {
         let r = await call();
-        for (let n = 1; n < tries && r.code !== 0 && TRANSIENT.test(r.stderr + r.stdout); n++) {
-          ctx.log.warn(`github: temporary failure, trying again (${n}/${tries - 1})`, clipText((r.stderr || r.stdout).trim(), 200));
+        for (let n = 1; n < upTo && r.code !== 0 && TRANSIENT.test(r.stderr + r.stdout); n++) {
+          ctx.log.warn(`github: temporary failure, trying again (${n}/${upTo - 1})`, clipText((r.stderr || r.stdout).trim(), 200));
           await nap(retryDelayMs * 2 ** (n - 1), signal);
           if (signal?.aborted) break;
           r = await call();
@@ -594,23 +594,24 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
        * before refs/remotes/. So the answer comes from `ls-remote` with a fully qualified ref name, the object is fetched by that same
        * name, and only the id is used from there on. Undefined when no base can be named: the door then screens every commit.
        */
-      const remoteBase = async (pin: GitPin): Promise<string | undefined> => {
+      const remoteBase = async (pin: GitPin, upTo = tries): Promise<string | undefined> => {
         if (!(await hasOrigin(pin))) return undefined;
         const wanted: string[] = [];
         if (cfg.baseBranch) wanted.push(`refs/heads/${cfg.baseBranch}`);
         else {
-          const sym = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', '--symref', 'origin', 'HEAD'], true)));
+          const sym = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', '--symref', 'origin', 'HEAD'], true), undefined, upTo));
           const m = /^ref: (refs\/heads\/\S+)\tHEAD$/m.exec(sym);
           if (m) wanted.push(m[1]!);
           wanted.push('refs/heads/main', 'refs/heads/master');
         }
         for (const ref of wanted) {
-          const listed = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', 'origin', ref], true)));
+          const listed = must('git ls-remote', await again(() => runGit(pin, ['ls-remote', 'origin', ref], true), undefined, upTo));
           const sha = listed.split('\n').find((l) => l.endsWith(`\t${ref}`))?.split('\t')[0];
           if (!sha || !/^[0-9a-f]{40,64}$/.test(sha)) continue;
-          must('git fetch', await again(() => runGit(pin, ['fetch', 'origin', ref], true)));
+          // The empty refmap keeps git from moving refs/remotes/origin/* too: two jobs in one repository would trip over that ref's lock.
+          must('git fetch', await again(() => runGit(pin, ['fetch', '--refmap=', 'origin', ref], true), undefined, upTo));
           if ((await runGit(pin, ['cat-file', '-e', `${sha}^{commit}`])).code !== 0) {
-            throw new StepError(`the base branch moved while it was being read (${sha.slice(0, 7)} is not here), so nothing was pushed`);
+            throw new StepError(`the base branch moved while it was being read (${sha.slice(0, 7)} is not here)`);
           }
           return sha;
         }
@@ -618,14 +619,22 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         return undefined;
       };
 
-      // Where this branch left the base branch. The reviewer diffs against it.
-      const baseOf = async (cwd: string | GitPin): Promise<string> => {
-        const ref = await resolveBase(cwd, await hasOrigin(cwd));
-        if (ref) {
-          const r = await runGit(cwd, ['merge-base', 'HEAD', ref]);
-          if (r.code === 0 && r.stdout.trim()) return r.stdout.trim();
-        }
-        return EMPTY_TREE; // the diff is then everything
+      /**
+       * The base branch tip the reviewer's diff is measured against. With an origin it comes from the remote itself (see remoteBase), so
+       * a name a stage wrote does not move it. The read gets more tries than other calls, about two minutes of them by default: a job
+       * that fails here loses work that was paid for. Without an origin there is no PR, and the local base branch is used by name.
+       */
+      const baseTip = async (pin: GitPin): Promise<string | undefined> => ((await hasOrigin(pin)) ? remoteBase(pin, tries + 4) : resolveBase(pin, false));
+
+      // Where the commit `rev` left the base branch. The reviewer diffs against it, so a history with more than one such commit is refused:
+      // a diff from one of them can leave a change out.
+      const baseOf = async (pin: GitPin, tip: string | undefined, rev: string): Promise<string> => {
+        if (!tip) return EMPTY_TREE; // the diff is then everything
+        const r = await runGit(pin, ['merge-base', '--all', rev, tip]);
+        if (r.code === 1 && !r.stdout.trim()) return EMPTY_TREE; // no shared history
+        const shared = must('git merge-base', r).split(/\s+/);
+        if (shared.length !== 1) throw new StepError('the job branch and its base have more than one merge base, so there is no one diff to review');
+        return shared[0]!;
       };
 
       // Everything the stages left on disk goes into commits now, before the independent review, so the
@@ -660,10 +669,12 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
               if (outside.length && rules.mode === 'enforce') {
                 throw Object.assign(new StepError(`commit ${earlier.slice(0, 7)} holds files outside the approved scope: ${listed(outside)}`), { outOfScope: outside });
               }
-              ctx.emit('commit.done', { sha: earlier, base: await baseOf(pin), ...(outside.length && { outOfScope: outside }) }, event.jobId);
+              ctx.emit('commit.done', { sha: earlier, base: await baseOf(pin, await baseTip(pin), earlier), ...(outside.length && { outOfScope: outside }) }, event.jobId);
               return;
             }
           }
+          // Read first: it can wait for the network, and nothing may come between the checks below and the commit.
+          const tip = await baseTip(pin);
           const status = await runGit(pin, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
           if (status.code !== 0) throw new StepError(`git status failed (exit ${status.code}): ${clipText((status.stderr || status.stdout).trim(), 500)}`);
           const changed = parseStatusZ(status.stdout);
@@ -693,6 +704,10 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
             'Nothing was committed.',
           );
 
+          // Checked here so that a history already out of order is refused before anything is committed. The base itself is worked out from
+          // the commit made below, and checked again: a merge the stage left half done gives that commit a second parent.
+          if (headNow.code === 0) await baseOf(pin, tip, headNow.stdout.trim());
+
           if (changed.length) {
             // Paths still on disk are added. Paths that are gone (a deletion, or the old end of a rename) are
             // removed from the index; `add` would refuse a name that no longer exists anywhere.
@@ -714,7 +729,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
             must('git commit', await runGit(pin, [...IDENTITY, 'commit', '-m', trailer ? `${message}\n\n${trailer}` : message]));
           }
           const sha = must('git rev-parse', await runGit(pin, ['rev-parse', 'HEAD']));
-          ctx.emit('commit.done', { sha, base: await baseOf(pin), ...(outside.length && { outOfScope: outside }), ...(screenNote && { screen: screenNote }) }, event.jobId);
+          ctx.emit('commit.done', { sha, base: await baseOf(pin, tip, sha), ...(outside.length && { outOfScope: outside }), ...(screenNote && { screen: screenNote }) }, event.jobId);
         } catch (err) {
           const outOfScope = (err as { outOfScope?: string[] }).outOfScope;
           const refused = (err as { screen?: ScreenNote }).screen;

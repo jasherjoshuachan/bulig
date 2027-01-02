@@ -72,6 +72,9 @@ Two new steps, both run by the github plugin without Claude, both recorded as st
 - The merge commit adds no file of the job's own. The scope guard reads only what is uncommitted. The reviewer's diff (`commit.done`'s
   `base`) and a remote worker's patch start from `merge-base(HEAD, base)`, which after the merge is the base tip, so both still hold
   only the job's files. `plugins/github/test/github.test.ts` and `plugins/pipeline-dev/test/scope-e2e.test.ts` check this.
+  (2 Jan 2027: for `commit.done` the base branch's tip is now read from the remote at each commit. A commit
+  therefore needs the remote: it keeps trying for at least two minutes by default, and then the job fails like any other. A branch with more than one
+  merge base is refused, because one diff could leave a change out.)
 - `git merge` runs through `@bulig/git` like every other kernel git call: hooks off, the repository's config trusted no further than the
   hardening list. A merge driver needs a config entry, which a stage cannot write; `.gitattributes` alone cannot name a program.
 

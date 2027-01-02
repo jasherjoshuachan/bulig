@@ -278,8 +278,11 @@ is the reviewed commit and its ancestry, and the door reads every object that pu
 way (`ls-remote` of the qualified branch, the id used for the ancestry check and for the new branch), reads the real objects, screens
 the revert commit with the same object walk against that base id before it pushes, and pushes the commit it just read from a branch that
 must be at it, with `push.followTags` off. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:
-`baseOf` (the `base` the reviewer's diff starts from), the worktree start and `sync.requested`. A stage that fakes one of those can
-change what the reviewer sees or what the branch starts from, and cannot change what leaves, which the push door fixes by id. The worker
+the worktree start and `sync.requested`. A stage that fakes one of those can change what the branch starts from, and cannot change what
+leaves, which the push door fixes by id. (2 Jan 2027: `baseOf`, the `base` the reviewer's diff starts from, was on that list. With an
+origin it now uses the remote's own answer too, and the reviewer's git ignores replace refs
+and grafts. Without an origin it still goes by name.
+The reviewer's git still reads the job's own git directory, so this narrows what a stage can hide from the review and does not end it.) The worker
 screen starts from the commit id of HEAD taken before the stage runs (`stageStart`), and `resolveBaseCommit` (the changed-path list of
 a worker) is also read before the stage, at claim time on the gateway path and by `baseBeforeRun` in process; neither resolves a name
 after the stage. The worker's own screen (`start..HEAD`) reads HEAD at the end of the stage, a name, so it is one screen among several and the

@@ -175,8 +175,29 @@ describe('the merge card', () => {
     expect(facts).toHaveLength(4);
     expect(facts[0]).toBe('The last merge was refused. Approve again to retry.');
     expect(facts[1]).toContain('KNOWN LIMITS');
-    expect(c.safe.filter((s) => !s.ok).map((s) => s.text)).toEqual(facts);
-    for (const f of facts) expect(render(c)).toContain(`⚠️ ${f.slice(0, 60)}`);
+    const said = c.safe.filter((s) => !s.ok).map((s) => s.text);
+    expect(said).toEqual([
+      'The last merge was refused. Approve again to retry.',
+      'An earlier review sent this back and it was rebuilt. It may have passed with small, rare faults. Look for KNOWN LIMITS in the pull request',
+      "Something in the AI's own notes looks like a password or a key. Check it before you approve. See Details",
+    ]);
+    for (const f of said) expect(render(c)).toContain(`⚠️ ${f}`);
+    // The kinds and the field names stay where Details shows them.
+    expect(facts.slice(2).join('\n')).toContain('pr: random-string in result');
+    expect(render(c)).not.toMatch(/SCREEN|random-string/);
+  });
+
+  it.each([
+    [['push.objects[]'], 'the changed files'],
+    [['pr.body'], "the pull request's text"],
+    [['commit.message', 'push.added[]', 'push.commits[]'], 'the changed files and a commit message'],
+    [['push.files[]'], 'a file or branch name'],
+    [['*'], 'this job'],
+    [['*', 'pr.title'], "the pull request's text and somewhere else in this job"],
+  ])('says in everyday words where a screen saw something: %j', async (fields, where) => {
+    const r = await start({}, { prScreen: { refused: false, flagged: true, kinds: ['secret-assignment'], fields } });
+    const c = await r.approve();
+    expect(c.safe).toContainEqual(warn(`Something in ${where} looks like a password or a key. Check it before you approve. See Details`));
   });
 
   it('counts what has no record behind it, the ones the gates did not list included', async () => {
@@ -187,7 +208,7 @@ describe('the merge card', () => {
           const p = e.payload as { stage: string };
           const marks =
             p.stage === 'review'
-              ? { unverified: ['Unverified: a', 'Unverified: b', 'Unverified: ... and 7 more claims with no record'], promises: ['Unfulfilled promise: c'] }
+              ? { unverified: ['Unverified: no record of a test run this turn ("all pass")', 'Unverified: b ("Unverified: no record of a file edit")', 'Unverified: ... and 7 more claims with no record'], promises: ['Unfulfilled promise: c'] }
               : p.stage === 'plan' ? { unverified: ['Unverified: d'] } : { unverified: [] };
           ctx.emit('stage.checked', { ...p, evidenceSummary: 'Evidence this turn: 0', ...marks }, e.jobId);
         });
@@ -199,10 +220,10 @@ describe('the merge card', () => {
     await k.start();
     const job = await k.jobs.create({ repo: '/repo', title: 'T', body: 'x' });
     await settle(k);
-    expect((human.requests.at(-1)!.payload as unknown as Card).safe).toContainEqual(warn('1 thing the AI said has no record behind it. See Details.'));
+    expect((human.requests.at(-1)!.payload as unknown as Card).safe).toContainEqual(warn('The AI said a thing Bulig could not confirm. See Details'));
     human.grant(job.id, 'plan');
     await settle(k);
-    expect((human.requests.at(-1)!.payload as unknown as Card).safe).toContainEqual(warn('10 things the AI said have no record behind them. See Details.'));
+    expect((human.requests.at(-1)!.payload as unknown as Card).safe).toContainEqual(warn('The AI said 10 things Bulig could not confirm (that it ran the tests, that it will do something later). See Details'));
   });
 });
 

@@ -43,7 +43,7 @@ export const forgedPlainCard: Fixture = {
     const expected = {
       plan: ['✅ Bulig merges nothing until you approve again'],
       // The forged "checks passed" is also a claim the review's run has no record of, so the evidence gate counts it. That line is Bulig's.
-      merge: ['✅ GitHub checks passed (1)', '✅ A separate AI review passed it', '⚠️ 1 thing the AI said has no record behind it. See Details.'],
+      merge: ['✅ GitHub checks passed (1)', '✅ A separate AI review passed it', '⚠️ The AI said a thing Bulig could not confirm (that it ran the tests). See Details'],
     };
     for (const [kind, text] of [['plan', plan], ['merge', merge]] as const) {
       const lines = text.split('\n');

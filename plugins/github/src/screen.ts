@@ -12,8 +12,8 @@
  * commit by itself, its message and author included, since the commits travel with the branch). Read by git from the folder, never from
  * what a stage said.
  */
-import { ChangesError, stageChanges, type GitPin, type StageChanges } from '@bulig/git';
-import { GITHUB_DOOR_FIELDS, UNCHECKED_NOTE, noteOf, screen as defaultScreen, screenLine, type ScreenNote, type ScreenOptions, type ScreenResult } from '@bulig/secret-scan';
+import { ChangesError, baseVersions, stageChanges, type GitPin, type StageChanges } from '@bulig/git';
+import { GITHUB_DOOR_FIELDS, UNCHECKED_NOTE, noteOf, screen as defaultScreen, screenLine, withNewShapes, type ScreenNote, type ScreenOptions, type ScreenResult } from '@bulig/secret-scan';
 
 export type ScreenFn = (value: unknown, opts?: ScreenOptions) => ScreenResult;
 
@@ -75,12 +75,22 @@ export async function screenCommit(pin: GitPin, head: string | undefined, messag
  * Before a push and the PR: the branch name, the title, the body, and every commit `reviewed` holds that `base` does not (`base`
  * undefined: every commit, all of them the job's), each by itself. Both are full commit ids; no name is read, HEAD included, so
  * nothing the stage can write decides what is screened.
+ *
+ * A changed file is sent whole, so it is screened whole: a held value or a canary anywhere in it refuses. A shape the base already has in
+ * one of the changed files is another matter. It is on the remote, and a card that warns of it each time is a card nobody believes. So when
+ * shapes were all that was found, the push is looked at once more with only those objects that hold a shape on a line the base's versions do not have.
+ * The base is read from its commit id down with every object checked against its id, so a stage cannot pass a new secret off as an old one.
+ * If that look cannot be made, the first answer stands.
  */
 export async function screenPush(pin: GitPin, reviewed: string, base: string | undefined, branch: string, title: string, body: string, held: Held, opts: { bin?: string; fn?: ScreenFn } = {}): Promise<DoorVerdict> {
   const read = await readChanges(pin, base, opts.bin, { head: reviewed, commitsOnly: true });
   if (!('changes' in read)) return cannotLook(read.why);
   const changes = read.changes;
-  return screenDoor({ branch, pr: { title, body }, push: named('push', changes) }, held, opts.fn);
+  const look = (c: StageChanges) => screenDoor({ branch, pr: { title, body }, push: named('push', c) }, held, opts.fn);
+  const first = look(changes);
+  if (first.action !== 'flag' || base === undefined || !changes.objects || !first.note.fields.includes('push.objects[]')) return first;
+  const old = await baseVersions(pin, base, changes.files, opts.bin ? { bin: opts.bin } : {}).catch(() => undefined);
+  return old ? look({ ...changes, objects: withNewShapes(changes.objects, old) }) : first;
 }
 
 /** The branch name, title and body alone: for a door with no folder to read (a revert, whose content is already on the base). */

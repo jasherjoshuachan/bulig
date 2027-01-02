@@ -62,10 +62,21 @@ export interface Finding {
 /** Control characters, zero-width characters and the bidi marks that can make text read as something else. */
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
 
-/** One line, no hidden characters, cut at `n` characters. Everything shown to a person goes through this. */
+/**
+ * One line, no hidden characters, cut at `n` characters. Everything shown to a person goes through this. The word the cut lands in is left
+ * out whole: 35 of the 40 characters of a commit id are no id any more, and a screen takes them for a random key, while a piece of a real
+ * key is one no screen can recognise. Text with no space before the cut is most often a path, so its end is kept, from a `/` on (the file
+ * name says more than the folders), or only the mark when there is none. A key with a `/` in it can still leave its end there.
+ */
 export const clean = (s: unknown, n = 160): string => {
   const t = String(s ?? '').replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${clipText(t, n - 1)}…` : t;
+  if (t.length <= n) return t;
+  const head = clipText(t, n - 1);
+  if (t[head.length] === ' ') return `${head}…`;
+  const space = head.lastIndexOf(' ');
+  if (space !== -1) return `${head.slice(0, space)}…`;
+  const slash = t.indexOf('/', t.length - (n - 1));
+  return slash === -1 ? '…' : `…${t.slice(slash)}`;
 };
 
 // ---------- the claim patterns (the documented list) ----------
@@ -699,7 +710,15 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
   const runs = records.filter((r) => r.kind === 'run');
   const changed = changedPaths && new Set(changedPaths);
   const all: Finding[] = [];
-  const out = { push: (f: Finding) => void (all.some((x) => x.reason === f.reason) || all.push(f)) };
+  // One line per problem. A file's problem is told apart by its whole path, since two long paths can be cut to the same words.
+  const seen = new Set<string>();
+  const out = {
+    push: (f: Finding, path = '') => {
+      const key = `${f.reason}\0${path}`;
+      if (!seen.has(key)) all.push(f);
+      seen.add(key);
+    },
+  };
   for (const claim of claims) {
     switch (claim.kind) {
       case 'test':
@@ -722,11 +741,11 @@ export function checkClaims(claims: readonly Claim[], records: readonly Evidence
           if (claim.absent?.includes(path)) {
             const want = normal(path);
             if (!records.some((r) => (r.kind === 'search' && r.ok) || (r.kind === 'read' && samePath(normal(r.target), want)))) {
-              out.push({ claim: { ...claim, paths: [path] }, reason: `no record of a search or read that could show ${clean(path, 80)} is missing` });
+              out.push({ claim: { ...claim, paths: [path] }, reason: `no record of a search or read that could show ${clean(path, 80)} is missing` }, path);
             }
             continue;
           }
-          if (!records.some((r) => touches(r, path, changed))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` });
+          if (!records.some((r) => touches(r, path, changed))) out.push({ claim: { ...claim, paths: [path] }, reason: `no record of reading ${clean(path, 80)} this turn` }, path);
         }
         break;
     }

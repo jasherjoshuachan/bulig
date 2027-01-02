@@ -4,6 +4,7 @@
  * git from the folder, never from a model's text. Two doors use it: the worker's screen (everything a stage changed) and the github
  * plugin's door (what is about to be committed, and what is about to be pushed).
  */
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -124,18 +125,39 @@ async function read(dir: GitPin, args: string[], budget: Budget, env?: NodeJS.Pr
   return r.stdout;
 }
 
-/** The entry names of a raw tree object: `<mode> <name>\0<id bytes>` repeated. `idBytes` is 20 (sha1) or 32 (sha256). */
-function treeNames(raw: Buffer, idBytes: number): Buffer[] {
-  const names: Buffer[] = [];
+/** The entries of a raw tree object: `<mode> <name>\0<id bytes>` repeated. `idBytes` is 20 (sha1) or 32 (sha256). */
+function treeEntries(raw: Buffer, idBytes: number): { mode: string; name: Buffer; id: string }[] {
+  const entries: { mode: string; name: Buffer; id: string }[] = [];
   let at = 0;
   while (at < raw.length) {
     const space = raw.indexOf(0x20, at);
     const nul = space === -1 ? -1 : raw.indexOf(0, space + 1);
-    if (space === -1 || nul === -1 || nul + 1 + idBytes > raw.length) throw new ChangesError('a tree in the push is not readable');
-    names.push(raw.subarray(space + 1, nul));
+    if (space === -1 || nul === -1 || nul + 1 + idBytes > raw.length) throw new ChangesError('a tree is not readable');
+    entries.push({ mode: raw.toString('latin1', at, space), name: raw.subarray(space + 1, nul), id: raw.toString('hex', nul + 1, nul + 1 + idBytes) });
     at = nul + 1 + idBytes;
   }
-  return names;
+  return entries;
+}
+
+/** The objects `ids` names, in that order, as `cat-file --batch` gives them. Throws when any is missing or cannot be read. */
+async function readObjects(dir: GitPin, ids: readonly string[], budget: Budget): Promise<{ type: string; body: Buffer }[]> {
+  if (!ids.length) return [];
+  const r = await git(dir, ['--no-replace-objects', 'cat-file', '--batch'], { input: Buffer.from(`${ids.join('\n')}\n`), maxOut: Math.max(0, budget.left), ...(budget.bin && { bin: budget.bin }) });
+  if (r.truncated) throw new ChangesError(`the push is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MiB, too large to screen`);
+  if (r.code !== 0) throw new ChangesError(`git cat-file failed: ${gitText(r)}`);
+  budget.left -= r.stdout.length;
+  const buf = r.stdout;
+  let at = 0;
+  return ids.map((id) => {
+    const nl = buf.indexOf(10, at);
+    const header = nl === -1 ? [] : buf.subarray(at, nl).toString('latin1').split(' ');
+    if (header[0] !== id || header.length !== 3) throw new ChangesError('an object in the push is missing or not readable');
+    const size = Number(header[2]);
+    const body = buf.subarray(nl + 1, nl + 1 + size);
+    if (!Number.isInteger(size) || body.length !== size) throw new ChangesError('an object in the push is not readable');
+    at = nl + 1 + size + 1;
+    return { type: header[1]!, body };
+  });
 }
 
 /**
@@ -149,28 +171,69 @@ async function pushObjects(dir: GitPin, head: string, base: string | undefined, 
   const ids = listed.map((l) => l.trim().split(' ')[0]!);
   for (const id of ids) if (!SHA.test(id)) throw new ChangesError('git listed something that is not an object id');
   if (!ids.length) return;
-  const r = await git(dir, ['--no-replace-objects', 'cat-file', '--batch'], { input: Buffer.from(`${ids.join('\n')}\n`), maxOut: Math.max(0, budget.left), ...(budget.bin && { bin: budget.bin }) });
-  if (r.truncated) throw new ChangesError(`the push is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MiB, too large to screen`);
-  if (r.code !== 0) throw new ChangesError(`git cat-file failed: ${gitText(r)}`);
-  budget.left -= r.stdout.length;
-  const buf = r.stdout;
   const idBytes = ids[0]!.length / 2;
   const objects: Buffer[] = [];
-  let at = 0;
-  for (const id of ids) {
-    const nl = buf.indexOf(10, at);
-    const header = nl === -1 ? [] : buf.subarray(at, nl).toString('latin1').split(' ');
-    if (header[0] !== id || header.length !== 3) throw new ChangesError('an object in the push is missing or not readable');
-    const size = Number(header[2]);
-    const body = buf.subarray(nl + 1, nl + 1 + size);
-    if (!Number.isInteger(size) || body.length !== size) throw new ChangesError('an object in the push is not readable');
-    at = nl + 1 + size + 1;
+  for (const { type, body } of await readObjects(dir, ids, budget)) {
     // A tree whole too: the id of a submodule entry is 20 bytes the stage chooses, and names alone would not show them.
-    if (header[1] === 'tree') objects.push(body, ...treeNames(body, idBytes));
-    else if (header[1] === 'blob' || header[1] === 'tag') objects.push(body);
-    else if (header[1] !== 'commit') throw new ChangesError('an object in the push is of a kind that cannot be read');
+    if (type === 'tree') objects.push(body, ...treeEntries(body, idBytes).map((e) => e.name));
+    else if (type === 'blob' || type === 'tag') objects.push(body);
+    else if (type !== 'commit') throw new ChangesError('an object in the push is of a kind that cannot be read');
   }
   out.objects = objects;
+}
+
+/** readObjects, each object checked against its own id and for its kind. An id is the hash of the object, so a rewritten one cannot pass. */
+async function readVerified(dir: GitPin, ids: readonly string[], type: string, budget: Budget): Promise<Buffer[]> {
+  return (await readObjects(dir, ids, budget)).map((o, i) => {
+    const id = ids[i]!;
+    const hash = createHash(id.length === 64 ? 'sha256' : 'sha1').update(`${o.type} ${o.body.length}\0`).update(o.body).digest('hex');
+    if (hash !== id || o.type !== type) throw new ChangesError('an object of the base is not what its id says');
+    return o.body;
+  });
+}
+
+/**
+ * What commit `base` holds at `paths`: each file whole, and the entry names of every folder on the way. A path the base does not have is
+ * left out. The repository's own copy of the base is not trusted, since a stage can write loose objects over it: every object from the
+ * commit down is checked against its id, and the first id is the caller's (the remote's answer). Throws ChangesError when any of it
+ * cannot be read or is not what its id says.
+ */
+export async function baseVersions(dir: GitPin, base: string, paths: readonly Buffer[], opts: { bin?: string } = {}): Promise<Buffer[]> {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base)) throw new ChangesError('no base commit to read');
+  const budget: Budget = { left: MAX_CHANGE_BYTES, ...(opts.bin && { bin: opts.bin }) };
+  const [commit] = await readVerified(dir, [base], 'commit', budget);
+  const root = /^tree ([0-9a-f]+)\n/.exec(commit!.toString('latin1', 0, 80))?.[1];
+  if (root?.length !== base.length) throw new ChangesError('the base commit is not readable');
+  const out: Buffer[] = [];
+  const blobs = new Set<string>();
+  // One round per folder level. latin1 keeps every byte of a name apart.
+  let level: { id: string; rest: string[][] }[] = [{ id: root, rest: [...new Set(paths.map((p) => p.toString('latin1')))].map((p) => p.split('/')) }];
+  while (level.length) {
+    const trees = await readVerified(dir, level.map((l) => l.id), 'tree', budget);
+    const next: typeof level = [];
+    trees.forEach((raw, i) => {
+      const under = new Map<string, string[][]>();
+      for (const [name, ...rest] of level[i]!.rest) {
+        const same = under.get(name!);
+        if (same) same.push(rest);
+        else under.set(name!, [rest]);
+      }
+      for (const e of treeEntries(raw, base.length / 2)) {
+        out.push(e.name);
+        const wanted = under.get(e.name.toString('latin1'));
+        if (!wanted || e.mode === GITLINK) continue;
+        if (e.mode !== '40000') {
+          if (wanted.some((r) => !r.length)) blobs.add(e.id);
+          continue;
+        }
+        const rest = wanted.filter((r) => r.length);
+        if (rest.length) next.push({ id: e.id, rest });
+      }
+    });
+    level = next;
+  }
+  out.push(...(await readVerified(dir, [...blobs], 'blob', budget)));
+  return out;
 }
 
 const DIFF_FLAGS = ['--no-renames', '--no-textconv', '--no-color', '--ignore-submodules=none'];

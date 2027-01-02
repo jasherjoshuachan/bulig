@@ -165,12 +165,47 @@ export function findSecrets(text: string): SecretKind[] {
   return found;
 }
 
+/**
+ * The places in `text` where `rule` matches, each as the whole lines it is on. A match alone can be the start of a secret only (a value is
+ * read up to a comma, a private key is known by its header), so a private key runs on to its END line, or to the end of the text when it
+ * has none. Linear: a match inside the last place found is that place again, so no line is read twice.
+ */
+function places({ kind, re, ok }: Rule, text: string): string[] {
+  const out: string[] = [];
+  let end = -1;
+  let keyEnd = -1;
+  for (const m of text.matchAll(re)) {
+    if (ok && !ok(m[1] ?? m[0])) continue;
+    let last = m.index + m[0].length;
+    if (kind === 'private-key') {
+      // Kept between headers, so many of them before one END line are not each a search of their own.
+      if (keyEnd < last) keyEnd = text.indexOf('-----END ', last);
+      if (keyEnd === -1) keyEnd = text.length;
+      last = keyEnd;
+    }
+    if (last <= end) continue;
+    const nl = text.indexOf('\n', last);
+    end = nl === -1 ? text.length : nl;
+    out.push(text.slice(text.lastIndexOf('\n', m.index) + 1, end));
+  }
+  return out;
+}
+
+/**
+ * `findSecrets` for text that replaces older text: the returned function gives the kinds found on lines that are in none of `old`. The
+ * whole lines must be the same, so an old name with a new value, and a value with a new end, are new. Like findSecrets it gives kinds only.
+ */
+export function newSecretsFinder(old: readonly string[]): (text: string) => SecretKind[] {
+  const had = new Map(RULES.map((rule) => [rule.kind, new Set(old.flatMap((text) => places(rule, text)))]));
+  return (text) => RULES.filter((rule) => places(rule, text).some((p) => !had.get(rule.kind)!.has(p))).map((rule) => rule.kind);
+}
+
 /** True when `text` holds anything `findSecrets` would report. */
 export function looksLikeCredential(text: string): boolean {
   return findSecrets(text).length > 0;
 }
 
-export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, screen } from './screen.ts';
+export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, screen, withNewShapes } from './screen.ts';
 export type { BlankOptions, BlankResult, ScreenEncoding, ScreenHit, ScreenKind, ScreenOptions, ScreenResult } from './screen.ts';
 export { GATEWAY_RESULT_FIELDS, GITHUB_DOOR_FIELDS, MAX_NOTE_FIELDS, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, mergeNotes, noteOf, parseScreenNote, refusalError, refusalsOf, screenLine } from './note.ts';
 export type { ScreenNote } from './note.ts';

@@ -12,6 +12,7 @@ import {
   screen,
   type ScreenOptions,
   type ScreenResult,
+  withNewShapes,
 } from '../src/index.ts';
 
 /**
@@ -683,5 +684,58 @@ describe('screen: no result ever carries the secret', () => {
       expect(Object.keys(h).every((key) => ['kind', 'field', 'encoding', 'action'].includes(key))).toBe(true);
       expect(SCREEN_KINDS).toContain(h.kind);
     }
+  });
+});
+
+describe('withNewShapes', () => {
+  const b = (s: string) => Buffer.from(s);
+  const key = (end: string) => ['AK', 'IA', 'ABCDEFGHIJKLM', end].join('');
+  const old = key('NO1');
+  const fresh = key('NO2');
+
+  it('keeps an item only when it holds a shape on a line none of the old texts has', () => {
+    const items = [b(`x ${old}`), b(`${old} ${fresh}`), b('plain'), b(fresh)];
+    expect(withNewShapes(items, [b('a'), b(`y\nx ${old}\n`)])).toEqual([items[1], items[3]]);
+    expect(withNewShapes(items, [])).toEqual([items[0], items[1], items[3]]);
+  });
+
+  it('takes a name and its value as one: either of them new is new', () => {
+    const item = b(['pass', 'word = abc12345xyz'].join(''));
+    expect(withNewShapes([item], [b(['pass', 'word = other6789abc'].join('')), b('abc12345xyz')])).toEqual([item]);
+    expect(withNewShapes([item], [b(`before\n${item}\nafter`)])).toEqual([]);
+    // The rest of the line counts too: a match can be the start of a longer value.
+    expect(withNewShapes([item], [b(`before ${item}`)])).toEqual([item]);
+  });
+
+  it.each([
+    ['a private key under an old header', (v: string) => ['-----BEGIN ', `PRIVATE KEY-----\n${v}\n-----END `, 'PRIVATE KEY-----'].join('')],
+    ['a private key with no END line', (v: string) => ['-----BEGIN ', `PRIVATE KEY-----\n${v}\n`].join('')],
+    ['a second private key glued to the end of the first', (v: string) => ['-----BEGIN ', 'PRIVATE KEY-----\nFIRST\n-----END ', 'PRIVATE KEY----------BEGIN ', `PRIVATE KEY-----\n${v}\n-----END `, 'PRIVATE KEY-----'].join('')],
+    ['a value after a comma', (v: string) => ['pass', `word=abc12345,${v}`].join('')],
+    ['a value after a quote', (v: string) => ['pass', `word="abc12345"${v}`].join('')],
+  ])('sees a new end behind an old beginning: %s', (_what, text) => {
+    const item = b(`top\n${text('0a1b2c3d')}\nend`);
+    expect(withNewShapes([item], [b(`other\n${text('REPLACE ME')}\nend`)])).toEqual([item]);
+    expect(withNewShapes([item], [b(`other\n${text('0a1b2c3d')}\nend`)])).toEqual([]);
+  });
+
+  it('reads many private key headers with no END line once', () => {
+    const text = b(['-----BEGIN ', 'PRIVATE KEY-----\n'].join('').repeat(200_000));
+    const from = performance.now();
+    expect(withNewShapes([text], [text])).toEqual([]);
+    expect(performance.now() - from).toBeLessThan(5_000);
+  });
+
+  it('reads one long line full of shapes once', () => {
+    const line = b(`${old} `.repeat(100_000));
+    const from = performance.now();
+    expect(withNewShapes([line], [line])).toEqual([]);
+    expect(performance.now() - from).toBeLessThan(5_000);
+  });
+
+  it('does not count a new lockfile hash, or an item that is not text', () => {
+    const hash = `sha512-${'aB3'.repeat(28)}aB==`;
+    expect(screen(b(hash)).flagged).toBe(false);
+    expect(withNewShapes([b(hash), Buffer.concat([Buffer.from([0xff]), b(fresh)])], [])).toEqual([]);
   });
 });

@@ -1821,14 +1821,82 @@ describe('checks.requested', () => {
     expect(failed.reason).toMatch(/checks read incomplete: GitHub reported 5 check runs/);
   });
 
-  it('fails as an error when checks cannot be read after the retries', async () => {
-    const h = await setup({ tries: 2, retryDelayMs: 5 });
+  it('fails as an error when the checks still cannot be read once the wait runs out, and not before', async () => {
+    const h = await setup({ tries: 2, retryDelayMs: 5, checksPollMs: 20, checksWaitMs: 300 });
     const pr = await openPr(h);
-    h.setState({ log: join(h.root, 'gh.log'), checksErrorFirst: 99 });
+    h.setState({ log: join(h.root, 'gh.log'), checksErrorFirst: 9999 });
+    const pass = freezeClock();
     ask(h, pr);
+    await until(() => h.calls().filter((c) => readsChecks(c)).length >= 5); // past two whole rounds of two tries
+    expect(h.seen.some((e) => e.type === 'checks.failed')).toBe(false);
+    pass(300);
     const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
     expect(failed.kind).toBe('error');
     expect(failed.reason).toMatch(/^could not read checks: HTTP 502/);
+  });
+
+  it('fails at once when the checks cannot be read for a reason that will not pass', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 5, checksPollMs: 20 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), checksGarbage: true });
+    ask(h, pr);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed).toEqual({ kind: 'error', reason: 'could not read checks: something went wrong reading checks' });
+    expect(h.calls().filter((c) => readsChecks(c))).toHaveLength(1);
+  });
+
+  // What gh prints when the network drops. This ended a real job whose checks were minutes from passing.
+  const DROPPED = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
+  const gateReads = (h: Awaited<ReturnType<typeof setup>>) => h.calls().filter((c) => c.args[1] === 'view' && c.args.includes('headRefOid,state')).length;
+
+  it('tries a dropped connection again within one read of the PR', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 5, checksWaitMs: 0 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 2, viewError: DROPPED, checks: [{ name: 'ci', bucket: 'pass' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
+  });
+
+  it('rides out a drop that is longer than the tries, without reading checks for a PR it could not look at', async () => {
+    const h = await setup({ tries: 2, retryDelayMs: 5, checksPollMs: 20, checksWaitMs: 60_000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 5, viewError: DROPPED, checks: [{ name: 'ci', bucket: 'pass' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.passed')).payload).toEqual({ count: 1 });
+    expect(gateReads(h)).toBe(6);
+    expect(h.calls().filter((c) => readsChecks(c))).toHaveLength(1);
+    expect(h.seen.some((e) => e.type === 'checks.failed')).toBe(false);
+  });
+
+  it('a head that moved during the drop still fails the step', async () => {
+    const h = await setup({ tries: 2, retryDelayMs: 5, checksPollMs: 20, checksWaitMs: 60_000 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 3, viewError: DROPPED, headRefOid: 'f'.repeat(40), checks: [{ name: 'ci', bucket: 'pass' }] });
+    ask(h, pr);
+    expect((await h.waitFor('checks.failed')).payload).toMatchObject({ kind: 'error', reason: expect.stringMatching(/PR head moved/) });
+    expect(h.calls().some((c) => readsChecks(c))).toBe(false);
+  });
+
+  it('names the dropped connection when the PR still cannot be read once the wait runs out', async () => {
+    const h = await setup({ tries: 2, retryDelayMs: 5, checksPollMs: 20, checksWaitMs: 300 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 9999, viewError: DROPPED });
+    const pass = freezeClock();
+    ask(h, pr);
+    await until(() => gateReads(h) >= 5);
+    pass(300);
+    const failed = (await h.waitFor('checks.failed')).payload as { kind: string; reason: string };
+    expect(failed.kind).toBe('error');
+    expect(failed.reason).toMatch(/^could not read checks: gh pr view failed .*error connecting to api\.github\.com/);
+  });
+
+  it('fails at once when the PR cannot be read for a reason that will not pass', async () => {
+    const h = await setup({ tries: 3, retryDelayMs: 5, checksPollMs: 20 });
+    const pr = await openPr(h);
+    h.setState({ log: join(h.root, 'gh.log'), viewErrorFirst: 9999, viewError: 'HTTP 401: Bad credentials' });
+    ask(h, pr);
+    expect((await h.waitFor('checks.failed')).payload).toMatchObject({ kind: 'error', reason: expect.stringMatching(/401/) });
+    expect(gateReads(h)).toBe(1);
   });
 
   it('fails as an error when the PR head is not the commit the job pushed', async () => {

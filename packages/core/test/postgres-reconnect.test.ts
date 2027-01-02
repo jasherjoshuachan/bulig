@@ -23,6 +23,8 @@ const MAIN = "FROM pg_stat_activity WHERE datname = current_database() AND appli
 const mainSessions = async (url: string) => (await queryRows<{ pid: number }>(url, `SELECT pid ${MAIN}`)).map((r) => r.pid);
 /** End the store's main session on the server and wait until it is gone. */
 const killMain = async (url: string) => {
+  // The session of a writer that was just refused can still be listed for a moment after its open() rejected, on a busy machine.
+  await until('the main session to be the only one', async () => (await mainSessions(url)).length === 1);
   expect(await queryRows(url, `SELECT pg_terminate_backend(pid) AS ok ${MAIN}`)).toEqual([{ ok: true }]);
   await until('the killed session to go', async () => (await mainSessions(url)).length === 0);
 };

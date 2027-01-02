@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Stage } from '@bulig/plugin-sdk';
+import { SqliteStore } from '@bulig/core';
+import { definePlugin, type Plugin, type Stage } from '@bulig/plugin-sdk';
 import { approvedScope, decide } from '../src/decide.ts';
 import { boot, fakeGithub, fakeHuman, fakeWorker, newDb, openApproval, type Script, type Sent, settle } from './harness.ts';
 
@@ -183,5 +184,122 @@ describe('a job that needs one more file', () => {
     const none = await start({ test: ['SCOPE:\nx.ts', PASS] });
     expect((none.human.requests.at(-1)!.payload as { kind: string }).kind).toBe('merge');
     expect(none.scopes().every((s) => s.length === 1)).toBe(true);
+  });
+});
+
+/** What a gate adds to a stage's result. */
+interface Found { evidenceSummary?: string; evidenceLines?: string[]; unverified?: string[]; promises?: string[] }
+
+/** Stands in for the gates: passes each result on, with what the test says it found for the Nth run of that stage (the last entry repeats). */
+function fakeGate(found: Record<string, Found[]>): Plugin {
+  const runs: Record<string, number> = {};
+  return definePlugin({
+    manifest: { name: 'fake-gate', version: '0.1.0', sdk: '1', description: 'test gate', subscribes: ['stage.completed'], emits: ['stage.checked'] },
+    register(ctx) {
+      ctx.on('stage.completed', (e) => {
+        const p = e.payload as { stage: string };
+        const run = (runs[p.stage] = (runs[p.stage] ?? 0) + 1);
+        const list = found[p.stage] ?? [];
+        ctx.emit('stage.checked', { ...p, ...list[Math.min(run, list.length) - 1] }, e.jobId);
+      });
+    },
+  });
+}
+
+describe('the card that asks for more files shows what the gates found', () => {
+  type Card = { kind: string; summary: string; scope: string[]; facts: string[] };
+  const WHY = 'WHY MORE FILES (from the test stage)\n';
+  const claim = (what: string) => `Unverified: no record of ${what}`;
+  const ran = (...unverified: string[]): Found => ({ evidenceSummary: '3 tool calls', evidenceLines: [], unverified });
+
+  const rig = (db: string, found: Record<string, Found[]>, script: Script = {}) => {
+    const human = fakeHuman();
+    const k = boot(db, [fakeWorker({ plan: PLAN, review: PASS, test: [ASK, PASS], ...script }, []), fakeGate(found), fakeGithub([]), human.plugin], { maxBuildAttempts: 3, stageResultEvent: 'stage.checked' });
+    return { k, human, card: () => human.requests.at(-1)!.payload as Card };
+  };
+  /** Run a job up to the second card. */
+  const second = async (found: Record<string, Found[]>, script: Script = {}) => {
+    const db = newDb();
+    const r = rig(db, found, script);
+    await r.k.start();
+    const job = await r.k.jobs.create({ repo: '/repo', title: 'Fix a', body: '' });
+    await settle(r.k);
+    r.human.grant(job.id, 'plan');
+    await settle(r.k);
+    const card = r.card();
+    expect(r.human.requests).toHaveLength(2);
+    expect(card.kind).toBe('plan');
+    expect(card.summary).toContain(WHY);
+    return { ...r, db, job, card };
+  };
+
+  it('a test stage with an unverified claim shows it, above the reason, and not among the facts', async () => {
+    const { card } = await second({ test: [ran(claim('a test run'))] });
+    expect(card.summary).toMatch(/^EVIDENCE /);
+    expect(card.summary).toContain(`test: 3 tool calls\n  ${claim('a test run')}\n\n${WHY}The old test expects two.`);
+    expect(card.facts.join('\n')).not.toContain('Unverified');
+    expect(card.facts).toContain('New file: test/old.test.ts');
+    expect(card.scope).toEqual(['src/a.ts', 'test/old.test.ts']);
+  });
+
+  it('a test stage that passed and names a stale doc shows it too', async () => {
+    const { card } = await second({ test: [ran(claim('a test run'))] }, { test: 'README.md is stale.\n\nSCOPE:\nREADME.md\n\nVERDICT: PASS' });
+    expect(card.summary).toContain(`  ${claim('a test run')}\n\n${WHY}README.md is stale.`);
+    expect(card.scope).toEqual(['src/a.ts', 'README.md']);
+  });
+
+  it('shows build before test, then promises, then the reason, and nothing from the plan or the critique', async () => {
+    const both = (name: string): Found[] => [{ ...ran(claim(`the ${name} work`)), promises: [`${name} later`] }];
+    const { card } = await second({ plan: both('plan'), critique: both('critique'), build: both('build'), test: both('test') });
+    const order = ['EVIDENCE ', 'build: 3 tool calls', claim('the build work'), 'test: 3 tool calls', claim('the test work'), 'PROMISES ', 'build: build later', 'test: test later', WHY];
+    const at = order.map((x) => card.summary.indexOf(x));
+    expect(at[0]).toBe(0);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(card.summary).not.toMatch(/critique|plan later|the plan work/);
+  });
+
+  it('shows a claim only the build made, and the tool counts alone when nothing was unverified', async () => {
+    const { card } = await second({ build: [ran(claim('a build'))], test: [ran()] });
+    expect(card.summary).toContain(`build: 3 tool calls\n  ${claim('a build')}\ntest: 3 tool calls\n\n${WHY}`);
+    const clean = await second({ build: [ran()], test: [ran()] });
+    expect(clean.card.summary).toContain(`build: 3 tool calls\ntest: 3 tool calls\n\n${WHY}`);
+    expect(clean.card.summary).not.toContain('Unverified');
+  });
+
+  it('shows promises when there is no evidence, and no empty heading when no gate found anything', async () => {
+    const { card } = await second({ test: [{ promises: ['I will check later'] }] });
+    expect(card.summary).toMatch(/^PROMISES /);
+    expect(card.summary).toContain(`test: I will check later\n\n${WHY}`);
+    expect((await second({})).card.summary).toBe(`${WHY}${ASK}`);
+  });
+
+  it('cuts the end of a very long reply, never the evidence, and marks evidence that is itself cut', async () => {
+    const long = await second({ test: [ran(claim('a test run'))] }, { test: [`${'long reply '.repeat(600)}\n\n${ASK}`, PASS] });
+    expect(long.card.summary).toContain(claim('a test run'));
+    expect(long.card.summary).toMatch(/\[cut: \d+ more characters\]$/);
+    const many = await second({ build: [ran(...Array.from({ length: 8 }, (_, i) => claim(`${i} ${'x'.repeat(250)}`)))] });
+    expect(many.card.summary).toMatch(/\[cut: \d+ more characters\]\n\nWHY MORE FILES/);
+    expect(many.card.summary).toContain('The old test expects two.');
+  });
+
+  it('shows only the latest build and test', async () => {
+    const { card } = await second({ build: [ran(claim('an old build')), ran()], test: [ran(claim('an old test')), ran()] }, { test: ['broken\nVERDICT: FAIL', ASK, PASS] });
+    expect(card.summary).toContain('test: 3 tool calls');
+    expect(card.summary).not.toContain('Unverified');
+  });
+
+  it('shows the same when a restart asks the question again', async () => {
+    const first = await second({ build: [ran(claim('a build'))], test: [{ ...ran(claim('a test run')), promises: ['test later'] }] });
+    await first.k.stop();
+    // As a crash between the question and the note that it was sent would leave the record.
+    const store = new SqliteStore(first.db);
+    await store.setState('pipeline-dev', `asked:${first.job.id}`, 'some-earlier-stage');
+    await store.close();
+    const again = rig(first.db, {});
+    await again.k.start();
+    await settle(again.k);
+    expect(again.human.requests).toHaveLength(1);
+    expect(again.card().summary).toBe(first.card.summary);
+    expect(again.card().facts).toEqual(first.card.facts);
   });
 });

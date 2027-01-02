@@ -40,6 +40,7 @@ import worker, {
   withStageConfig,
   logsInFromEnv,
   repoFactsOf,
+  readTimings,
   readWorktreeFile,
   MAX_PACKAGE_JSON_BYTES,
   run,
@@ -1547,6 +1548,151 @@ describe('worker-claude-code plugin', () => {
 
   it('refuses to start without its grants', async () => {
     await expect(setup({}, ['claude.run'])).rejects.toThrow(/fs\.worktree/);
+  });
+});
+
+describe('timing settings', () => {
+  const LIMITS: [name: string, min: number, max: number][] = [
+    ['timeoutMs', 1, 86_400_000],
+    ['stopGraceMs', 0, 3_600_000],
+    ['installTimeoutMs', 1, 86_400_000],
+  ];
+  const BAD: [value: unknown, shown: string][] = [
+    ['20 min', '"20 min"'],
+    ['1200000', '"1200000"'],
+    ['', '""'],
+    [null, 'null'],
+    [true, 'true'],
+    [[5], '[ 5 ]'],
+    [{}, '{}'],
+    [5n, '5n'],
+    [-1, '-1'],
+    [1.5, '1.5'],
+    [NaN, 'NaN'],
+    [Infinity, 'Infinity'],
+    [2_147_483_648, '2147483648'],
+  ];
+  const good = { timeoutMs: 5, stopGraceMs: 5, installTimeoutMs: 5 };
+  const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+  /** Register a worker alone, without a kernel. */
+  const register = (config: Record<string, unknown>, w = createWorker()) => w.register({ require() {}, config, on() {}, emit() {}, log: quiet } as unknown as PluginContext);
+
+  describe.each(LIMITS)('%s', (name, min, max) => {
+    const bad: typeof BAD = [...BAD, [min - 1, String(min - 1)], [max + 1, String(max + 1)]];
+    it.each(bad)('%o is refused, and the error names the setting', (value, shown) => {
+      const error = new Error(`worker-claude-code: ${name} must be a whole number from ${min} to ${max}, not ${shown}`);
+      for (const rest of [{}, good, { installPackages: false }, { via: 'gateway' }]) expect(() => register({ ...rest, [name]: value })).toThrow(error);
+    });
+
+    it.each([min, max, undefined])('%s starts', (value) => {
+      expect(() => register({ [name]: value })).not.toThrow();
+    });
+  });
+
+  it.each([{}, { timeoutMs: undefined, stopGraceMs: undefined, installTimeoutMs: undefined }])('left out (%o) means the defaults', (cfg) => {
+    expect(readTimings(cfg)).toEqual({ timeoutMs: 1_200_000, stopGraceMs: 10_000, installTimeoutMs: 300_000 });
+  });
+
+  it('with no settings the stage is told 20 minutes', async () => {
+    const log = join(tmp(), 'args.log');
+    const bin = join(tmp(), 'claude');
+    writeFileSync(bin, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(log)}, process.argv.join(' '));\n`, { mode: 0o755 });
+    const h = await setup({ claudeBin: bin }, undefined, createWorker());
+    h.fire(req());
+    await waitFor(() => h.seen.length === 1);
+    await h.k.stop();
+    expect(readFileSync(log, 'utf8')).toContain('this stage is stopped after 20 minutes,');
+  });
+
+  it('a refused start leaves the stop grace of the same instance as it was', async () => {
+    const mark = join(tmp(), 'grace.log');
+    process.env.FAKE_CLAUDE_MARK = mark;
+    try {
+      const w = createWorker();
+      const h = await setup({ passEnv: ['FAKE_CLAUDE_MARK'], stopGraceMs: 400 }, undefined, w);
+      h.fire(req({ prompt: 'FAKE:ignoreterm' }));
+      await waitFor(() => existsSync(mark) && /PID/.test(readFileSync(mark, 'utf8')));
+      expect(() => register({ stopGraceMs: 3_600_000, installTimeoutMs: 0 }, w)).toThrow(/installTimeoutMs/);
+      const started = Date.now();
+      await h.k.stop();
+      const took = Date.now() - started;
+      expect(took).toBeGreaterThanOrEqual(350);
+      expect(took).toBeLessThan(5000);
+    } finally {
+      delete process.env.FAKE_CLAUDE_MARK;
+    }
+  });
+
+  it('a bad value on a restart starts no Claude and no npm for an unfinished stage; a good one then runs it', async () => {
+    const dir = tmp();
+    const log = join(dir, 'runs.log');
+    const cwd = tmp();
+    execFileSync('git', ['init', '-q', cwd]);
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\n');
+    writeFileSync(join(cwd, 'package.json'), '{"name":"x"}');
+    writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{}}}');
+    const installs: number[] = [];
+    const answers: string[] = [];
+    let jobId = '';
+    // What the pipeline does for an unfinished stage: it asks again once the kernel runs.
+    const asker = definePlugin({
+      manifest: {
+        name: 'asker',
+        version: '0.1.0',
+        sdk: '1',
+        description: 'asks for the stage again after a restart',
+        subscribes: ['kernel.started', 'stage.completed', 'stage.failed'],
+        emits: ['stage.requested'],
+      },
+      register(ctx) {
+        ctx.on('kernel.started', () => void (jobId && ctx.emit('stage.requested', req({ cwd }), jobId)));
+        for (const t of ['stage.completed', 'stage.failed']) ctx.on(t, (e) => void answers.push(e.type));
+      },
+    });
+    const kernel = (config: Record<string, unknown>) =>
+      createKernel({
+        dbPath: join(dir, 'db.sqlite'),
+        plugins: [
+          asker,
+          createWorker({
+            installRunner: async (cmd) => {
+              installs.push(cmd.timeoutMs);
+              return { ok: true };
+            },
+          }),
+        ],
+        enabled: ['asker', 'worker-claude-code'],
+        grants: { 'worker-claude-code': ['claude.run', 'fs.worktree'] },
+        pluginConfig: { 'worker-claude-code': { claudeBin: FAKE, passEnv: ['FAKE_CLAUDE_LOG'], ...config } },
+        logger: quiet,
+      });
+    process.env.FAKE_CLAUDE_LOG = log;
+    try {
+      const first = kernel({});
+      await first.start();
+      const job = await first.jobs.create({ repo: '/r', title: 'x' });
+      await first.jobs.startStage(job.id, 'plan');
+      await first.stop();
+      jobId = job.id;
+
+      for (const [name] of LIMITS) {
+        const refused = kernel({ [name]: '20 min' });
+        await expect(refused.start()).rejects.toThrow(`worker-claude-code: ${name} must be a whole number`);
+        await refused.stop();
+      }
+      expect(existsSync(log)).toBe(false);
+      expect(installs).toEqual([]);
+
+      const restarted = kernel({});
+      await restarted.start();
+      await waitFor(() => answers.length > 0);
+      await restarted.stop();
+      expect(answers).toEqual(['stage.completed']);
+      expect(existsSync(log)).toBe(true);
+      expect(installs).toEqual([300_000]);
+    } finally {
+      delete process.env.FAKE_CLAUDE_LOG;
+    }
   });
 });
 

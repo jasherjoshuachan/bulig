@@ -329,7 +329,7 @@ A repo turns the Eyes on with an entry under `pluginConfig["pipeline-dev"].eyes`
 
 ### Memory recall before the plan (opt-in)
 
-The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs and notes a person adds, per repo ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)). It ships off. To turn it on, add `memory` to `enabled` (it needs `memory.write`, and `fs.export` for its readable files under `exportDir`). To let the pipeline read it, also grant `pipeline-dev` the `memory.read` capability. Then, before each job's plan, the pipeline asks memory for up to 5 notes and waits up to 5 seconds. No answer, or an error, and the job plans with none. Once a day memory also drops records older than 90 days whose score has faded, except notes a person added, and writes its readable files again. `pluginConfig.memory.upkeep: false` turns that off.
+The [memory plugin](plugins/memory/README.md) keeps lessons from finished jobs and notes a person adds, per repo ([ADR 0016](docs/adr/0016-memory-monitors-and-reflections.md)). With Telegram it also asks why after a Deny, and offers to keep what the AI reviewer sent back. It ships off. To turn it on, add `memory` to `enabled` (it needs `memory.write`, and `fs.export` for its readable files under `exportDir`). To let the pipeline read it, also grant `pipeline-dev` the `memory.read` capability. Then, before each job's plan, the pipeline asks memory for up to 5 notes and waits up to 5 seconds. No answer, or an error, and the job plans with none. Once a day memory also drops records older than 90 days whose score has faded, except notes a person added, and writes its readable files again. `pluginConfig.memory.upkeep: false` turns that off.
 
 | Setting (`pluginConfig["pipeline-dev"]`) | Default | What it does |
 |---|---|---|
@@ -398,6 +398,7 @@ In the chat:
 | `/retry <jobId>` | Starts a new job from a failed or cancelled job (same repo, title and issue text). It plans again and asks for its own plan approval; nothing from the old job's approvals or scope is reused. A job that is done or still active is refused. A job that already has a live or finished retry is refused too, and the reply names that retry and its state; it can be retried again only when every earlier retry failed or was cancelled. Retrying a failed retry works and links to it. If a crash left a retry job created but not linked, the next `/retry` of the same job finds it, links it and refuses. |
 | `/remember <note>` or `/remember <repo> <note>` | Keeps a note for the [memory plugin](docs/adr/0016-memory-monitors-and-reflections.md): for every repo, or for one repo when the first word is a name under `repos`. The note becomes one line of at most 500 characters. The reply gives its id and says which repo it is for, or why it was refused (a refusal never repeats the note). A note that looks like a credential is not saved to memory, but it is still in the chat and in Bulig's event log, so rotate it. Notes need the memory plugin enabled (without it the bot says no memory plugin answered). Only people in `allowedUserIds` can add or remove them, as for every command. |
 | `/forget <id>` | Removes the note with that id, the one `/remember` gave. Same needs as `/remember`. |
+| A reply to "Why not?" | Keeps your reason as a note on that job's repo, and answers with its id. The bot asks after a tap on Deny, when the memory plugin is on. You can ignore it: the job has ended already. At most about 460 characters, and refused like `/remember` when it looks like a credential. |
 | `/help` | The list above. |
 
 The bot also posts without being asked:
@@ -406,6 +407,7 @@ The bot also posts without being asked:
 |---|---|
 | `monitor: site ALERT (was ok): answered 503, expected 200` | A [monitor](#monitors-opt-in-serve-only) check changed state (`OK`, `ALERT` or `UNKNOWN`; `first check` for a check's first state that is not ok). It goes to every chat in `allowedChatIds`, in one line of at most 400 characters. Only events from the plugin named `monitor` are posted. |
 | `monitor: 2 jobs with no event for 24 hours or more: ...` or `monitor: 3 failed jobs in a row on repo shop, ...` | The monitor's daily look found stuck jobs, or a repo that keeps failing the same task. A day with nothing to report is silent. Same chats and same rule as above. Nothing is cancelled or paused. |
+| `"Fix the footer link": the AI reviewer sent this job back. Keep this note for next time?` | A job ended, its review had failed at least once, and the memory plugin is on. Once per job, without a sound. It shows the note word for word, in the AI's words, with **Keep** and **Skip**. Nothing is saved unless you tap Keep. |
 
 Each job has one message that follows it ([ADR 0030](docs/adr/0030-one-message-per-job.md)). It is the answer to `/dev`, it makes no sound, and the bot edits it as the job goes on:
 

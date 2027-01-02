@@ -24,9 +24,10 @@ const options: ConformanceOptions = {
   scenarios: [
     {
       name: 'a job whose review sent it back and whose check command recovered, then a recall',
-      jobs: [{ repo: '/srv/work/shop', title: 'Fix the footer', status: 'running', stages: [{ name: 'build' }, { name: 'review', status: 'failed' }, { name: 'build' }] }],
+      jobs: [{ repo: '/srv/work/shop', title: 'Fix the footer', status: 'running', stages: [{ name: 'build' }, { name: 'review', status: 'failed', output: { verdict: 'FAIL', result: 'PLAIN: The link is wrong.\n\nVERDICT: FAIL' } }, { name: 'build' }] }],
       events: [
         { type: 'stage.completed', jobId: J1, source: 'worker-claude-code', payload: { stage: 'build', ok: true, result: 'x', evidence: [run('pnpm test', false), run('pnpm test', true)] } },
+        { type: 'approval.denied', jobId: J1, source: 'channel-telegram', payload: { jobId: J1, kind: 'merge', stageId: 's1' } },
         { type: 'job.status', jobId: J1, payload: { from: 'running', to: 'done' } },
         { type: 'memory.recall.requested', jobId: J1, source: 'pipeline-dev', payload: { repo: '/srv/work/shop', task: 'Fix the footer', limit: 5 } },
       ],

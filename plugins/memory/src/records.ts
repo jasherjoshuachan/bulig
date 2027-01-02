@@ -10,8 +10,12 @@ import { clipText, wellFormed } from '@bulig/text';
 export const MEMORY_TYPES = ['preference', 'fact', 'decision', 'correction'] as const;
 export type MemoryType = (typeof MEMORY_TYPES)[number];
 
-/** `lesson`: written by this plugin from facts on record at job end. `person`: added by a person through a channel. */
-export type MemorySource = 'lesson' | 'person';
+/**
+ * `lesson`: written by this plugin from facts on record at job end. `person`: added by a person through a channel. `review`: the AI
+ * reviewer's words, kept because a person tapped Keep. It fades like a lesson: the words are a model's, only the tap is the person's.
+ */
+export type MemorySource = 'lesson' | 'person' | 'review';
+const SOURCES: readonly unknown[] = ['lesson', 'person', 'review'];
 
 /** A record as ADR 0016 point 1 gives it, plus `data` for a field a model chose (point 3), kept out of the sentence. */
 export interface MemoryRecord {
@@ -27,7 +31,7 @@ export interface MemoryRecord {
   lastUsedAt: string;
   uses: number;
   wins: number;
-  /** A value a model chose, such as the text of a check command. At most MAX_DATA characters, never part of `text`. */
+  /** A value a model chose: the text of a command. At most MAX_DATA characters, never part of `text`. */
   data?: { command: string };
 }
 
@@ -179,7 +183,7 @@ export function parseRecord(v: unknown): MemoryRecord | undefined {
   if (!(MEMORY_TYPES as readonly unknown[]).includes(r.type)) return undefined;
   if (!validScope(r.scope)) return undefined;
   if (typeof r.text !== 'string' || r.text.length === 0 || r.text.length > MAX_TEXT) return undefined;
-  if (r.source !== 'lesson' && r.source !== 'person') return undefined;
+  if (!SOURCES.includes(r.source)) return undefined;
   if (!num01(r.importance) || !num01(r.confidence) || !iso(r.createdAt) || !iso(r.lastUsedAt) || !count(r.uses) || !count(r.wins)) return undefined;
   let data: { command: string } | undefined;
   if (r.data !== undefined) {
@@ -188,7 +192,7 @@ export function parseRecord(v: unknown): MemoryRecord | undefined {
     data = { command: c };
   }
   return {
-    id: r.id, type: r.type as MemoryType, scope: r.scope, text: r.text, source: r.source, importance: r.importance, confidence: r.confidence,
+    id: r.id, type: r.type as MemoryType, scope: r.scope, text: r.text, source: r.source as MemorySource, importance: r.importance, confidence: r.confidence,
     createdAt: r.createdAt, lastUsedAt: r.lastUsedAt, uses: r.uses, wins: r.wins, ...(data && { data }),
   };
 }

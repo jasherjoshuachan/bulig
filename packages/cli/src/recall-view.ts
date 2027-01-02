@@ -24,7 +24,7 @@ export function recallLines(stages: readonly Stage[]): string[] {
     `notes recalled for the plan (${how})`,
     ...rec.items.flatMap((i) => [
       `  [${[i.type, i.source, i.score === undefined ? '' : String(i.score)].filter(Boolean).join(', ')}] ${i.text}`,
-      ...(i.command ? [`      check command: ${i.command}`] : []),
+      ...(i.command ? [`      command: ${i.command}`] : []),
     ]),
   ];
 }

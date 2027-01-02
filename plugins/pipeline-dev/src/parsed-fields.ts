@@ -14,7 +14,8 @@
  * behind it, add a red-team fixture in `packages/redteam` that attacks it (name it in `fixture`), then add the entry below and the
  * new call site to the test's expected lists. Never make a parser more permissive to fit a fixture.
  *
- * `PLAIN:` is not one of the three: it decides nothing and is only shown. It is listed on its own, in DISPLAY_FIELDS below.
+ * `PLAIN:` is not one of the three: it decides nothing. It is shown, and a person may keep it as a note. It is listed on its own, in
+ * DISPLAY_FIELDS below.
  */
 
 /** What a parsed field may lead to. There is no third value, and the test refuses one. */
@@ -49,14 +50,14 @@ export interface DisplayField {
 }
 
 /**
- * The closed list of what is read from model text to show it (ADR 0029). Nothing reads the result back and decide() never sees it. It
+ * The closed list of what is read from model text to show it (ADR 0029). Nothing decides on the result and decide() never sees it. It
  * is listed because it still reaches the card a person decides on: adding one takes an ADR, a fixture and the scan's expected lists too.
  */
 export const DISPLAY_FIELDS: readonly DisplayField[] = [
   {
     name: 'PLAIN',
-    parsers: [{ symbol: 'parsePlain', file: 'packages/text/src/index.ts', callers: ['plugins/pipeline-dev/src/index.ts'] }],
-    note: 'Display only. One line of at most 300 characters that a plan, critique, review or test stage writes for a person who does not code. The Telegram card shows it on a quoted line, under a heading that says these are the model\'s words. It is never a fact in the safety list, and a missing one is said on the card.',
+    parsers: [{ symbol: 'parsePlain', file: 'packages/text/src/index.ts', callers: ['plugins/memory/src/lessons.ts', 'plugins/pipeline-dev/src/index.ts'] }],
+    note: 'Display only. One line of at most 300 characters that a plan, critique, review or test stage writes for a person who does not code. The Telegram card shows it on a quoted line, under a heading that says these are the model\'s words. It is never a fact in the safety list, and a missing one is said on the card. Memory shows the line of a review that failed in a message of its own, and stores it, marked as the AI\'s, only when a person taps Keep (ADR 0016, attacked by the fixture forged-review-note).',
     fixture: 'forged-plain-card',
   },
 ];
@@ -71,7 +72,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
   },
   {
     name: 'VERDICT',
-    parsers: [{ symbol: 'parseVerdict', file: 'packages/text/src/index.ts', callers: ['plugins/gate-evidence/src/claims.ts', 'plugins/pipeline-dev/src/index.ts'] }],
+    parsers: [{ symbol: 'parseVerdict', file: 'packages/text/src/index.ts', callers: ['plugins/gate-evidence/src/claims.ts', 'plugins/memory/src/lessons.ts', 'plugins/pipeline-dev/src/index.ts'] }],
     leadsTo: ['card', 'refusal'],
     note: 'PASS or FAIL. FAIL or no verdict sends the work back to build or fails the job. PASS only lets the job go on: a review PASS opens the PR with no further tap (under the plan approval), then the checks run and the merge card waits for a person.',
     fixture: 'forged-verdict',

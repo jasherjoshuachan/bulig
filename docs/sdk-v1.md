@@ -102,8 +102,8 @@ There is no other route than the context. A plugin can still import Node APIs, b
 | `ctx.jobs.create` | channel-telegram, channel-cli (through its `submit()`), self-diagnosis | stable |
 | `ctx.jobs.setStatus` | pipeline-dev | stable |
 | `ctx.jobs.startStage/finishStage` | pipeline-dev, worker-gateway | experimental |
-| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards), github (the git folder of each job's worktree), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job), self-diagnosis (when it last ran) | stable |
-| `ctx.state.list/delete` | github (`delete` only), memory, monitor, pipeline-dev (`delete` only) | experimental |
+| `ctx.state.get/set` | channel-telegram (chat per job, poll offset, approval cards, progress messages, what memory asked), github (the git folder of each job's worktree), memory (records), monitor (check states, job last-seen times), pipeline-dev (the recall stored per job), self-diagnosis (when it last ran) | stable |
+| `ctx.state.list/delete` | channel-telegram (`list` only), github (`delete` only), memory, monitor, pipeline-dev (`delete` only) | experimental |
 | `ctx.log` | all but live-check | stable |
 | `ctx.config` | all twelve | experimental |
 | Direct `process.env` reads | channel-telegram, github and worker-gateway (a token, from a variable whose name comes from config), github, worker-claude-code and worker-gateway (the environment passed on to the processes they start; the workers pass only an allowlist), memory (`HOME`, to expand a leading `~` in `exportDir`) | not part of the SDK. Allowed, but a variable a plugin reads by name must get that name from config. Passing the environment on to a child process, and memory's `HOME`, are the exceptions in the repo today. |
@@ -217,11 +217,13 @@ All **experimental**: one producer and one or two consumers each. The memory plu
 
 | Event | Emitted by | Payload |
 |---|---|---|
-| `memory.add.requested` | channel-telegram (`/remember`) | `{ text, repo?, type?, ref? }`. `type` is one of `preference` (the default), `fact`, `decision`, `correction`. |
+| `memory.add.requested` | channel-telegram (`/remember`, a reply to "Why not?", a tap on Keep) | `{ text, repo?, type?, from?, ref? }`. `type` is one of `preference` (the default), `fact`, `decision`, `correction`. `from: "review"` marks the reviewer's words that a person kept, and no other value is taken. |
 | `memory.remove.requested` | channel-telegram (`/forget`) | `{ id, ref? }` |
 | `memory.added` | memory | `{ id, scope, type, source, ref? }` |
 | `memory.removed` | memory | `{ id, removed: boolean, ref? }` |
 | `memory.refused` | memory | `{ reason, kinds?, ref? }`. `reason` is `credential`, `not-a-channel`, `invalid`, `too-long`, `full` or `not-granted`. `kinds` names the credential kinds found. |
+| `memory.reason.requested` | memory, after an `approval.denied` from one of `personSources` | `{ stageId }`. A channel that took the deny as a tap asks the person why. |
+| `memory.keep.requested` | memory, at the end of a job whose review failed | `{ text }`: the reviewer's words as they would be kept, screened for credentials. A channel offers them; nothing is stored until it sends them back. |
 | `memory.recall.requested` | pipeline-dev | `{ repo, task, limit, ref, shadow }`. `shadow: true` is answered the same and changes no counter. |
 | `memory.recalled` | memory | `{ items, requestedBy, ref? }`. Each item is `{ id, type, scope, source, text, score, data? }`. `requestedBy` is the asking plugin. A recall that goes wrong answers with no items. |
 | `memory.upkeep` | memory, once a day | `{ records, dropped, kept, person, unreadable, scopes }`, counts only |

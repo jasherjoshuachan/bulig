@@ -57,7 +57,7 @@ export function driver() {
       description: 'test driver',
       subscribes: ['approval.granted', 'approval.denied', 'cancel.requested', 'job.created'],
       needs: ['jobs.write'],
-      emits: ['approval.requested', 'stage.completed', 'stage.failed', 'pr.opened', 'pr.merged', 'merge.refused', 'merge.failed', 'pipeline.failed'],
+      emits: ['approval.requested', 'stage.completed', 'stage.failed', 'pr.opened', 'pr.merged', 'merge.refused', 'merge.failed', 'pipeline.failed', 'memory.recall.requested'],
     },
     register(ctx) {
       box.ctx = ctx;

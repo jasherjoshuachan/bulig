@@ -27,7 +27,7 @@ describe('memory in the CLI (ADR 0016 step 4)', () => {
       '',
       'notes recalled for the plan (shadow: stored here, put in no prompt)',
       '  [fact, lesson, 0.14] The review stage sent the job back to build once.',
-      '      check command: pnpm test',
+      '      command: pnpm test',
     ]);
     expect(recallNote(recall([], 'inject', 'timeout'))).toBe(' recall: no notes (timeout), inject');
     expect(recallLines([plan(recall([], 'shadow', 'timeout'))])).toEqual([]);

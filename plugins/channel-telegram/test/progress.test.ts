@@ -199,7 +199,8 @@ describe('the progress message in the chat', () => {
     await b.d.ctx.jobs.setStatus(job.id, 'failed');
     b.d.ctx.emit('pipeline.failed', { reason: 'build failed: boom' }, job.id);
     await shows(fake, 'Stopped: the job failed.');
-    await new Promise((r) => setTimeout(r, 150));
+    await until(() => fake.texts().length > 0, 'the failure');
+    await new Promise((r) => setTimeout(r, 150)); // time for a second one, which must not come
     expect(fake.texts()).toEqual([`[${job.id.slice(0, 8)}] job failed: build failed: boom`]);
   });
 

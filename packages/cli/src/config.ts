@@ -179,7 +179,24 @@ export function findConfigFile(cwd: string, home: string, env: Env = process.env
   return [join(cwd, 'bulig.config.json'), join(home, '.bulig', 'config.json')].find((p) => existsSync(p));
 }
 
-export function loadConfig(cwd: string, home: string, env: Env = process.env): { config: BuligConfig; path: string } {
+/** A key from the file as it can be shown on one line of a terminal: quoted, with control, format and line-separator characters escaped. */
+const shownKey = (key: string): string =>
+  JSON.stringify(key).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => c.split('').map((u) => `\\u${u.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
+
+/**
+ * What to say about top-level keys the schema does not know, which it drops: a typo such as `pluginconfig` would otherwise lose every
+ * plugin setting without a word. Names the keys, never their values. Undefined when every key is known, or the file is not an object.
+ */
+function unknownKeysWarning(raw: unknown, path: string): string | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const unknown = Object.keys(raw).filter((k) => !Object.hasOwn(ConfigSchema.shape, k));
+  if (!unknown.length) return undefined;
+  const what = unknown.length === 1 ? 'an unknown top-level key, which is ignored' : 'unknown top-level keys, which are ignored';
+  return `${path} has ${what}: ${unknown.map(shownKey).join(', ')}. The known keys are ${Object.keys(ConfigSchema.shape).join(', ')}.`;
+}
+
+/** `warn` is told about unknown top-level keys, before anything in the file can be refused, so a typo behind a refusal is named too. Left out: nothing is said. */
+export function loadConfig(cwd: string, home: string, env: Env = process.env, warn?: (message: string) => void): { config: BuligConfig; path: string } {
   const path = findConfigFile(cwd, home, env);
   if (!path) {
     throw new ConfigError(
@@ -193,6 +210,8 @@ export function loadConfig(cwd: string, home: string, env: Env = process.env): {
   } catch (err) {
     throw new ConfigError(`Could not read ${path}: ${(err as Error).message}`);
   }
+  const warning = warn && unknownKeysWarning(raw, path);
+  if (warning) warn(warning);
   const parsed = ConfigSchema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'config'}: ${i.message}`).join('; ');

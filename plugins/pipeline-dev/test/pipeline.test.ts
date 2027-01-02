@@ -139,6 +139,12 @@ describe('happy path', () => {
     expect(review).toMatch(/never saw the session/);
     expect(review).toMatch(/VERDICT: PASS/);
     expect(review).toMatch(/VERDICT: FAIL/);
+    // It runs the checks itself, in the one install form the worker allows, and keeps time for the verdict.
+    expect(review).toContain('run `pnpm install --frozen-lockfile` first');
+    expect(review).toContain('a review that is stopped has no verdict');
+    expect(review).toContain('run the test files that cover what changed');
+    // Only what came after its own first look: the sandbox can show files of its own.
+    expect(review).toContain('delete each new file only the second list has');
   });
 
   it('the build and the review run in different sessions, and the stage table says so', async () => {

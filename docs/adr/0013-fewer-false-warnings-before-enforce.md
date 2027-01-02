@@ -37,7 +37,8 @@ Two more things came out of the same jobs:
    `node_modules`, the worker installs from the lockfile first (`npm ci --ignore-scripts` for npm; the matching command for pnpm and
    yarn), with the run's own npm cache, inside the same network rules as the stage. Install scripts do not run. A failed install is
    logged and the stage runs anyway, as it would have before. The prompts say packages are installed and `node_modules` is to be left
-   alone.
+   alone. (Built for npm only. Since 3 Jan 2027 the review installs a pnpm repository itself, inside its sandbox: ADR 0017, "What a
+   read-only stage may run".)
 3. **A change claim about ignored or untracked folders is not a change claim.** A sentence that says something was removed, created or
    cleaned up, and names only a path git ignores (such as `node_modules`), is not flagged. A change to a tracked file still needs an
    Edit record or the kernel's diff.

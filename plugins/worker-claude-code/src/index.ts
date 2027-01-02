@@ -105,6 +105,9 @@ export const READONLY_TOOLS = [
   'Bash(git log *)',
   'Bash(git show *)',
   'Bash(ls *)',
+  // The worker installs npm repositories itself (installPackages). A pnpm one is installed here, inside the sandbox, so its build scripts
+  // are held too and the review can run the tests. Exactly this command: it follows the lockfile and takes no other option.
+  'Bash(pnpm install --frozen-lockfile)',
 ];
 
 /**
@@ -1487,7 +1490,9 @@ export function withTimeNote(prompt: string, timeoutMs: number): string {
   return `${prompt.replace(/\s+$/, '')}\n\nTime limit from Bulig: this stage is stopped after ${limit}, and then its work is not used. The other stages of the job have a limit like it. Do the task and its main check first. Do extra proof (repeated runs, runs under load, undoing the change to see a test fail) only if it fits well inside the limit, even if a plan asks for it, and say what you left out. If you are writing a plan, ask for no more than fits.\n`;
 }
 
-const NOT_INSTALLED = (why: string) => `Bulig did not install packages (${why}). node_modules may be missing or out of date. If you need packages, install them yourself.`;
+/** An install of the stage's own can leave a file (pnpm's store) that the commit step or the pull request then trips over. */
+const INSTALL_YOURSELF = 'If you need packages, install them yourself, and then delete what the install left here that git does not ignore and the task does not ask for (`.pnpm-store`, for one).';
+const NOT_INSTALLED = (why: string) => `Bulig did not install packages (${why}). node_modules may be missing or out of date. ${INSTALL_YOURSELF}`;
 
 /** A registry version, range or tag: no colon and no slash, so no URL, git spec, file path or GitHub shorthand. */
 const RANGE_SPEC = /^[A-Za-z0-9.\-+^~<>=|*$\s]*$/;
@@ -1806,7 +1811,7 @@ export async function installPackages(cwd: string, opts: InstallOptions = {}): P
   const failed = (error: string): InstallOutcome => {
     log.warn(`worker-claude-code: package install failed in ${cwd}, the stage runs anyway: ${error}`);
     const coarse = /^timed out/.test(error) ? 'it timed out' : 'it did not finish';
-    return { status: 'failed', why: coarse, note: `Bulig tried to install packages and ${coarse}. node_modules may be missing or incomplete. If you need packages, install them yourself.` };
+    return { status: 'failed', why: coarse, note: `Bulig tried to install packages and ${coarse}. node_modules may be missing or incomplete. ${INSTALL_YOURSELF}` };
   };
   if (opts.enabled === false) return refuse('installing is switched off', 'info');
   let dir: string | undefined;

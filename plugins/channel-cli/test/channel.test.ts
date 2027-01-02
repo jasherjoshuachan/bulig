@@ -47,6 +47,12 @@ describe('format', () => {
     expect(format(ev('pr.opened', { url: 'https://example.test/pull/1', headSha: 'abc1234', draft: true }))).toEqual(['[abcdef12] PR opened, NOT ready to merge: https://example.test/pull/1 (head abc1234)']);
   });
 
+  it('a merge approval prints every file warning, however many', () => {
+    const facts = Array.from({ length: 30 }, (_, i) => `Changed without your approval: f${i}.ts`);
+    const text = format(ev('approval.requested', { jobId: 'abcdef1234567890', kind: 'merge', summary: 's', facts }))!.join('\n');
+    expect(text).toContain('Changed without your approval: f29.ts');
+  });
+
   it('a plan approval lists the files the job may change, and a failure names the files outside the scope', () => {
     const card = format(ev('approval.requested', { jobId: 'abcdef1234567890', kind: 'plan', summary: 'PLAN\nstep one', scope: ['README.md', 'src/*.ts'] }))!;
     const text = card.join('\n');

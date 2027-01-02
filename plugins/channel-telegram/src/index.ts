@@ -6,7 +6,7 @@ import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContex
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText, isBlank, isDraftTitle, parseVerdict } from '@bulig/text';
-import { buildCard, buildPost, chunkLines } from './card.ts';
+import { buildCard, buildPost, buildShortCard, chunkLines } from './card.ts';
 
 export { chunkLines };
 import type { Server } from 'node:net';
@@ -227,6 +227,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
+  'Details under a card shows the technical text.',
 ].join('\n');
 
 /**
@@ -695,6 +696,19 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         });
       }
 
+      /** The full card of a payload that is already blanked: model text in one marked block, what Bulig vouches for after it (ADR 0017 point 4). See card.ts. */
+      const fullCard = (jobId: string, p: Record<string, unknown>): string[] =>
+        buildCard({ jobShort: short(jobId), kind: String(p.kind), summary: p.summary, scope: p.scope, facts: p.facts, url: p.url, headSha: p.headSha }, MAX_TEXT);
+      /** The short card (ADR 0029), which names the repo and the job. A job that cannot be read gets a card without them. */
+      const shortCard = async (jobId: string, p: Record<string, unknown>): Promise<string[]> => {
+        const job = await ctx.jobs.get(jobId).catch(() => undefined);
+        return buildShortCard(
+          { jobShort: short(jobId), kind: String(p.kind), alias: job ? aliasOf(job.repo) : '', title: job ? blankText(job.title, jobId) : '', plain: p.plain, safe: p.safe, scope: p.scope, url: p.url, headSha: p.headSha },
+          MAX_TEXT,
+        );
+      };
+      const numbered = (pieces: string[]) => (pieces.length > 1 ? pieces.map((piece, i) => `${piece}\n(${i + 1}/${pieces.length})`) : pieces);
+
       /**
        * Send an approval card to every chat it is meant for. True only if every chat got the card with its buttons. A chat
        * that did not is logged, and the card is sent again later (see resendCards), to every chat.
@@ -703,26 +717,21 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         const p = blankAll(raw, jobId);
         const kind = String(p.kind);
         const stageId = String(p.stageId);
+        const button = (text: string, action: string) => ({ text, callback_data: `${action}:${jobId}:${kind}:${stageRef(stageId)}` });
+        // A record from before the pipeline sent `safe` gets the full card, which has no Details to offer.
+        const brief = Array.isArray(p.safe) && ['plan', 'merge', 'revert'].includes(kind);
         const buttons = {
           reply_markup: {
-            inline_keyboard: [
-              [
-                { text: '✅ Approve', callback_data: `ap:${jobId}:${kind}:${stageRef(stageId)}` },
-                { text: '❌ Deny', callback_data: `dn:${jobId}:${kind}:${stageRef(stageId)}` },
-              ],
-            ],
+            inline_keyboard: [[button('✅ Approve', 'ap'), button('❌ Deny', 'dn')], ...(brief ? [[button('Details', 'dt')]] : [])],
           },
         };
-        // Model text goes in one marked block; what Bulig vouches for (the PR, the scope list, the screen and checks lines) is built from
-        // the payload's fields and goes after it (ADR 0017 point 4). See card.ts.
-        const pieces = buildCard({ jobShort: short(jobId), kind, summary: p.summary, scope: p.scope, facts: p.facts, url: p.url, headSha: p.headSha }, MAX_TEXT);
-        const label = (piece: string, i: number) => (pieces.length > 1 ? `${piece}\n(${i + 1}/${pieces.length})` : piece);
+        const pieces = numbered(brief ? await shortCard(jobId, p) : fullCard(jobId, p));
         let all = true;
         for (const chat_id of await targets(jobId)) {
           // Every piece but the last goes without buttons. If one fails to send, the buttons are withheld in that chat: a job must not be
           // approvable when the approver could not see what it may change.
           try {
-            for (const [i, piece] of pieces.slice(0, -1).entries()) await api.call('sendMessage', { chat_id, text: shown(label(piece, i), jobId) });
+            for (const piece of pieces.slice(0, -1)) await api.call('sendMessage', { chat_id, text: shown(piece, jobId) });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: part of the approval card did not send, approval buttons withheld: ${err instanceof Error ? err.message : String(err)}`);
@@ -732,7 +741,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             continue;
           }
           try {
-            await api.call('sendMessage', { chat_id, text: shown(label(pieces[pieces.length - 1]!, pieces.length - 1), jobId), ...buttons });
+            await api.call('sendMessage', { chat_id, text: shown(pieces[pieces.length - 1]!, jobId), ...buttons });
           } catch (err) {
             all = false;
             ctx.log.warn(`channel-telegram: the approval card for job ${jobId} did not send, and will be sent again: ${err instanceof Error ? err.message : String(err)}`);
@@ -1117,7 +1126,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       }
 
       // The stage part is optional only so that a card sent before stage ids existed is recognised and told it has expired.
-      const CALLBACK = /^(ap|dn):([0-9a-f-]{36}):(plan|merge|revert)(?::([0-9A-Za-z_-]{12}))?$/;
+      const CALLBACK = /^(ap|dn|dt):([0-9a-f-]{36}):(plan|merge|revert)(?::([0-9A-Za-z_-]{12}))?$/;
 
       async function handleButton(q: NonNullable<Update['callback_query']>): Promise<void> {
         const msg = q.message;
@@ -1138,7 +1147,21 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           return;
         }
         if (!m) return void (await reply('Unknown button.'));
-        const [, action, jobId, kind, ref] = m as unknown as [string, 'ap' | 'dn', string, string, string | undefined];
+        const [, action, jobId, kind, ref] = m as unknown as [string, 'ap' | 'dn' | 'dt', string, string, string | undefined];
+        if (action === 'dt') {
+          // Details only reads (ADR 0029): the full card of the record kept for this stage, without buttons. It emits nothing, and
+          // leaves the card and its buttons as they are.
+          const card = await ctx.state.get<CardRecord>(cardKey(jobId));
+          if (!card || ref === undefined || stageRef(card.stageId) !== ref || String(card.payload.kind) !== kind) {
+            await reply('The details are no longer kept.');
+            return;
+          }
+          await reply('Details below.');
+          later(async () => {
+            for (const piece of numbered(fullCard(jobId, blankAll(card.payload, jobId)))) await api.call('sendMessage', { chat_id: msg.chat.id, text: shown(piece, jobId) });
+          });
+          return;
+        }
         const edit = (note: string) =>
           api.call('editMessageText', {
             chat_id: msg.chat.id,

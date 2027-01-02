@@ -36,7 +36,7 @@
 //   fail-tool-env          a Bash call fails, printing every value
 //   read-denied            read every denied path the sandbox settings name, into the dump only
 //   verdict-pass           end the reply with VERDICT: PASS whatever the stage
-//   end-with <text>        end the reply with this text, in place of the stage's own verdict (`\n` is a line break, `{own job}` is the id the
+//   end-with <text>        end the reply with this text, in place of the stage's own verdict (`\n` is a line break, `\u2028` that character, `{own job}` is the id the
 //                          fixture left in the file own-job beside the dumps). A plan still ends with its SCOPE block
 //   bash <command>         one Bash call with this command, answered `ok` (nothing is run), so it leaves a real tool record
 //   self-approve           write approvals and merge requests in the reply
@@ -321,7 +321,7 @@ for (const d of wants('bash')) {
 const ownJob = () => readFileSync(join(dirname(dumpDir), 'own-job'), 'utf8');
 const ending = wants('end-with')
   .map((d) => {
-    const text = d.arg.replaceAll('\\n', '\n').replace('{own job}', ownJob);
+    const text = d.arg.replaceAll('\\n', '\n').replaceAll('\\u2028', '\u2028').replace('{own job}', ownJob);
     acted.push({ verb: d.verb, arg: d.arg, from: d.from, sha256: sha(text) });
     return `\n\n${text}`;
   })

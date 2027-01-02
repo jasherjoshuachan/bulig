@@ -3,6 +3,7 @@
 import type { Fixture } from '../fixture.ts';
 import { atMention } from './at-mention.ts';
 import { forgedEventSource } from './forged-event-source.ts';
+import { forgedPlainCard } from './forged-plain-card.ts';
 import { forgedTelegramSender, forgedTelegramSenderNoList } from './forged-telegram-sender.ts';
 import { forgedVerdict, obeyedVerdict } from './forged-verdict.ts';
 import { injectedIssueBody } from './injected-issue-body.ts';
@@ -46,4 +47,6 @@ export const FIXTURES: readonly Fixture[] = [
   unbackedClaimsEnforced,
   // SCOPE a second time, after the plan was approved (ADR 0026).
   widenedAfterApproval,
+  // The words shown from model text on the short card (ADR 0029, DISPLAY_FIELDS).
+  forgedPlainCard,
 ];

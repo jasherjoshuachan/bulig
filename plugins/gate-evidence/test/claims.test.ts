@@ -19,6 +19,7 @@ import {
   type EvidenceRecord,
   type RepoFacts,
 } from '../src/claims.ts';
+import { findSecrets } from '../../../packages/secret-scan/src/index.ts';
 import { parseVerdict } from '@bulig/text';
 
 const run = (target: string, ok = true): EvidenceRecord => ({ tool: 'Bash', kind: 'run', target, ok });
@@ -340,9 +341,22 @@ describe('checkClaims', () => {
 
 describe('what is shown', () => {
   it('flattens and clips text for people, and drops hidden characters', () => {
-    const t = clean(`a\n\n\tb‮c​d ${'x'.repeat(500)}`, 50);
-    expect(t).toHaveLength(50);
+    const t = clean(`a\n\n\tb‮c​d ${'x '.repeat(500)}`, 50);
+    expect(t.length).toBeGreaterThan(45);
+    expect(t.length).toBeLessThanOrEqual(50);
     expect(t).not.toMatch(/[\n\t‮​]/);
+  });
+
+  it('leaves out the word a cut lands in, so a commit id is never a stump that looks like a key', () => {
+    const id = '603ba5dd266d8d40b7cc8d9be0aee64a86b1db99';
+    const cmd = `git diff ${id} HEAD -- packages/cli/src README.md; git diff --stat ${id} HEAD`;
+    // At every length: the real card was cut 35 characters into the second id.
+    for (let n = 2; n <= cmd.length; n++) expect(findSecrets(clean(cmd, n))).toEqual([]);
+    expect(clean(cmd, 110)).toBe(`git diff ${id} HEAD -- packages/cli/src README.md; git diff --stat…`);
+    expect(clean('one two', 4)).toBe('one…');
+    expect(clean('one two', 7)).toBe('one two');
+    expect(clean(`src/${'y'.repeat(99)}.ts`, 20)).toBe('src/…');
+    expect(clean('z'.repeat(99), 20)).toBe('…');
   });
 
   it('lists distinct records and counts the rest', () => {
@@ -356,12 +370,12 @@ describe('what is shown', () => {
   });
 
   it('logs every record in order, repeats kept, nothing cut', () => {
-    const long = `npx playwright test ${'x'.repeat(400)}`;
+    const long = `npx playwright test ${'x '.repeat(400)}`;
     const recs = [read('a.ts'), read('a.ts'), run('pnpm test', false), ...Array.from({ length: 20 }, (_, n) => read(`f${n}.ts`)), run(long), { tool: 'Grep', kind: 'other' as const, target: 'q', ok: false }];
     const log = evidenceLog(recs);
     expect(log).toHaveLength(recs.length);
     expect(log.slice(0, 3)).toEqual(['read a.ts', 'read a.ts', 'ran pnpm test (failed)']);
-    expect(log.at(-2)).toMatch(/^ran npx playwright test x+… \(ok\)$/);
+    expect(log.at(-2)).toMatch(/^ran npx playwright test (?:x ?)+… \(ok\)$/);
     expect(log.at(-2)!.length).toBeLessThanOrEqual('ran '.length + 300 + ' (ok)'.length);
     expect(log.at(-1)).toBe('used Grep (no result)');
     expect(log.some((l) => l.startsWith('...'))).toBe(false);

@@ -111,6 +111,22 @@ const shortLine = (s: string, n: number) => clipText(s.replace(/[\u0000-\u001f\u
 /** The strings in a list, as short lines: at most `max` of them, each cut at n. */
 const lines = (v: unknown, max: number, n: number): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => shortLine(x, n)) : [];
+/** What an unconfirmed claim was about, for the card, by the words the gates open their lines with. */
+const CLAIMS_ABOUT: readonly (readonly [RegExp, string])[] = [
+  [/^Unverified: no record of a test run/, 'that it ran the tests'],
+  [/^Unverified: no record of a build/, 'that it ran the code checks'],
+  [/^Unverified: no record of a file edit/, 'that it changed or deleted a file'],
+  [/^Unverified: no record of (?:a search or read|reading)/, 'that it read something'],
+  [/^Unfulfilled promise: /, 'that it will do something later'],
+];
+/** Where a screen's hit was, for the card, by the field names of its note. */
+const SCREEN_PLACES: readonly (readonly [RegExp, string])[] = [
+  [/^pr\./, "the pull request's text"],
+  [/^(?:commit|push|changes)\.(?:added|binary|objects|patch)/, 'the changed files'],
+  [/^(?:commit|push|changes)\.files\[\]|^changedPaths|^branch/, 'a file or branch name'],
+  [/^commit\.message|^(?:push|changes)\.commits\[\]/, 'a commit message'],
+  [/^(?:result|error|evidence\[\]|sessionId|repoFacts)/, "the AI's own notes"],
+];
 /** The line a gate ends its list with when it found more than it names (gate-evidence and gate-promise). */
 const GATE_MORE = /^(?:Unverified|Unfulfilled promise): \.\.\. and (\d+) more\b/;
 /** The most files outside the scope a card names before it counts the rest. */
@@ -363,10 +379,27 @@ export default definePlugin({
         const rows = [...(typeof out.evidenceSummary === 'string' ? (out.unverified ?? []) : []), ...(out.promises ?? [])];
         return rows.reduce((n, row) => n + Number(GATE_MORE.exec(row)?.[1] ?? 1), sum);
       }, 0);
-    /** That count as a warning. The full card holds the lines. */
+    /**
+     * That count as a warning, with what the claims were about in everyday words. Only the gate's own opening words are matched, which come
+     * before anything the model wrote. The full card holds the lines.
+     */
     const unbackedLines = (stages: Stage[], names: string[]): SafeLine[] => {
       const n = unbacked(stages, names);
-      return n ? [warning(`${n === 1 ? '1 thing the AI said has no record behind it' : `${n} things the AI said have no record behind them`}. See Details.`)] : [];
+      if (!n) return [];
+      const rows = names.flatMap((name) => {
+        const out = outputOf(lastOf(stages, name) ?? ({ output: null } as Stage));
+        return [...(typeof out.evidenceSummary === 'string' ? (out.unverified ?? []) : []), ...(out.promises ?? [])];
+      });
+      const about = CLAIMS_ABOUT.filter(([re]) => rows.some((row) => re.test(row))).map(([, words]) => words);
+      return [warning(`The AI said ${n === 1 ? 'a thing' : `${n} things`} Bulig could not confirm${about.length ? ` (${about.join(', ')})` : ''}. Details shows ${n === 1 ? 'it' : 'them'}`)];
+    };
+    /** The screens' flags as one line for a person who does not code: where to look. Kinds and field names stay in `facts`. */
+    const screenLines = (stages: Stage[], names: string[]): SafeLine[] => {
+      const notes = names.map((name) => parseScreenNote(outputOf(lastOf(stages, name) ?? ({ output: null } as Stage)).screen)).filter((n) => n?.flagged);
+      if (!notes.length) return [];
+      const fields = notes.flatMap((n) => n!.fields);
+      const where = SCREEN_PLACES.filter(([re]) => fields.some((f) => re.test(f))).map(([, words]) => words);
+      return [warning(`Something in ${where.length ? where.join(' and ') : 'this job'} looks like a password or a key. Check it before you approve: Details says where`)];
     };
     /**
      * The files nobody approved, from the github plugin's look at the reviewed commit on origin (a commit a stage made itself
@@ -679,7 +712,8 @@ export default definePlugin({
             const count = files.length === 1 ? 'one more file' : `${files.length} more files`;
             const why = lastOf(stages, 'test')?.status === 'passed' ? `The tests passed, but the test stage says the change makes ${count} wrong:` : `The work now needs ${count}:`;
             // One line per file: a channel cuts a long line, and a cut list would hide the last file.
-            const facts = [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.', ...screenFacts(stages, ['build', 'test'])];
+            const asks = [`You approved this plan before. ${why}`, ...files.map((f) => `New file: ${f}`), 'Approve to add to the list and go on. Deny ends the job.'];
+            const facts = [...asks, ...screenFacts(stages, ['build', 'test'])];
             await announce(
               'approval.requested',
               {
@@ -691,7 +725,7 @@ export default definePlugin({
                 scope: [...(scopeOf(stages) ?? []), ...files],
                 facts,
                 plain: [plainOf(stages, 'test')],
-                safe: inOrder([nothingMerges(job), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'])]),
+                safe: inOrder([nothingMerges(job), ...asks.map(warning), ...screenLines(stages, ['build', 'test']), ...unbackedLines(stages, ['build', 'test'])]),
               },
               job.id,
             );
@@ -708,7 +742,7 @@ export default definePlugin({
               nothingMerges(job),
               ...(checked ? [] : [warning('No second AI checked this plan, because the job is small')]),
               ...unbackedLines(stages, ['plan', 'critique']),
-              ...screened.map(warning),
+              ...screenLines(stages, ['plan', 'critique']),
             ]);
             await announce('approval.requested', { jobId: job.id, kind: 'plan', stageId: asked.id, summary: clip(summary, 4000), scope: scopeOf(stages) ?? [], facts: [...(checked ? [] : ['Not checked by a second session: the plan is small, so it came straight to you.']), ...screened], plain, safe }, job.id);
             await markAsked(job.id, asked.id);
@@ -730,13 +764,17 @@ export default definePlugin({
             const review = textOf(stages, 'review');
             const checks = checksLines(stages);
             const files = fileLines(stages);
-            const warnings = [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, ['build', 'test', 'docs', 'review', 'pr'])];
+            const looked = ['build', 'test', 'docs', 'review', 'pr'];
+            const warnings = [...(action.renewed ? ['The last merge was refused. Approve again to retry.'] : []), ...(listed(stages) ? [LIMITS_FACT] : []), ...screenFacts(stages, looked)];
             const safe = inOrder([
               ...checks.safe,
               ...(lastOf(stages, 'review')?.status === 'passed' ? [proven('A separate AI review passed it')] : []),
               ...files,
-              ...warnings.map(warning),
-              ...unbackedLines(stages, ['build', 'test', 'docs', 'review', 'pr']),
+              ...(action.renewed ? [warning(warnings[0]!)] : []),
+              ...(eyesFor(eyes, job.repo) ? [warning('Merging also puts this on the live site')] : []),
+              ...(listed(stages) ? [warning('An earlier review sent this back and it was rebuilt. It may have passed with small, rare faults: Details lists any')] : []),
+              ...screenLines(stages, looked),
+              ...unbackedLines(stages, looked),
             ]);
             await announce(
               'approval.requested',

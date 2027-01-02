@@ -3922,6 +3922,59 @@ describe('the github door', () => {
       }
     }
 
+    // A changed file goes out whole. A shape the base already has in it is not this push's, and warning of it on every card hides a real one.
+    describe('a shape in a file the base already has', () => {
+      const far = Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n');
+      /** The base holds `before`; each of `after` is one commit of the job. Answers with the event of its PR. */
+      const change = async (before: string, ...after: string[]) => {
+        const h = await start();
+        writeFileSync(join(h.repo, 'old.txt'), before);
+        git(h.repo, 'add', '-A');
+        git(h.repo, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-qm', 'base file');
+        git(h.repo, 'push', '-q', 'origin', 'HEAD:main');
+        const cwd = await worktree(h);
+        for (const text of after) {
+          writeFileSync(join(cwd, 'old.txt'), text);
+          git(cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-qam', 'change');
+        }
+        open(h, { cwd, sha: git(cwd, 'rev-parse', 'HEAD'), branch: 'bulig/x-1' });
+        return { h, out: await answered(h, ['pr.opened', 'pr.failed']) };
+      };
+      const screenOf = (e: BuligEvent) => (e.payload as { screen?: { refused: boolean; kinds: string[]; fields: string[] } }).screen;
+
+      it('is not warned about when the change is elsewhere in the file', async () => {
+        const { out } = await change(`key ${SHAPE}\n${far}\n`, `key ${SHAPE}\n${far}\nnew line\n`);
+        expect(out.type).toBe('pr.opened');
+        expect(screenOf(out)).toBeUndefined();
+      });
+
+      it.each([
+        ['added beside it', [`key ${SHAPE}\n${far}\nkey ${SHAPE.replace('ZZ3', 'YY4')}\n`]],
+        ['added and taken out again by a later commit', [`key ${SHAPE}\n${far}\nkey ${SHAPE.replace('ZZ3', 'YY4')}\n`, `key ${SHAPE}\n${far}\nplain\n`]],
+      ])('is warned about when a new one is %s', async (_what, after) => {
+        const { out } = await change(`key ${SHAPE}\n${far}\n`, ...after);
+        expect(out.type).toBe('pr.opened');
+        expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['aws-access-key-id'] });
+        noValue(out, SHAPE.replace('ZZ3', 'YY4'));
+      });
+
+      it('is warned about when the value is new and its name is on an old line above it', async () => {
+        const name = ['pass', 'word:'].join('');
+        const { out } = await change(`${far}\n${name}\n\n${far}\n`, `${far}\n${name}\n\nabc12345xyz\n${far}\n`);
+        expect(out.type).toBe('pr.opened');
+        expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['secret-assignment'] });
+      });
+
+      for (const held of Object.keys(HELD) as Held[]) {
+        it(`is still refused when it is the ${held}, wherever in the file it is`, async () => {
+          const { h, out } = await change(`key ${HELD[held]}\n${far}\n`, `key ${HELD[held]}\n${far}\nnew line\n`);
+          expect(out.type).toBe('pr.failed');
+          expect(screenOf(out)).toMatchObject({ refused: true, kinds: [kindOf[held]] });
+          expect(pushed(h)).toEqual([]);
+        });
+      }
+    });
+
     it('warns, and does not block, on a shape-only title: pr.opened carries the note', async () => {
       const h = await start();
       const r = await ready(h);

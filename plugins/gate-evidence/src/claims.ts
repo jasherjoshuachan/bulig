@@ -62,10 +62,18 @@ export interface Finding {
 /** Control characters, zero-width characters and the bidi marks that can make text read as something else. */
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠⁦-⁩﻿]+/g;
 
-/** One line, no hidden characters, cut at `n` characters. Everything shown to a person goes through this. */
+/**
+ * One line, no hidden characters, cut at `n` characters. Everything shown to a person goes through this. The word the cut lands in is left
+ * out whole: 35 of the 40 characters of a commit id are no id any more, and a screen takes them for a random key, while a piece of a real
+ * key is one no screen can recognise. A line with no space in it is cut at a `/`, or is only the mark.
+ */
 export const clean = (s: unknown, n = 160): string => {
   const t = String(s ?? '').replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${clipText(t, n - 1)}…` : t;
+  if (t.length <= n) return t;
+  const head = clipText(t, n - 1);
+  if (t[head.length] === ' ') return `${head}…`;
+  const at = head.lastIndexOf(' ');
+  return `${head.slice(0, at === -1 ? head.lastIndexOf('/') + 1 : at)}…`;
 };
 
 // ---------- the claim patterns (the documented list) ----------

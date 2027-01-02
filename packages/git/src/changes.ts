@@ -25,6 +25,11 @@ export interface StageChanges {
    * whole, and every name in every tree (a folder with nothing in it, a submodule entry, any mode). The commits are in `commits`.
    */
   objects?: Buffer[];
+  /**
+   * Only on a push read: the part of `objects` that no text diff shows in full, which is all but the blobs in `added`. With `near` it holds
+   * everything the push adds, without the lines of a changed file that the base already has.
+   */
+  unshown?: Buffer[];
 }
 
 /** The most commits one stage may make and still be screened. More cannot all be read, so the stage is refused. */
@@ -60,10 +65,10 @@ const nulSplit = (b: Buffer): Buffer[] => {
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 /**
- * The added lines of a `-U0` patch, one buffer per file. Hunks are read by their counts, so a content line that looks like a header
+ * The added lines of a patch, one buffer per file, with the context lines around them when `context` is set. Hunks are read by their counts, so a content line that looks like a header
  * (an added `+++ x` or `diff --git`) is still read as content.
  */
-export function addedLines(patch: Buffer): Buffer[] {
+export function addedLines(patch: Buffer, context = false): Buffer[] {
   const files: Buffer[] = [];
   let current: Buffer[] = [];
   const flush = () => {
@@ -91,6 +96,7 @@ export function addedLines(patch: Buffer): Buffer[] {
       }
       if (c === 0x5c /* \ No newline at end of file */) continue;
       if (c === 0x20 /* context, not in -U0 */) {
+        if (context) current.push(line.subarray(1));
         minus = Math.max(0, minus - 1);
         plus = Math.max(0, plus - 1);
         continue;
@@ -143,7 +149,7 @@ function treeNames(raw: Buffer, idBytes: number): Buffer[] {
  * objects themselves with `cat-file --batch`: the commits whole, the tags whole, the blobs whole, and every entry name of every tree.
  * This is what the door screens, so a folder with nothing in it or a submodule entry, which no diff lists, is read too.
  */
-async function pushObjects(dir: GitPin, head: string, base: string | undefined, budget: Budget, out: StageChanges): Promise<void> {
+async function pushObjects(dir: GitPin, head: string, base: string | undefined, budget: Budget, out: StageChanges, shown: ReadonlySet<string>): Promise<void> {
   const listed = (await read(dir, ['rev-list', '--objects', '--no-object-names', head, ...(base ? ['--not', base] : [])], budget)).toString('utf8').split('\n').filter(Boolean);
   if (listed.length > MAX_PUSH_OBJECTS) throw new ChangesError(`the push holds more than ${MAX_PUSH_OBJECTS} objects, too many to screen`);
   const ids = listed.map((l) => l.trim().split(' ')[0]!);
@@ -156,6 +162,7 @@ async function pushObjects(dir: GitPin, head: string, base: string | undefined, 
   const buf = r.stdout;
   const idBytes = ids[0]!.length / 2;
   const objects: Buffer[] = [];
+  const unshown: Buffer[] = [];
   let at = 0;
   for (const id of ids) {
     const nl = buf.indexOf(10, at);
@@ -166,11 +173,13 @@ async function pushObjects(dir: GitPin, head: string, base: string | undefined, 
     if (!Number.isInteger(size) || body.length !== size) throw new ChangesError('an object in the push is not readable');
     at = nl + 1 + size + 1;
     // A tree whole too: the id of a submodule entry is 20 bytes the stage chooses, and names alone would not show them.
-    if (header[1] === 'tree') objects.push(body, ...treeNames(body, idBytes));
-    else if (header[1] === 'blob' || header[1] === 'tag') objects.push(body);
-    else if (header[1] !== 'commit') throw new ChangesError('an object in the push is of a kind that cannot be read');
+    const read = header[1] === 'tree' ? [body, ...treeNames(body, idBytes)] : header[1] === 'blob' || header[1] === 'tag' ? [body] : [];
+    if (!read.length && header[1] !== 'commit') throw new ChangesError('an object in the push is of a kind that cannot be read');
+    objects.push(...read);
+    if (header[1] !== 'blob' || !shown.has(id)) unshown.push(...read);
   }
   out.objects = objects;
+  out.unshown = unshown;
 }
 
 const DIFF_FLAGS = ['--no-renames', '--no-textconv', '--no-color', '--ignore-submodules=none'];
@@ -179,9 +188,9 @@ const GITLINK = '160000';
 
 /**
  * What one diff wrote into `into`: `cmd` is `diff` (with `--cached HEAD` on a scratch index) or `diff-tree` (one commit against each of
- * its parents, or against nothing for a root commit).
+ * its parents, or against nothing for a root commit). The ids of the blobs it read as text are added to `shown`.
  */
-async function diffInto(dir: GitPin, cmd: string[], into: StageChanges, budget: Budget, env?: NodeJS.ProcessEnv): Promise<void> {
+async function diffInto(dir: GitPin, cmd: string[], into: StageChanges, budget: Budget, env?: NodeJS.ProcessEnv, shown?: Set<string>): Promise<void> {
   const [verb, ...rest] = cmd;
   const tree = verb === 'diff-tree' ? ['-r', '-m', '--root', '--no-commit-id'] : [];
   // Names and blob ids: ":<old mode> <new mode> <old id> <new id> <status>\0<path>\0" per entry.
@@ -198,10 +207,12 @@ async function diffInto(dir: GitPin, cmd: string[], into: StageChanges, budget: 
     const s = entry.toString('latin1');
     if (!s.startsWith('-\t-\t')) continue;
     const blob = blobOf.get(s.slice(4));
+    blobOf.delete(s.slice(4)); // not shown as text
     if (!blob || ZERO.test(blob.id) || blob.mode === GITLINK || !SHA.test(blob.id)) continue; // deleted, or a submodule: no new bytes
     into.binary.push(await read(dir, ['cat-file', 'blob', blob.id], budget, env));
   }
   into.added.push(...addedLines(await read(dir, [verb!, ...tree, '-p', '-U0', ...DIFF_FLAGS, ...rest], budget, env)));
+  if (shown) for (const { id } of blobOf.values()) shown.add(id);
 }
 
 /**
@@ -234,13 +245,14 @@ export async function stageChanges(dir: GitPin, start: string | undefined, opts:
         .filter(Boolean)
     : [];
   if (ids.length > MAX_STAGE_COMMITS) throw new ChangesError(`the stage made more than ${MAX_STAGE_COMMITS} commits, too many to screen`);
+  const shown = new Set<string>();
   for (const id of ids) {
     if (!SHA.test(id)) throw new ChangesError('git listed something that is not a commit');
     out.commits.push(await read(dir, ['cat-file', 'commit', id], budget));
-    await diffInto(dir, ['diff-tree', id], out, budget);
+    await diffInto(dir, ['diff-tree', id], out, budget, undefined, shown);
   }
   if (opts.commitsOnly) {
-    await pushObjects(dir, tip, start, budget, out);
+    await pushObjects(dir, tip, start, budget, out, shown);
     return out;
   }
   const scratch = await mkdtemp(join(tmpdir(), 'bulig-screen-'));
@@ -252,6 +264,27 @@ export async function stageChanges(dir: GitPin, start: string | undefined, opts:
     await diffInto(dir, hasHead ? ['diff', '--cached', tip] : ['diff', '--cached'], out, budget, env);
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+  return out;
+}
+
+/** Lines of context around each change in `nearLines`: enough for a name on an old line and its value on the new line below it. */
+const NEAR = 3;
+
+/**
+ * The lines every commit from `start` (not included) to `head` adds, each with the NEAR lines around it: one buffer per file per diff. Both
+ * are full commit ids. Each commit is compared with its own parents, so a line the base does not hold is added by one of them and is here.
+ * Throws ChangesError as stageChanges does.
+ */
+export async function nearLines(dir: GitPin, start: string, head: string, opts: { bin?: string } = {}): Promise<Buffer[]> {
+  if (!SHA.test(start) || !SHA.test(head)) throw new ChangesError('no commit to read');
+  const budget: Budget = { left: MAX_CHANGE_BYTES, ...(opts.bin && { bin: opts.bin }) };
+  const ids = (await read(dir, ['rev-list', '--reverse', `--max-count=${MAX_STAGE_COMMITS + 1}`, `${start}..${head}`], budget)).toString('utf8').split('\n').filter(Boolean);
+  if (ids.length > MAX_STAGE_COMMITS) throw new ChangesError(`the push holds more than ${MAX_STAGE_COMMITS} commits, too many to read`);
+  const out: Buffer[] = [];
+  for (const id of ids) {
+    if (!SHA.test(id)) throw new ChangesError('git listed something that is not a commit');
+    out.push(...addedLines(await read(dir, ['diff-tree', '-r', '-m', '--root', '--no-commit-id', '-p', `-U${NEAR}`, ...DIFF_FLAGS, id], budget), true));
   }
   return out;
 }

@@ -238,7 +238,7 @@ describe('the card that asks for more files shows what the gates found', () => {
     expect(card.summary).toMatch(/^EVIDENCE /);
     expect(card.summary).toContain(`test: 3 tool calls\n  ${claim('a test run')}\n\n${WHY}The old test expects two.`);
     expect(card.facts.join('\n')).not.toContain('Unverified');
-    expect(card.safe).toContainEqual({ ok: false, text: '1 thing the AI said has no record behind it. See Details.' });
+    expect(card.safe).toContainEqual({ ok: false, text: 'The AI said a thing Bulig could not confirm (that it ran the tests). Details shows it' });
     expect(card.facts).toContain('New file: test/old.test.ts');
     expect(card.scope).toEqual(['src/a.ts', 'test/old.test.ts']);
   });

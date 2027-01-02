@@ -70,6 +70,16 @@ describe('the Eyes after the merge', () => {
     expect(deploy.output).toEqual({ skipped: 'no Eyes entry for this repo' });
   });
 
+  it('the merge card says that merging goes live, only for a repo with an Eyes entry', async () => {
+    for (const [eyes, says] of [[EYES, true], [undefined, false]] as const) {
+      const r = rig({ config: { eyes } });
+      await toMerge(r);
+      const [plan, merge] = r.human.requests.map((e) => JSON.stringify((e.payload as { safe: unknown }).safe));
+      expect(merge!.includes('{"ok":false,"text":"Merging also puts this on the live site"}')).toBe(says);
+      expect(plan).not.toContain('live site');
+    }
+  });
+
   it('skips, and says so, when the merge commit is not on record', async () => {
     const r = rig({ gh: { merged: {} } });
     const job = await toMerge(r);

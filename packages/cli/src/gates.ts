@@ -9,13 +9,13 @@ import type { Io } from './commands.ts';
 
 /** What `bulig gates` borrows from commands.ts, so that file gets one registration line and no new exports. */
 export interface GatesDeps {
-  /** Opens the store the config names, runs `fn`, closes it. Read-only use only: on Postgres this is a reader that takes no writer lock and writes nothing fenced by the lease (ADR 0001, ADR 0010). */
-  readStore<T>(io: Io, fn: (store: Store) => Promise<T>): Promise<T>;
+  /** Opens the store the config names, runs `fn`, closes it. Read-only use only: on Postgres this is a reader that takes no writer lock and writes nothing fenced by the lease (ADR 0001, ADR 0010). It warns about unknown config keys, unless `warned` says the command already did. */
+  readStore<T>(io: Io, fn: (store: Store) => Promise<T>, warned?: boolean): Promise<T>;
   /**
    * Starts a kernel the way `deny` does (the pid lock on SQLite, the writer lock and the executor lease on Postgres), runs `fn`, and stops it.
-   * Every write goes through `kernel.bus.emit`, the kernel's fenced queue. It fails while another kernel, such as `serve`, holds the record.
+   * Every write goes through `kernel.bus.emit`, the kernel's fenced queue. It fails while another kernel, such as `serve`, holds the record. `warned`: as for `readStore`.
    */
-  withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>): Promise<T>;
+  withKernel<T>(io: Io, fn: (kernel: Kernel) => Promise<T>, warned?: boolean): Promise<T>;
   /** The error class runCli prints as a plain message and answers with exit code 2. */
   UserError: new (message: string) => Error;
   /** `io` with every line screened for the canaries and the canary marker, and the same screen as a function for a field cut to fit a line (ADR 0017 point 5). */
@@ -55,8 +55,8 @@ export async function cmdGates(args: string[], io: Io, deps: GatesDeps): Promise
 }
 
 /** The report, read from the whole log. The log is read once per command. */
-async function report(io: Io, deps: GatesDeps): Promise<Report> {
-  return deps.readStore(io, async (store) => buildReport(await store.eventsAfter(0), await store.listJobs(), nowOf(io)));
+async function report(io: Io, deps: GatesDeps, warned = false): Promise<Report> {
+  return deps.readStore(io, async (store) => buildReport(await store.eventsAfter(0), await store.listJobs(), nowOf(io)), warned);
 }
 
 /** The gate is in `enabled` and not switched off in its own config. */
@@ -81,9 +81,9 @@ export async function ensureSoakStarted(kernel: Kernel, config: Pick<BuligConfig
  * Run `fn` with a kernel of our own. While `serve` (or any other bulig process) holds the record this is refused, and that is intended:
  * one writer, fenced by the lease. Say what to do instead of passing on the lock's bare message.
  */
-async function withWriter<T>(io: Io, deps: GatesDeps, what: string, fn: (kernel: Kernel) => Promise<T>): Promise<T> {
+async function withWriter<T>(io: Io, deps: GatesDeps, what: string, fn: (kernel: Kernel) => Promise<T>, warned = false): Promise<T> {
   try {
-    return await deps.withKernel(io, fn);
+    return await deps.withKernel(io, fn, warned);
   } catch (err) {
     const m = err instanceof Error ? err.message : String(err);
     if (/Another bulig process|Another Bulig kernel|executor lease/i.test(m)) {
@@ -186,13 +186,14 @@ async function markFalse(args: string[], io: Io, deps: GatesDeps): Promise<numbe
 
 async function enforce(args: string[], io: Io, deps: GatesDeps): Promise<number> {
   const { values } = parseArgs({ args, options: { force: { type: 'boolean' } }, strict: true });
-  const { config, path } = loadConfig(io.cwd, io.home);
+  // This command loads the config several times. It warns about unknown keys here, and passes `warned` on so nothing below says it again.
+  const { config, path } = loadConfig(io.cwd, io.home, undefined, (m) => io.err(`warn: ${m}`));
   const already = GATES.filter((g) => config.pluginConfig[g]?.mode === 'enforce');
   if (already.length === GATES.length) {
     io.out(`bulig: both gates are already in enforce mode in ${path}. Nothing changed.`);
     return 0;
   }
-  const r = await report(io, deps);
+  const r = await report(io, deps, true);
   if (!r.bar.met) {
     if (!values.force) throw new deps.UserError(`not switching to enforce: ${r.bar.line}. See bulig gates status. To switch anyway: bulig gates enforce --force`);
     io.out(`bulig: --force given, going on although ${r.bar.line}`);
@@ -212,7 +213,7 @@ async function enforce(args: string[], io: Io, deps: GatesDeps): Promise<number>
       throw new deps.UserError(`the config was changed (${path}, old file ${done}) but the record could not be written: ${err instanceof Error ? err.message : String(err)}`);
     }
     return done;
-  });
+  }, true);
   for (const note of inactive(config)) io.out(`bulig: note: ${note}`);
   io.out(`bulig: gate-evidence and gate-promise are now "enforce" in ${path} (the old file is ${backup}). Recorded as ${forced ? 'FORCED, the bar was not met' : 'the bar met'}.`);
   io.out('bulig: a running serve does not see this. Restart it to pick it up.');

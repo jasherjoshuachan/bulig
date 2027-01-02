@@ -363,13 +363,13 @@ export default definePlugin({
         const rows = [...(typeof out.evidenceSummary === 'string' ? (out.unverified ?? []) : []), ...(out.promises ?? [])];
         return rows.reduce((n, row) => n + Number(GATE_MORE.exec(row)?.[1] ?? 1), sum);
       }, 0);
-    /** That count as a warning. `where` points at the full card only when the card's text holds the lines. */
-    const unbackedLines = (stages: Stage[], names: string[], where = ' See Details.'): SafeLine[] => {
+    /** That count as a warning. The full card holds the lines. */
+    const unbackedLines = (stages: Stage[], names: string[]): SafeLine[] => {
       const n = unbacked(stages, names);
-      return n ? [warning(`${n === 1 ? '1 thing the AI said has no record behind it' : `${n} things the AI said have no record behind them`}.${where}`)] : [];
+      return n ? [warning(`${n === 1 ? '1 thing the AI said has no record behind it' : `${n} things the AI said have no record behind them`}. See Details.`)] : [];
     };
     /**
-     * What is known about the files, from the github plugin's look at the reviewed commit before the push (everything the PR changes,
+     * What is known about the files, from the github plugin's look at the reviewed commit on origin (everything the PR changes,
      * a commit a stage made itself included) and from the warn-mode commits. A tick only when that look happened and found nothing.
      */
     const fileLines = (stages: Stage[]): SafeLine[] => {
@@ -690,8 +690,7 @@ export default definePlugin({
                 scope: [...(scopeOf(stages) ?? []), ...files],
                 facts,
                 plain: [plainOf(stages, 'test')],
-                // The summary above holds no evidence lines, so the count does not point at Details.
-                safe: inOrder([nothingMerges(job), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'], '')]),
+                safe: inOrder([nothingMerges(job), ...facts.map(warning), ...unbackedLines(stages, ['build', 'test'])]),
               },
               job.id,
             );

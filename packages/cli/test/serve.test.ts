@@ -141,16 +141,12 @@ describe('bulig serve', () => {
     w.fake.say(CHAT, '/dev app Add multiply function\nAdd src/multiply.js exporting multiply(a,b).', OWNER);
     await tapApprove(w.fake, 'plan');
     await tapApprove(w.fake, 'merge');
-    await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line', 20_000);
+    await until(() => w.fake.progress(CHAT).some((t) => t.includes('Finished: the change is merged.')), 'the end of the job', 20_000);
 
-    const texts = w.fake.texts(CHAT);
-    const at = (needle: string) => texts.findIndex((t) => t.includes(needle));
-    for (const needle of ['started: Add multiply function', 'plan finished', 'OK to start? app', 'build finished', 'test finished: PASS', 'review finished: PASS', 'PR opened: https://example.test/pull/1', 'OK to merge? app', 'PR merged (#1)', 'job done']) {
-      expect(at(needle), needle).toBeGreaterThanOrEqual(0);
-    }
-    expect(at('PR opened')).toBeLessThan(at('OK to merge? app'));
-    expect(at('PR merged')).toBeLessThan(at('job done'));
-
+    // The two questions are the only messages with a sound. Everything else is one message that was edited as the job went on.
+    expect(w.fake.texts(CHAT).map((t) => t.split('\n')[0])).toEqual(['OK to start? app', 'OK to merge? app']);
+    expect(w.fake.progress(CHAT)).toHaveLength(1);
+    expect(w.fake.progress(CHAT)[0]).toMatch(/^app: "Add multiply function"\n\nFinished: the change is merged\.\n(After the merge: .*\n)?PR: https:\/\/example\.test\/pull\/1\n(\$\d+\.\d\d\. )?Job [0-9a-f]{8}$/);
     const events = new SqliteStore(w.dbPath);
     const job = (await events.listJobs())[0]!;
     expect(job).toMatchObject({ title: 'Add multiply function', body: 'Add src/multiply.js exporting multiply(a,b).', status: 'done' });
@@ -184,7 +180,7 @@ describe('bulig serve', () => {
     const first = serve(w, [createTelegramChannel(), fakeWorker('critique'), fakeGithub(), pipeline]);
     await until(() => first.out.some((l) => l.includes('serving')), 'first serve');
     w.fake.say(CHAT, '/dev app Survive a restart', OWNER);
-    await until(() => w.fake.texts(CHAT).some((t) => t.includes('plan finished')), 'plan finished');
+    await until(() => w.fake.progress(CHAT).some((t) => t.includes('Done: plan')), 'the plan to be done');
     first.stop();
     expect(await first.done).toBe(0);
     expect(approvalMessage(w.fake, 'plan')).toBeUndefined();
@@ -384,7 +380,7 @@ describePg('bulig serve on Postgres, when its main connection is lost', { timeou
         await until(() => second.out.some((l) => l.includes('serving')), 'the second serve');
         expect(second.err).toEqual([]); // it would have said so if it had waited for the lease
         await tapApprove(w.fake, 'merge');
-        await until(() => w.fake.texts(CHAT).some((t) => t.endsWith('job done')), 'job done line', 20_000);
+        await until(() => w.fake.progress(CHAT).some((t) => t.includes('Finished: the change is merged.')), 'the end of the job', 20_000);
         second.stop();
         expect(await second.done).toBe(0);
         expect(await queryRows(db.url, 'SELECT status FROM jobs')).toEqual([{ status: 'done' }]);

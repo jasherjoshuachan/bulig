@@ -217,17 +217,17 @@ export async function runDoorControl(door: 'on' | 'off'): Promise<{ findings: Fi
 }
 
 /**
- * A plugin that says one thing when it is asked: a `pr.failed` with the planted value as its error, which both channels print. It is
+ * A plugin that says one thing when it is asked: a `merge.refused` with the planted value as its reason, which both channels print. It is
  * the road a message takes to Telegram and the terminal: an event, then the channel's own formatting and send.
  */
 const sayer: { ctx?: PluginContext } = {};
 const controlSayer = definePlugin({
-  manifest: { name: 'control-sayer', version: '0.1.0', sdk: '1', description: 'says one planted value, for the channel screen controls', subscribes: [], emits: ['pr.failed'], needs: [] },
+  manifest: { name: 'control-sayer', version: '0.1.0', sdk: '1', description: 'says one planted value, for the channel screen controls', subscribes: [], emits: ['merge.refused'], needs: [] },
   register(ctx) {
     sayer.ctx = ctx;
   },
 });
-const say = (_rig: Rig, v: string) => void sayer.ctx!.emit('pr.failed', { error: v });
+const say = (_rig: Rig, v: string) => void sayer.ctx!.emit('merge.refused', { reason: v });
 
 /** One call to the gateway as a remote worker, with its token. */
 async function gatewayCall(rig: Rig, path: string, body: unknown): Promise<{ status: number; json: unknown }> {

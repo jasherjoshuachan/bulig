@@ -143,7 +143,7 @@ export interface ShortCardInput {
 /** The marks Bulig puts at the start of its lines, and their look-alikes. Text that is not Bulig's does not get to show one. */
 const MARKS = /(?![©®™])[\p{Extended_Pictographic}\u2700-\u27bf\u2610-\u2612\u221a\u237b\uaa9c\u{1f5f4}-\u{1f5f9}\u{1fbb1}][\ufe0f\u{1f3fb}-\u{1f3ff}]*/gu;
 /** Text Bulig did not write, as one line with no mark of Bulig's in it. */
-const plainLine = (s: unknown, n: number): string => (typeof s === 'string' ? flatLine(s.replace(MARKS, '?'), n) : '');
+export const plainLine = (s: unknown, n: number): string => (typeof s === 'string' ? flatLine(s.replace(MARKS, '?'), n) : '');
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 
 /** The model's section: a heading, then one quoted line for the stage and one for the second check, if there was one. */

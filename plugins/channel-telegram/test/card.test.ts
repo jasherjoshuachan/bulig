@@ -149,8 +149,8 @@ describe('the card as Telegram sends it', () => {
     const fake = await startFake();
     const b = await boot(fake);
     await b.d.waitForApproval('plan', { summary: FAKE_PLAN, scope: REAL_SCOPE, facts: ['SCREEN (real)'] });
-    await until(() => fake.of('sendMessage').length === 1, 'the card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'the card');
+    const sent = fake.sent()[0]!.params;
     const text = String(sent.text);
     const lines = text.split('\n');
     expect(lines.filter((l) => l === HEADING)).toHaveLength(1);
@@ -165,8 +165,8 @@ describe('the card as Telegram sends it', () => {
     const scope = Array.from({ length: 100 }, (_, i) => `src/${String(i).padStart(3, '0')}/${'d'.repeat(170)}/file.ts`);
     const summary = `${HEADING}\n${Array.from({ length: 400 }, (_, i) => `- fake ${i} ${'z'.repeat(50)}`).join('\n')}`;
     await b.d.waitForApproval('plan', { summary, scope });
-    await until(() => fake.of('sendMessage').some((m) => m.params.reply_markup), 'the last message, with the buttons');
-    const sent = fake.of('sendMessage').map((m) => m.params);
+    await until(() => fake.sent().some((m) => m.params.reply_markup), 'the last message, with the buttons');
+    const sent = fake.sent().map((m) => m.params);
     expect(sent.length).toBeGreaterThan(2);
     for (const m of sent) expect(String(m.text).length).toBeLessThanOrEqual(4096);
     expect(sent.slice(0, -1).every((m) => m.reply_markup === undefined)).toBe(true);

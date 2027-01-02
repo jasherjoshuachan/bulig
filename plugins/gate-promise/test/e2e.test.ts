@@ -8,7 +8,6 @@ import evidenceGate, { type EvidenceRecord } from '../../gate-evidence/src/index
 import pipeline from '../../pipeline-dev/src/index.ts';
 import { SCOPE_BLOCK, fakeGithub, fakeHuman, logger, settle } from '../../pipeline-dev/test/harness.ts';
 import { format } from '../../channel-cli/src/index.ts';
-import { progressLine } from '../../channel-telegram/src/index.ts';
 import promiseGate from '../src/index.ts';
 
 // The real pipeline, the real gates and the real approval cards. Only the worker (it says what Claude said and which
@@ -161,10 +160,8 @@ describe('promise gate through the real pipeline', () => {
     await settle(r.k);
     const screened = r.seen.find((e) => e.type === 'stage.screened' && e.jobId === job.id && (e.payload as { stage: string }).stage === 'build')!;
     expect(format(screened)!.join('\n')).toMatch(/build: promises with no job id\n.*Unfulfilled promise: no job id/);
-    expect(progressLine(screened)).toMatch(/build promises later work with no job id:\n.*Unfulfilled promise: no job id/);
     const clean = r.seen.find((e) => e.type === 'stage.screened' && e.jobId === job.id && (e.payload as { stage: string }).stage === 'plan')!;
     expect(format(clean)).toBeUndefined();
-    expect(progressLine(clean)).toBeUndefined();
   });
 
   it('enforce: the stage and the job fail, and no PR is opened', async () => {

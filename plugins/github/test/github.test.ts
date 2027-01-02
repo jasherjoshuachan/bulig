@@ -3341,6 +3341,221 @@ describe('revert.requested', () => {
     expect(((await h.waitFor('revert.failed', 3)).payload as { error: string }).error).toMatch(/not a plain branch name/);
     expect(h.calls()).toHaveLength(0);
   });
+
+  describe('revert.failed says whether the branch is already on origin', () => {
+    type H = Awaited<ReturnType<typeof setup>>;
+    const REFUSED = 'pull request create failed: GraphQL: Resource not accessible by integration (createPullRequest)';
+    const CANARY = `planted-${'q7'.repeat(8)}`;
+    const FAST = { tries: 3, retryDelayMs: 5 };
+    const ZERO = '0'.repeat(40);
+    afterEach(() => {
+      delete process.env.FLAKY_COUNTER;
+      delete process.env.FLAKY_FAIL_FIRST;
+      delete process.env.FLAKY_MESSAGE;
+    });
+
+    const named = (h: H) => `branch ${branchOf(h)} was pushed to origin, but the PR step failed: `;
+    const noClaim = (error: string) => expect(error).not.toMatch(/pushed to origin|PR step failed/);
+    const failure = async (h: H, nth = 1) => (await h.waitFor('revert.failed', nth)).payload as { error: string; conflicts?: string[]; screen?: unknown };
+    const tipOn = (h: H, branch = branchOf(h)) => git(h.origin, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`);
+    const state = (h: H, s: Record<string, unknown>) => h.setState({ log: join(h.root, 'gh.log'), ...s });
+    const creates = (h: H) => h.calls().filter((c) => c.args[1] === 'create');
+    const nothingLocal = (h: H) => {
+      expect(existsSync(join(h.repo, '.worktrees', `${h.job.id}-revert`))).toBe(false);
+      expect(git(h.repo, 'branch', '--list', branchOf(h))).toBe('');
+    };
+    /** Origin refuses a change to this branch: every one, or all but its deletion. */
+    const refusePush = (h: H, branch = branchOf(h), deleteIsFine = false) => {
+      const hook = join(h.origin, 'hooks', 'update');
+      writeFileSync(hook, `#!/bin/sh\n${deleteIsFine ? `[ "$3" = "${ZERO}" ] && exit 0\n` : ''}[ "$1" != "refs/heads/${branch}" ]\n`);
+      chmodSync(hook, 0o755);
+    };
+    /** A git whose first pushes fail. Returns how many pushes were asked for. */
+    const flakyPush = (failFirst: number, message?: string) => {
+      chmodSync(FLAKY_GIT, 0o755);
+      const dir = mkdtempSync(join(tmpdir(), 'bulig-flaky-'));
+      dirs.push(dir);
+      const counter = join(dir, 'n');
+      process.env.FLAKY_COUNTER = counter;
+      process.env.FLAKY_FAIL_FIRST = String(failFirst);
+      if (message) process.env.FLAKY_MESSAGE = message;
+      return () => Number(existsSync(counter) ? readFileSync(counter, 'utf8') : 0);
+    };
+    /** The fake gh behind a shell script of the test's own, which sees the subcommand in $2. */
+    const wrappedGh = (script: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'bulig-wrapped-gh-'));
+      dirs.push(dir);
+      const bin = join(dir, 'gh');
+      writeFileSync(bin, `#!/bin/sh\n${script}\nexec "${FAKE_GH}" "$@"\n`);
+      chmodSync(bin, 0o755);
+      return bin;
+    };
+
+    describe('after the push, the error names the branch and keeps the cause', () => {
+      for (const [what, gh, cause, tries, script] of [
+        ['gh pr create is refused', { createError: REFUSED }, `gh pr create failed (exit 1): ${REFUSED}`, 1],
+        ['gh pr create fails in a temporary way on every try', { createError: 'HTTP 502: Bad Gateway' }, 'gh pr create failed (exit 1): HTTP 502: Bad Gateway', 3],
+        ['gh is gone by the time of pr create', {}, 'gh pr create failed (exit 127)', 0, '[ "$2" = list ] && rm "$0"'],
+        ['gh pr create prints no URL', { createNoUrl: true }, 'gh pr create did not print a PR URL: Creating pull request...', 1],
+        ['the PR already exists and cannot be read back', { createExists: true, viewErrorFirst: 99, viewError: 'HTTP 404: Not Found' }, 'gh pr view failed (exit 1): HTTP 404: Not Found', 1],
+        ['the new PR cannot be read back', { viewErrorFirst: 99, viewError: 'HTTP 404: Not Found' }, 'gh pr view failed (exit 1): HTTP 404: Not Found', 1],
+        ['gh pr view prints something that is not JSON', {}, 'Unexpected token', 1, '[ "$2" = view ] && echo oops && exit 0'],
+        ['the PR is at another commit', { headRefOid: 'f'.repeat(40) }, 'the revert PR head is fffffff but the revert commit is ', 1],
+      ] as [string, Record<string, unknown>, string, number, string?][]) {
+        it(what, async () => {
+          const h = await setup({ ...FAST, ...(script && { ghBin: wrappedGh(script) }) });
+          const sha = landMerge(h);
+          await approve(h);
+          state(h, gh);
+          ask(h, sha);
+          const failed = await failure(h);
+          expect(failed.error.startsWith(named(h) + cause), failed.error).toBe(true);
+          expect(Object.keys(failed)).toEqual(['error']);
+          expect(git(h.origin, 'rev-parse', `${branchOf(h)}^`)).toBe(sha);
+          expect(creates(h)).toHaveLength(tries);
+          expect(h.seen.some((e) => e.type === 'revert.opened')).toBe(false);
+          nothingLocal(h);
+        });
+      }
+
+      it('a push that needed a second try counts as pushed', async () => {
+        const pushes = flakyPush(1);
+        const h = await setup({ gitBin: FLAKY_GIT, ...FAST });
+        const sha = landMerge(h);
+        await approve(h);
+        state(h, { createError: REFUSED });
+        ask(h, sha);
+        expect((await failure(h)).error).toBe(`${named(h)}gh pr create failed (exit 1): ${REFUSED}`);
+        expect(pushes()).toBe(2);
+        expect(tipOn(h)).not.toBe('');
+      });
+
+      it('a long gh error does not push the branch name out of the 300 characters a channel shows', async () => {
+        const h = await setup();
+        const sha = landMerge(h);
+        await approve(h);
+        state(h, { createError: 'no '.repeat(300) });
+        ask(h, sha);
+        const { error } = await failure(h);
+        expect(error.length).toBeGreaterThan(300);
+        expect(error.slice(0, 300)).toContain(branchOf(h));
+      });
+    });
+
+    describe('before the push, or in it, the error claims no pushed branch', () => {
+      for (const [what, cause, spoil] of [
+        ['the branch name is not this job\'s', /is not <prefix>/, () => ({ branch: 'bulig/other' })],
+        ['no approved revert is on record', /no approved revert on record/, async (h) => void (await approve(h, 'failed'))],
+        ['gh pr list fails', /^gh pr list failed/, (h) => state(h, { prListExit: 1 })],
+        ['the earlier revert PR was closed', /closed without merging/, (h) => state(h, { prList: [{ number: 9, url: 'u', headRefOid: 'e'.repeat(40), state: 'CLOSED', head: branchOf(h) }] })],
+        ['the fetch fails', /^git fetch failed/, (h) => void git(h.repo, 'remote', 'set-url', 'origin', join(h.root, 'missing.git'))],
+        ['the revert conflicts', /conflicts in b\.txt/, (h) => {
+          writeFileSync(join(h.repo, 'b.txt'), 'two, changed again\n');
+          git(h.repo, 'commit', '-am', 'Change b');
+          git(h.repo, 'push', 'origin', 'main');
+        }],
+        ['the screen refuses the title', /Nothing was pushed and no PR was opened/, () => ({ title: `Revert ${CANARY}` })],
+        ['origin refuses the push', /^git push failed/, (h) => refusePush(h)],
+      ] as [string, RegExp, (h: H) => Record<string, unknown> | void | Promise<void>][]) {
+        it(what, async () => {
+          const h = await setup({ ...FAST, canaries: [CANARY] });
+          const sha = landMerge(h);
+          await approve(h);
+          state(h, { createError: REFUSED });
+          ask(h, sha, (await spoil(h)) ?? {});
+          const failed = await failure(h);
+          expect(failed.error).toMatch(cause);
+          noClaim(failed.error);
+          expect(failed.conflicts).toEqual(what === 'the revert conflicts' ? ['b.txt'] : undefined);
+          expect(failed.screen).toEqual(what.startsWith('the screen') ? { refused: true, kinds: ['canary'], fields: ['pr.title'] } : undefined);
+          expect(tipOn(h)).toBe('');
+          expect(creates(h)).toHaveLength(0);
+          nothingLocal(h);
+        });
+      }
+
+      for (const [what, message, tries] of [
+        ['the push fails for good', 'remote: Permission to x.git denied to someone', 1],
+        ['the push fails on every try', undefined, 3],
+      ] as const) {
+        it(what, async () => {
+          const pushes = flakyPush(99, message);
+          const h = await setup({ gitBin: FLAKY_GIT, ...FAST });
+          const sha = landMerge(h);
+          await approve(h);
+          ask(h, sha);
+          const { error } = await failure(h);
+          expect(error).toMatch(/^git push failed/);
+          noClaim(error);
+          expect(pushes()).toBe(tries);
+          expect(tipOn(h)).toBe('');
+        });
+      }
+
+      it('a branch left by a push before a restart, which cannot be deleted', async () => {
+        const h = await setup();
+        const sha = landMerge(h);
+        await approve(h);
+        git(h.repo, 'push', '-q', 'origin', `${sha}:refs/heads/${branchOf(h)}`);
+        refusePush(h);
+        ask(h, sha);
+        const { error } = await failure(h);
+        expect(error).toMatch(/^deleting the half-made remote branch failed/);
+        noClaim(error);
+        expect(tipOn(h)).toBe(sha);
+      });
+    });
+
+    it('each request speaks for its own push: named again after a second one, not named when a later one fails earlier', async () => {
+      const h = await setup(FAST);
+      const sha = landMerge(h);
+      await approve(h);
+      state(h, { createError: REFUSED });
+      const expected = `${named(h)}gh pr create failed (exit 1): ${REFUSED}`;
+      ask(h, sha);
+      expect((await failure(h)).error).toBe(expected);
+      // Something else on the branch shows that the second request replaces it.
+      git(h.origin, 'update-ref', `refs/heads/${branchOf(h)}`, sha);
+      ask(h, sha);
+      expect((await failure(h, 2)).error).toBe(expected);
+      expect(git(h.origin, 'rev-parse', `${branchOf(h)}^`)).toBe(sha);
+
+      state(h, { prListExit: 1 });
+      ask(h, sha);
+      const before = (await failure(h, 3)).error;
+      expect(before).toMatch(/^gh pr list failed/);
+      noClaim(before);
+
+      state(h, { createError: REFUSED });
+      refusePush(h, branchOf(h), true);
+      ask(h, sha);
+      const during = (await failure(h, 4)).error;
+      expect(during).toMatch(/^git push failed/);
+      noClaim(during);
+      expect(tipOn(h)).toBe('');
+    });
+
+    it('two jobs at once: only the one whose push worked names a branch, and it is its own', async () => {
+      const h = await setup(FAST);
+      const sha = landMerge(h);
+      await approve(h);
+      const other = await h.k.jobs.create({ repo: h.repo, title: 'y' });
+      const st = await h.k.jobs.startStage(other.id, 'approve-revert');
+      await h.k.jobs.finishStage(st.id, 'passed', { approvedBy: 'test' });
+      const otherBranch = `bulig/revert-7-${other.id.slice(0, 8)}`;
+      refusePush(h, otherBranch);
+      state(h, { createError: REFUSED });
+      ask(h, sha);
+      h.fire('revert.requested', { repoPath: h.repo, number: 7, mergeSha: sha, base: 'main', branch: otherBranch, title: 'Revert', body: '' }, other.id);
+      await failure(h, 2);
+      const of = (jobId: string) => (h.seen.find((e) => e.type === 'revert.failed' && e.jobId === jobId)!.payload as { error: string }).error;
+      expect(of(h.job.id)).toBe(`${named(h)}gh pr create failed (exit 1): ${REFUSED}`);
+      expect(of(other.id)).toMatch(/^git push failed/);
+      noClaim(of(other.id));
+      expect(tipOn(h)).not.toBe('');
+      expect(tipOn(h, otherBranch)).toBe('');
+    });
+  });
 });
 
 describe('a job worktree whose .git a stage repointed (the review of #157, finding 1)', () => {

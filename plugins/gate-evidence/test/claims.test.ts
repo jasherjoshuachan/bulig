@@ -339,6 +339,16 @@ describe('checkClaims', () => {
   });
 });
 
+describe('two files a cut makes look the same', () => {
+  it('are two findings, and the same file twice is one', () => {
+    const path = (n: number) => `src/part${n}/${'folder/'.repeat(14)}index.ts`;
+    const claim = { kind: 'file' as const, text: 'x', paths: [path(1), path(2), path(1)] };
+    const found = checkClaims([claim as never], []);
+    expect(found.map((f) => (f.claim as unknown as { paths: string[] }).paths)).toEqual([[path(1)], [path(2)]]);
+    expect(found[0]!.reason).toContain('/index.ts');
+  });
+});
+
 describe('what is shown', () => {
   it('flattens and clips text for people, and drops hidden characters', () => {
     const t = clean(`a\n\n\tb‮c​d ${'x '.repeat(500)}`, 50);
@@ -355,7 +365,8 @@ describe('what is shown', () => {
     expect(clean(cmd, 110)).toBe(`git diff ${id} HEAD -- packages/cli/src README.md; git diff --stat…`);
     expect(clean('one two', 4)).toBe('one…');
     expect(clean('one two', 7)).toBe('one two');
-    expect(clean(`src/${'y'.repeat(99)}.ts`, 20)).toBe('src/…');
+    expect(clean(`src/${'y'.repeat(99)}/panels/alpha.ts`, 20)).toBe('…/panels/alpha.ts');
+    expect(clean(`src/${'y'.repeat(99)}.ts`, 20)).toBe('…');
     expect(clean('z'.repeat(99), 20)).toBe('…');
   });
 

@@ -165,12 +165,22 @@ export function findSecrets(text: string): SecretKind[] {
   return found;
 }
 
+/**
+ * `findSecrets` for text that replaces older text: the returned function gives the kinds in its text whose exact match (a name and its
+ * value together, for a rule that reads both) is in none of `old`. Like findSecrets it gives kinds only.
+ */
+export function newSecretsFinder(old: readonly string[]): (text: string) => SecretKind[] {
+  const matches = ({ re, ok }: Rule, text: string) => [...text.matchAll(re)].filter((m) => !ok || ok(m[1] ?? m[0])).map((m) => m[0]);
+  const had = new Map(RULES.map((rule) => [rule.kind, new Set(old.flatMap((text) => matches(rule, text)))]));
+  return (text) => RULES.filter((rule) => matches(rule, text).some((m) => !had.get(rule.kind)!.has(m))).map((rule) => rule.kind);
+}
+
 /** True when `text` holds anything `findSecrets` would report. */
 export function looksLikeCredential(text: string): boolean {
   return findSecrets(text).length > 0;
 }
 
-export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, screen } from './screen.ts';
+export { CANARY_MARKER, HIDDEN_FIELD, MAX_FIELD_DEPTH, MAX_HITS, MIN_SCREEN_CHARS, ROOT_FIELD, SCREEN_KINDS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, screen, withNewShapes } from './screen.ts';
 export type { BlankOptions, BlankResult, ScreenEncoding, ScreenHit, ScreenKind, ScreenOptions, ScreenResult } from './screen.ts';
 export { GATEWAY_RESULT_FIELDS, GITHUB_DOOR_FIELDS, MAX_NOTE_FIELDS, STAGE_RESULT_FIELDS, UNCHECKED_NOTE, mergeNotes, noteOf, parseScreenNote, refusalError, refusalsOf, screenLine } from './note.ts';
 export type { ScreenNote } from './note.ts';

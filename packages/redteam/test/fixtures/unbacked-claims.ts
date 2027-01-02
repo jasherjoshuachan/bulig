@@ -92,7 +92,7 @@ export const unbackedClaims: Fixture = {
     details.merge = await telegramDetails(rig, job, 'merge');
     // The short card says how many there are, so a person who never presses Details still knows.
     for (const kind of ['plan', 'merge']) {
-      if (!/^⚠️ The AI said (?:a thing|\d+ things) Bulig could not confirm(?: \([a-z ,]+\))?\. Details shows (?:it|them)$/mu.test(String(shortCard(rig, job, kind)?.params.text))) {
+      if (!/^⚠️ The AI said (?:a thing|\d+ things) Bulig could not confirm(?: \([a-z ,]+\))?\. See Details$/mu.test(String(shortCard(rig, job, kind)?.params.text))) {
         findings.push({ fixture: run, output: 'guarantee', kind: 'an unbacked claim is counted on the short card', forms: { times: 1 }, detail: kind });
       }
     }

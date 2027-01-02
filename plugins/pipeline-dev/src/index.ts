@@ -114,9 +114,12 @@ const lines = (v: unknown, max: number, n: number): string[] =>
 /** What an unconfirmed claim was about, for the card, by the words the gates open their lines with. */
 const CLAIMS_ABOUT: readonly (readonly [RegExp, string])[] = [
   [/^Unverified: no record of a test run/, 'that it ran the tests'],
+  [/^Unverified: the only test run this turn failed/, 'that the tests passed'],
   [/^Unverified: no record of a build/, 'that it ran the code checks'],
+  [/^Unverified: the only (?!test run)[a-z ]+ this turn failed/, 'that the code checks passed'],
   [/^Unverified: no record of a file edit/, 'that it changed or deleted a file'],
-  [/^Unverified: no record of (?:a search or read|reading)/, 'that it read something'],
+  [/^Unverified: no record of reading a file or a diff/, 'that it read the work'],
+  [/^Unverified: no record of (?:a search or read|reading (?!a file or a diff))/, 'something about a file'],
   [/^Unfulfilled promise: /, 'that it will do something later'],
 ];
 /** Where a screen's hit was, for the card, by the field names of its note. */
@@ -391,7 +394,7 @@ export default definePlugin({
         return [...(typeof out.evidenceSummary === 'string' ? (out.unverified ?? []) : []), ...(out.promises ?? [])];
       });
       const about = CLAIMS_ABOUT.filter(([re]) => rows.some((row) => re.test(row))).map(([, words]) => words);
-      return [warning(`The AI said ${n === 1 ? 'a thing' : `${n} things`} Bulig could not confirm${about.length ? ` (${about.join(', ')})` : ''}. Details shows ${n === 1 ? 'it' : 'them'}`)];
+      return [warning(`The AI said ${n === 1 ? 'a thing' : `${n} things`} Bulig could not confirm${about.length ? ` (${about.join(', ')})` : ''}. See Details`)];
     };
     /** The screens' flags as one line for a person who does not code: where to look. Kinds and field names stay in `facts`. */
     const screenLines = (stages: Stage[], names: string[]): SafeLine[] => {
@@ -399,7 +402,9 @@ export default definePlugin({
       if (!notes.length) return [];
       const fields = notes.flatMap((n) => n!.fields);
       const where = SCREEN_PLACES.filter(([re]) => fields.some((f) => re.test(f))).map(([, words]) => words);
-      return [warning(`Something in ${where.length ? where.join(' and ') : 'this job'} looks like a password or a key. Check it before you approve: Details says where`)];
+      // A place with no everyday name still counts, or the card would point at the wrong one only.
+      if (where.length && fields.some((f) => !SCREEN_PLACES.some(([re]) => re.test(f)))) where.push('somewhere else in this job');
+      return [warning(`Something in ${where.length ? where.join(' and ') : 'this job'} looks like a password or a key. Check it before you approve. See Details`)];
     };
     /**
      * The files nobody approved, from the github plugin's look at the reviewed commit on origin (a commit a stage made itself
@@ -772,7 +777,7 @@ export default definePlugin({
               ...files,
               ...(action.renewed ? [warning(warnings[0]!)] : []),
               ...(eyesFor(eyes, job.repo) ? [warning('Merging also puts this on the live site')] : []),
-              ...(listed(stages) ? [warning('An earlier review sent this back and it was rebuilt. It may have passed with small, rare faults: Details lists any')] : []),
+              ...(listed(stages) ? [warning('An earlier review sent this back and it was rebuilt. It may have passed with small, rare faults. Look for KNOWN LIMITS in the pull request')] : []),
               ...screenLines(stages, looked),
               ...unbackedLines(stages, looked),
             ]);

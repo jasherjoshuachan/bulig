@@ -1,8 +1,9 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { finishedLines } from './fixtures/log-lines.ts';
 import { createKernel, SqliteStore, type Store } from '@bulig/core';
@@ -3963,6 +3964,42 @@ describe('the github door', () => {
         const { out } = await change(`${far}\n${name}\n\n${far}\n`, `${far}\n${name}\n\nabc12345xyz\n${far}\n`);
         expect(out.type).toBe('pr.opened');
         expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['secret-assignment'] });
+      });
+
+      const gap = '\n'.repeat(8);
+      const label = ['pass', 'word ='].join('');
+      it.each([
+        ['the value is new and its name is far above it', `${label}${gap}\n`, `${label}${gap}abc12345xyz\n`],
+        ['the name is new and its value is far below it', `${gap}abc12345xyz\n`, `${label}${gap}abc12345xyz\n`],
+      ])('is warned about when %s', async (_what, before, after) => {
+        const { out } = await change(before, after);
+        expect(out.type).toBe('pr.opened');
+        expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['secret-assignment'] });
+      });
+
+      it('is warned about when a stage wrote the new one into the local copy of the base', async () => {
+        const fresh = SHAPE.replace('ZZ3', 'YY4');
+        const h = await start();
+        writeFileSync(join(h.repo, 'old.txt'), `${far}\n`);
+        git(h.repo, 'add', '-A');
+        git(h.repo, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-qm', 'base file');
+        git(h.repo, 'push', '-q', 'origin', 'HEAD:main');
+        const id = git(h.repo, 'rev-parse', 'HEAD:old.txt').trim();
+        const cwd = await worktree(h);
+        writeFileSync(join(cwd, 'old.txt'), `${far}\nkey ${fresh}\n`);
+        git(cwd, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-qam', 'change');
+        const sha = git(cwd, 'rev-parse', 'HEAD');
+        // A loose object under the base file's own id, holding other text.
+        const body = Buffer.from(`${far}\nkey ${fresh}\nmore\n`);
+        const loose = join(h.repo, '.git', 'objects', id.slice(0, 2), id.slice(2));
+        rmSync(loose, { force: true });
+        mkdirSync(dirname(loose), { recursive: true });
+        writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body])));
+        open(h, { cwd, sha, branch: 'bulig/x-1' });
+        const out = await answered(h, ['pr.opened', 'pr.failed']);
+        // Git may refuse the damaged repository itself. What may never happen is a PR with no warning.
+        if (out.type === 'pr.opened') expect(screenOf(out)).toMatchObject({ refused: false, kinds: ['aws-access-key-id'] });
+        else expect(pushed(h)).toEqual([]);
       });
 
       for (const held of Object.keys(HELD) as Held[]) {

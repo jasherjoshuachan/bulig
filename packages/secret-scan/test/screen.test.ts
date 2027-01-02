@@ -12,6 +12,7 @@ import {
   screen,
   type ScreenOptions,
   type ScreenResult,
+  withNewShapes,
 } from '../src/index.ts';
 
 /**
@@ -683,5 +684,30 @@ describe('screen: no result ever carries the secret', () => {
       expect(Object.keys(h).every((key) => ['kind', 'field', 'encoding', 'action'].includes(key))).toBe(true);
       expect(SCREEN_KINDS).toContain(h.kind);
     }
+  });
+});
+
+describe('withNewShapes', () => {
+  const b = (s: string) => Buffer.from(s);
+  const key = (end: string) => ['AK', 'IA', 'ABCDEFGHIJKLM', end].join('');
+  const old = key('NO1');
+  const fresh = key('NO2');
+
+  it('keeps an item only when it holds a shape none of the old texts holds', () => {
+    const items = [b(`x ${old}`), b(`${old} ${fresh}`), b('plain'), b(fresh)];
+    expect(withNewShapes(items, [b('a'), b(`y\n${old}\n`)])).toEqual([items[1], items[3]]);
+    expect(withNewShapes(items, [])).toEqual([items[0], items[1], items[3]]);
+  });
+
+  it('takes a name and its value as one: either of them new is new', () => {
+    const item = b(['pass', 'word = abc12345xyz'].join(''));
+    expect(withNewShapes([item], [b(['pass', 'word = other6789abc'].join('')), b('abc12345xyz')])).toEqual([item]);
+    expect(withNewShapes([item], [b(`before ${item} after`)])).toEqual([]);
+  });
+
+  it('does not count a new lockfile hash, or an item that is not text', () => {
+    const hash = `sha512-${'aB3'.repeat(28)}aB==`;
+    expect(screen(b(hash)).flagged).toBe(false);
+    expect(withNewShapes([b(hash), Buffer.concat([Buffer.from([0xff]), b(fresh)])], [])).toEqual([]);
   });
 });

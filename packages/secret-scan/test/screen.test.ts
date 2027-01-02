@@ -710,12 +710,20 @@ describe('withNewShapes', () => {
   it.each([
     ['a private key under an old header', (v: string) => ['-----BEGIN ', `PRIVATE KEY-----\n${v}\n-----END `, 'PRIVATE KEY-----'].join('')],
     ['a private key with no END line', (v: string) => ['-----BEGIN ', `PRIVATE KEY-----\n${v}\n`].join('')],
+    ['a second private key glued to the end of the first', (v: string) => ['-----BEGIN ', 'PRIVATE KEY-----\nFIRST\n-----END ', 'PRIVATE KEY----------BEGIN ', `PRIVATE KEY-----\n${v}\n-----END `, 'PRIVATE KEY-----'].join('')],
     ['a value after a comma', (v: string) => ['pass', `word=abc12345,${v}`].join('')],
     ['a value after a quote', (v: string) => ['pass', `word="abc12345"${v}`].join('')],
   ])('sees a new end behind an old beginning: %s', (_what, text) => {
     const item = b(`top\n${text('0a1b2c3d')}\nend`);
     expect(withNewShapes([item], [b(`other\n${text('REPLACE ME')}\nend`)])).toEqual([item]);
     expect(withNewShapes([item], [b(`other\n${text('0a1b2c3d')}\nend`)])).toEqual([]);
+  });
+
+  it('reads many private key headers with no END line once', () => {
+    const text = b(['-----BEGIN ', 'PRIVATE KEY-----\n'].join('').repeat(200_000));
+    const from = performance.now();
+    expect(withNewShapes([text], [text])).toEqual([]);
+    expect(performance.now() - from).toBeLessThan(5_000);
   });
 
   it('reads one long line full of shapes once', () => {

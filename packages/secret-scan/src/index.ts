@@ -173,14 +173,17 @@ export function findSecrets(text: string): SecretKind[] {
 function places({ kind, re, ok }: Rule, text: string): string[] {
   const out: string[] = [];
   let end = -1;
+  let keyEnd = -1;
   for (const m of text.matchAll(re)) {
     if (ok && !ok(m[1] ?? m[0])) continue;
     let last = m.index + m[0].length;
-    if (last <= end) continue;
     if (kind === 'private-key') {
-      last = text.indexOf('-----END ', last);
-      if (last === -1) last = text.length;
+      // Kept between headers, so many of them before one END line are not each a search of their own.
+      if (keyEnd < last) keyEnd = text.indexOf('-----END ', last);
+      if (keyEnd === -1) keyEnd = text.length;
+      last = keyEnd;
     }
+    if (last <= end) continue;
     const nl = text.indexOf('\n', last);
     end = nl === -1 ? text.length : nl;
     out.push(text.slice(text.lastIndexOf('\n', m.index) + 1, end));

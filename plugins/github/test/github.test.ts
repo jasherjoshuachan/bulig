@@ -110,7 +110,7 @@ async function setup(
   };
   const calls = () =>
     existsSync(log) ? finishedLines<{ args: string[]; token: string | null }>(readFileSync(log, 'utf8')) : [];
-  return { k, job, repo, origin, root, seen, fire: (t: string, p: unknown) => fire(t, p, job.id), waitFor, setState, calls };
+  return { k, job, repo, origin, root, seen, fire: (t: string, p: unknown, jobId = job.id) => fire(t, p, jobId), waitFor, setState, calls };
 }
 
 /** Request a worktree, add a file, open a PR. Returns the opened event payload. */
@@ -1840,6 +1840,210 @@ describe('temporary failures', () => {
     h.setState({ log: join(h.root, 'gh.log'), createExists: true });
     const pr = await openPr(h);
     expect(pr.url).toBe('https://github.com/example/repo/pull/7');
+  });
+});
+
+describe('pr.failed says whether the branch is already on origin', () => {
+  type H = Awaited<ReturnType<typeof setup>>;
+  const BRANCH = 'bulig/left-1';
+  const NAMED = `branch ${BRANCH} was pushed to origin, but the PR step failed: `;
+  const REFUSED = 'pull request create failed: GraphQL: Resource not accessible by integration (createPullRequest)';
+  const CANARY = `planted-${'q7'.repeat(8)}`;
+  afterEach(() => {
+    delete process.env.FLAKY_COUNTER;
+    delete process.env.FLAKY_FAIL_FIRST;
+    delete process.env.FLAKY_MESSAGE;
+  });
+
+  /** A job with one commit, ready for pr.requested. */
+  const ready = async (h: H, branch = BRANCH) => {
+    h.fire('worktree.requested', { repoPath: h.repo, branch });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+    h.fire('commit.requested', { cwd, message: 'work', scope: SCOPE_TXT });
+    const { sha } = (await h.waitFor('commit.done')).payload as { sha: string };
+    return { cwd, branch, title: 'T', body: 'why', expectSha: sha };
+  };
+  const errorOf = async (h: H, nth = 1) => ((await h.waitFor('pr.failed', nth)).payload as { error: string }).error;
+  const onOrigin = (h: H, branch = BRANCH) => git(h.origin, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`);
+  const creates = (h: H) => h.calls().filter((c) => c.args[1] === 'create');
+  const noClaim = (error: string) => expect(error).not.toMatch(/pushed to origin|PR step failed/);
+  /** Origin refuses every push to this branch. */
+  const refusePush = (h: H, branch = BRANCH) => {
+    const hook = join(h.origin, 'hooks', 'update');
+    writeFileSync(hook, `#!/bin/sh\n[ "$1" != "refs/heads/${branch}" ]\n`);
+    chmodSync(hook, 0o755);
+  };
+  /** A git whose first pushes fail. */
+  const flakyPush = (failFirst: number, message?: string) => {
+    chmodSync(FLAKY_GIT, 0o755);
+    const dir = mkdtempSync(join(tmpdir(), 'bulig-flaky-'));
+    dirs.push(dir);
+    const counter = join(dir, 'n');
+    process.env.FLAKY_COUNTER = counter;
+    process.env.FLAKY_FAIL_FIRST = String(failFirst);
+    if (message) process.env.FLAKY_MESSAGE = message;
+    return () => Number(existsSync(counter) ? readFileSync(counter, 'utf8') : 0);
+  };
+
+  describe('after the push, the error names the branch and keeps the cause', () => {
+    for (const [what, state, cause, tries, over] of [
+      ['gh pr create is refused', { createError: REFUSED }, `gh pr create failed (exit 1): ${REFUSED}`, 1, {}],
+      ['gh pr create fails in a temporary way on every try', { createError: 'HTTP 502: Bad Gateway' }, 'gh pr create failed (exit 1): HTTP 502: Bad Gateway', 3, {}],
+      ['the draft is refused and the normal PR fails too', { noDrafts: true, createError: REFUSED }, `gh pr create failed (exit 1): ${REFUSED}`, 2, { draft: true }],
+      ['gh pr create prints no URL', { createNoUrl: true }, 'gh pr create did not print a PR URL: Creating pull request...', 1, {}],
+      ['the PR cannot be read back', { viewErrorFirst: 99, viewError: 'HTTP 404: Not Found' }, 'gh pr view failed (exit 1): HTTP 404: Not Found', 1, {}],
+      ['the PR is at another commit', { headRefOid: 'f'.repeat(40) }, 'the PR head is fffffff but the reviewed commit is ', 1, {}],
+      ['the text of an existing PR cannot be replaced', { createExists: true, editExit: 1 }, 'gh api (update the PR text) failed (exit 1): HTTP 403', 1, {}],
+    ] as [string, Record<string, unknown>, string, number, Record<string, unknown>][]) {
+      it(what, async () => {
+        const h = await setup({ tries: 3, retryDelayMs: 5 });
+        const ask = await ready(h);
+        h.setState(state);
+        h.fire('pr.requested', { ...ask, ...over });
+        const error = await errorOf(h);
+        expect(error.startsWith(NAMED + cause), error).toBe(true);
+        expect(onOrigin(h)).toBe(ask.expectSha);
+        expect(creates(h)).toHaveLength(tries);
+        expect(h.seen.some((e) => e.type === 'pr.opened')).toBe(false);
+      });
+    }
+
+    it('a push that needed a second try counts as pushed', async () => {
+      const pushes = flakyPush(1);
+      const h = await setup({ gitBin: FLAKY_GIT, tries: 3, retryDelayMs: 5 });
+      const ask = await ready(h);
+      h.setState({ createError: REFUSED });
+      h.fire('pr.requested', ask);
+      expect(await errorOf(h)).toBe(`${NAMED}gh pr create failed (exit 1): ${REFUSED}`);
+      expect(pushes()).toBe(2);
+      expect(onOrigin(h)).toBe(ask.expectSha);
+    });
+
+    it('gh cannot be started at all', async () => {
+      const h = await setup({ ghBin: '/nonexistent/gh' });
+      const ask = await ready(h);
+      h.fire('pr.requested', ask);
+      expect((await errorOf(h)).startsWith(`${NAMED}gh pr create failed (exit 127)`)).toBe(true);
+      expect(onOrigin(h)).toBe(ask.expectSha);
+    });
+
+    it('git refuses to run right after the push, before gh is asked anything', async () => {
+      const h = await setup();
+      const ask = await ready(h);
+      // Once origin has the branch, the worktree's own config holds an alias: the next git call is refused for it.
+      git(h.repo, 'config', 'extensions.worktreeConfig', 'true');
+      const hook = join(h.origin, 'hooks', 'post-receive');
+      writeFileSync(hook, `#!/bin/sh\ngit config --file "${join(h.repo, '.git', 'worktrees', h.job.id, 'config.worktree')}" alias.x version\n`);
+      chmodSync(hook, 0o755);
+      h.fire('pr.requested', ask);
+      const error = await errorOf(h);
+      expect(error.startsWith(NAMED), error).toBe(true);
+      expect(onOrigin(h)).toBe(ask.expectSha);
+      expect(creates(h)).toHaveLength(0);
+    });
+
+    it('a long gh error does not push the branch name out of the 300 characters a channel shows', async () => {
+      const h = await setup();
+      const ask = await ready(h);
+      h.setState({ createError: 'no '.repeat(300) });
+      h.fire('pr.requested', ask);
+      const error = await errorOf(h);
+      expect(error.length).toBeGreaterThan(300);
+      expect(error.slice(0, 300)).toContain(BRANCH);
+    });
+
+    it('the same request again, with nothing new to push, names the branch again', async () => {
+      const h = await setup();
+      const ask = await ready(h);
+      h.setState({ createError: REFUSED });
+      h.fire('pr.requested', ask);
+      const first = await errorOf(h);
+      h.fire('pr.requested', ask);
+      expect(await errorOf(h, 2)).toBe(first);
+      expect(first.startsWith(NAMED)).toBe(true);
+    });
+  });
+
+  describe('before the push, or in it, the error claims no pushed branch', () => {
+    for (const [what, cause, spoil] of [
+      ['a field is missing', /expectSha/, () => ({ expectSha: undefined })],
+      ['HEAD is not the reviewed commit', /HEAD is /, (_h, cwd) => void git(cwd, 'commit', '--allow-empty', '-m', 'late')],
+      ['the worktree has uncommitted changes', /never committed or reviewed/, (_h, cwd) => writeFileSync(join(cwd, 'new.txt'), 'edited\n')],
+      ['the base cannot be read from origin', /git ls-remote failed/, (h, cwd) => void git(cwd, 'remote', 'set-url', 'origin', join(h.root, 'missing.git'))],
+      ['the screen refuses the title', /Nothing was pushed and no PR was opened/, () => ({ title: `Add ${CANARY}` })],
+      ['origin refuses the push', /git push failed/, (h) => refusePush(h)],
+    ] as [string, RegExp, (h: H, cwd: string) => Record<string, unknown> | void][]) {
+      it(what, async () => {
+        const h = await setup({ canaries: [CANARY] });
+        const ask = await ready(h);
+        h.setState({ createError: REFUSED });
+        h.fire('pr.requested', { ...ask, ...(spoil(h, ask.cwd) ?? {}) });
+        const error = await errorOf(h);
+        expect(error).toMatch(cause);
+        noClaim(error);
+        const screen = (h.seen.find((e) => e.type === 'pr.failed')!.payload as { screen?: unknown }).screen;
+        expect(screen).toEqual(what.startsWith('the screen') ? { refused: true, kinds: ['canary'], fields: ['pr.title'] } : undefined);
+        expect(onOrigin(h)).toBe('');
+        expect(creates(h)).toHaveLength(0);
+      });
+    }
+
+    for (const [what, message, tries] of [
+      ['the push fails for good', 'remote: Permission to x.git denied to someone', 1],
+      ['the push fails on every try', undefined, 3],
+    ] as const) {
+      it(what, async () => {
+        const pushes = flakyPush(99, message);
+        const h = await setup({ gitBin: FLAKY_GIT, tries: 3, retryDelayMs: 5 });
+        h.fire('pr.requested', await ready(h));
+        const error = await errorOf(h);
+        expect(error).toMatch(/^git push failed/);
+        noClaim(error);
+        expect(pushes()).toBe(tries);
+        expect(onOrigin(h)).toBe('');
+      });
+    }
+
+    it('also when an earlier request did push the branch', async () => {
+      const h = await setup();
+      const ask = await ready(h);
+      h.setState({ createError: REFUSED });
+      h.fire('pr.requested', ask);
+      expect((await errorOf(h)).startsWith(NAMED)).toBe(true);
+      // The next round fails before its push, then in it.
+      writeFileSync(join(ask.cwd, 'new.txt'), 'round two\n');
+      h.fire('pr.requested', ask);
+      const before = await errorOf(h, 2);
+      expect(before).toMatch(/never committed or reviewed/);
+      noClaim(before);
+      git(ask.cwd, 'commit', '-am', 'round two');
+      refusePush(h);
+      h.fire('pr.requested', { ...ask, expectSha: git(ask.cwd, 'rev-parse', 'HEAD') });
+      const during = await errorOf(h, 3);
+      expect(during).toMatch(/^git push failed/);
+      noClaim(during);
+      expect(onOrigin(h)).toBe(ask.expectSha);
+    });
+  });
+
+  it('two jobs at once: only the one whose push worked names a branch, and it is its own', async () => {
+    const h = await setup();
+    const other = await h.k.jobs.create({ repo: h.repo, title: 'y' });
+    const one = await ready(h);
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/left-2' }, other.id);
+    const { cwd } = (await h.waitFor('worktree.ready', 2)).payload as { cwd: string };
+    git(cwd, 'commit', '--allow-empty', '-m', 'other work');
+    const two = { cwd, branch: 'bulig/left-2', title: 'T', body: '', expectSha: git(cwd, 'rev-parse', 'HEAD') };
+    refusePush(h, 'bulig/left-2');
+    h.setState({ createError: REFUSED });
+    h.fire('pr.requested', one);
+    h.fire('pr.requested', two, other.id);
+    await errorOf(h, 2);
+    const of = (jobId: string) => (h.seen.find((e) => e.type === 'pr.failed' && e.jobId === jobId)!.payload as { error: string }).error;
+    expect(of(h.job.id)).toBe(`${NAMED}gh pr create failed (exit 1): ${REFUSED}`);
+    expect(of(other.id)).toMatch(/^git push failed/);
+    noClaim(of(other.id));
   });
 });
 

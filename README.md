@@ -417,7 +417,7 @@ Done: plan, plan check, your OK, change
 $1.13 so far. Job 1ede81df
 ```
 
-A new message, with a sound, comes only when a job needs you or something went wrong: a card, a failed job, a merge that was refused, a deploy or a live check that failed, and a pull request that is yours to merge.
+News about a job comes as a new message, with a sound, only when the job needs you or something went wrong: a card, a failed job, a merge that was refused, a deploy or a live check that failed, and a pull request that is yours to merge.
 
 When a job needs you, the bot sends a short card with **Approve**, **Deny** and **Details** buttons ([ADR 0029](docs/adr/0029-a-card-a-person-can-read.md)). It says what changes, in the AI's own words and marked as the AI's, then whether it is safe, in Bulig's words and from its record only: a tick for what the record proves, a warning sign for each problem it found or could not check. No warning about files is not proof: the PR shows every file. A plan card also lists every file the job may change.
 

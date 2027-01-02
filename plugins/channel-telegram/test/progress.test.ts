@@ -1,8 +1,12 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import type { Stage } from '@bulig/plugin-sdk';
 import { progressText, type ProgressInput } from '../src/index.ts';
 import { boot, CHAT, shutdown, startFake, type Booted } from './harness.ts';
 import { until } from './fake-telegram.ts';
+
+// better-sqlite3 belongs to @bulig/core, not to this plugin: load it the way core does.
+const Database = createRequire(new URL('../../../packages/core/package.json', import.meta.url))('better-sqlite3') as typeof import('better-sqlite3');
 
 /** ADR 0030: one message per job that keeps itself up to date. */
 
@@ -27,6 +31,18 @@ describe('what the progress message says', () => {
     const round = [st('build'), st('sync'), st('test'), st('docs'), st('review', 'failed')];
     expect(body([...PLANNED, ...round, st('build', 'running')])).toEqual(['Now: making the change (try 2)', 'Done: plan, plan check, your OK']);
     expect(body([...PLANNED, ...round, st('build'), st('sync'), st('test', 'running')])).toEqual(['Now: running the tests (try 2)', 'Done: plan, plan check, your OK, change']);
+  });
+
+  it('gives the try of the step that runs, not of the job', () => {
+    const twice = [st('build'), st('test'), st('review', 'failed'), st('build'), st('test'), st('review')];
+    expect(body([...PLANNED, ...twice, st('pr', 'running')])[0]).toBe('Now: opening the PR');
+    expect(body([st('plan'), st('approve-plan', 'failed'), st('plan'), st('approve-plan'), st('build', 'running')])[0]).toBe('Now: making the change');
+  });
+
+  it('keeps what passed when a restart puts the files back, the second time too', () => {
+    const stages = [...PLANNED, st('reset'), st('build'), st('test'), st('docs', 'failed', { interrupted: true }), st('reset'), st('docs', 'running')];
+    expect(body(stages)).toEqual(['Now: updating the docs', 'Done: plan, plan check, your OK, change, tests']);
+    expect(body([...PLANNED, st('reset'), st('reset', 'running')])[0]).toBe('Now: starting again from the last saved step');
   });
 
   it('does not count a step a restart cut off as a try, but does count its cost', () => {
@@ -199,5 +215,71 @@ describe('the progress message in the chat', () => {
     await b.d.ctx.jobs.setStatus(two.id, 'failed');
     await until(() => fake.texts().length === 2, 'the failure with the recorded error');
     expect(fake.texts()[1]).toContain('job failed: draft failed: printed [blanked]. Send /history');
+  });
+
+  const DOWN = { kind: 'status', status: 403, body: { ok: false, error_code: 403, description: 'Forbidden' } } as const;
+
+  it('tells a failure on the next start, once, when Bulig stopped before it was told', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await running(b);
+    await (await stage(b, job.id, 'draft', { error: 'boom' }))('failed');
+    await b.d.ctx.jobs.setStatus(job.id, 'failed');
+    await shows(fake, 'Stopped: the job failed.');
+    await shutdown(b);
+    expect(fake.texts()).toEqual([]);
+    const b2 = await boot(fake, {}, { dbPath: b.dbPath, reasonWaitMs: 50 });
+    await until(() => fake.texts().length === 1, 'the failure after the restart');
+    expect(fake.texts()[0]).toContain('job failed: draft failed: boom. Send /history');
+    await new Promise((r) => setTimeout(r, 100));
+    await shutdown(b2);
+    await boot(fake, {}, { dbPath: b.dbPath, reasonWaitMs: 50 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(fake.texts()).toHaveLength(1);
+  });
+
+  it('tells a failure again, with its reason, and brings the message up to date, when Telegram was out of reach', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, { resendCardsEverySec: 0.3 });
+    const job = await running(b);
+    await shows(fake, 'Now: working');
+    fake.fail('progress.edit', DOWN);
+    fake.fail('sendMessage', DOWN);
+    await b.d.ctx.jobs.setStatus(job.id, 'failed');
+    b.d.ctx.emit('pipeline.failed', { reason: 'build failed: boom' }, job.id);
+    await until(() => b.warnings.some((w) => w.includes('did not reach a chat')), 'the warning');
+    const tries = () => fake.of('sendMessage').filter((c) => String(c.params.text).includes('job failed: build failed: boom')).length;
+    await until(() => tries() === 2, 'the second try');
+    await shows(fake, 'Stopped: the job failed.');
+    await new Promise((r) => setTimeout(r, 700));
+    expect(tries()).toBe(2);
+  });
+
+  it('does not tell a failure twice when its reason comes late', async () => {
+    const fake = await startFake();
+    const b = await boot(fake, {}, { reasonWaitMs: 30 });
+    const job = await running(b);
+    await b.d.ctx.jobs.setStatus(job.id, 'failed');
+    await until(() => fake.texts().length === 1, 'the failure with no reason');
+    b.d.ctx.emit('pipeline.failed', { reason: 'late' }, job.id);
+    b.d.ctx.emit('merge.refused', { reason: 'the last line' }, job.id);
+    await until(() => fake.texts().length === 2, 'the line after it');
+    expect(fake.texts()[1]).toContain('merge refused: the last line');
+  });
+
+  it('says nothing on start about a job that failed before there were progress messages', async () => {
+    const fake = await startFake();
+    const b = await boot(fake);
+    const job = await running(b);
+    await b.d.ctx.jobs.setStatus(job.id, 'failed');
+    await shows(fake, 'Stopped: the job failed.');
+    await shutdown(b);
+    const db = new Database(b.dbPath);
+    expect(db.prepare("DELETE FROM plugin_state WHERE key LIKE 'progress:%'").run().changes).toBe(1);
+    db.close();
+    const calls = fake.of('sendMessage').length;
+    await boot(fake, {}, { dbPath: b.dbPath, reasonWaitMs: 20 });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(fake.of('sendMessage')).toHaveLength(calls);
   });
 });

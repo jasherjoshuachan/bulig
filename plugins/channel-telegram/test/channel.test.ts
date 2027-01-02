@@ -467,26 +467,18 @@ describe('progress', () => {
     expect(text).toContain('- naive file.txt');
   });
 
-  it('says why a merge failed, with the check names and links, and does not repeat it as a generic job failure', async () => {
+  it('says once why a merge failed, with the check names and links', async () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 't' });
     const tag = `[${job.id.slice(0, 8)}]`;
-    b.d.ctx.emit(
-      'merge.failed',
-      {
-        reason: 'checks failing: Typecheck & build. Fix the failing check, then run the job again.',
-        checks: [{ name: 'Typecheck & build', link: 'https://example.test/runs/1' }],
-      },
-      job.id,
-    );
-    b.d.ctx.emit('pipeline.failed', { reason: 'merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.' }, job.id);
-    b.d.ctx.emit('merge.failed', { reason: 'PR #3 was closed without being merged' }, job.id);
+    const reason = 'checks failing: Typecheck & build. Fix the failing check, then run the job again.';
+    const checks = [{ name: 'Typecheck & build', link: 'https://example.test/runs/1' }];
+    b.d.ctx.emit('merge.failed', { reason, checks }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: `merge failed: ${reason}`, checks }, job.id);
+    b.d.ctx.emit('merge.refused', { reason: 'the last line' }, job.id);
     await until(() => fake.texts().length === 2, 'two lines');
-    expect(fake.texts()).toEqual([
-      `${tag} merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.\nTypecheck & build: https://example.test/runs/1`,
-      `${tag} merge failed: PR #3 was closed without being merged`,
-    ]);
+    expect(fake.texts()).toEqual([`${tag} job failed: merge failed: ${reason}\nTypecheck & build: https://example.test/runs/1`, `${tag} merge refused: the last line`]);
   });
 
   it('shows only plain https links of failing checks', async () => {
@@ -513,9 +505,9 @@ describe('progress', () => {
       { href: 'https://example.test/' },
     ];
     const checks = [...bad.map((link, i) => ({ name: `bad${i}`, link })), { name: 'good', link: 'https://example.test/runs/2' }];
-    b.d.ctx.emit('merge.failed', { reason: 'checks failing: x', checks }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: 'checks failing: x', checks }, job.id);
     await until(() => fake.texts().length === 1, 'line');
-    expect(fake.texts()[0]).toBe(`${tag} merge failed: checks failing: x\ngood: https://example.test/runs/2`);
+    expect(fake.texts()[0]).toBe(`${tag} job failed: checks failing: x\ngood: https://example.test/runs/2`);
   });
 
   it('sends a job started here back to the chat that started it', async () => {

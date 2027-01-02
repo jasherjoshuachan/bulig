@@ -54,6 +54,7 @@ const wordsOf = (name: string): [string, string?] => (Object.hasOwn(WORDS, name)
 function doneList(live: Stage[]): string[] {
   let counted: Stage[] = [];
   for (const s of live) {
+    if (s.name === 'reset') continue; // a restart's own step: it takes back nothing that passed
     const before = counted.findIndex((x) => x.name === s.name);
     if (before >= 0) counted = s.name.startsWith('approve-') ? counted.filter((x) => x.name !== s.name) : counted.slice(0, before);
     counted.push(s);
@@ -77,7 +78,7 @@ export function progressText(c: ProgressInput): string {
   else if (c.status === 'cancelled') lines.push('Stopped: cancelled.');
   else {
     const open = live.findLast((s) => s.status === 'running');
-    const tries = times('build') || times('plan');
+    const tries = !open || open.name === 'reset' || open.name.startsWith('approve-') ? 1 : times(open.name);
     const now = !open ? (c.status === 'queued' ? 'waiting to start' : 'working') : open.name === 'approve-plan' && times('approve-plan') > 1 ? 'waiting for you: OK to change more files?' : wordsOf(open.name)[0];
     lines.push(`Now: ${now}${tries > 1 ? ` (try ${tries})` : ''}`);
     const done = doneList(live);

@@ -6,7 +6,7 @@ import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContex
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
 import { clipText, isBlank, isDraftTitle } from '@bulig/text';
-import { buildCard, buildPost, buildShortCard, chunkLines } from './card.ts';
+import { buildCard, buildPost, buildShortCard, chunkLines, plainLine } from './card.ts';
 
 export { chunkLines };
 import type { Server } from 'node:net';
@@ -72,10 +72,14 @@ interface CardRecord {
 }
 const cardKey = (jobId: string) => `card:${jobId}`;
 
-/** The message that follows a job (ADR 0030): its id in each chat, and whether it already says how the job ended. Under progress:<jobId>. */
+/**
+ * The message that follows a job (ADR 0030): its id in each chat, whether it already says how the job ended, and whether a failure of the
+ * job has been told in a message with a sound. Under progress:<jobId>.
+ */
 interface ProgressRecord {
   messages: Record<string, number>;
   ended: boolean;
+  told?: boolean;
 }
 const progressKey = (jobId: string) => `progress:${jobId}`;
 
@@ -88,7 +92,7 @@ export interface TelegramChannelOptions {
   memoryWaitMs?: number;
   /** How long /cancel waits for the job to end before saying it is still open. Default 10000. */
   cancelWaitMs?: number;
-  /** How long a failed job may go without its reason before the channel says it failed with none. Default 10000. */
+  /** How long a failed job may go without its reason before the channel tells it from the record. Default 30000: longer than a write of that reason is retried. */
   reasonWaitMs?: number;
   /**
    * The screen run on every outgoing message (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that throws), or
@@ -197,7 +201,7 @@ const SUBSCRIPTIONS = [
 ];
 
 /** What else moves a job's progress message: the next step has begun. Apart from the list above, whose order must not change. */
-const STEP_BEGINS = ['worktree.requested', 'stage.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested', 'deploy.requested', 'live.requested', 'revert.requested'];
+const STEP_BEGINS = ['worktree.requested', 'stage.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested', 'deploy.requested', 'live.requested', 'revert.requested', 'worktree.reset.requested'];
 
 /** A plugin's own text for the chat (ADR 0021). Emitting it needs the capability channel.post; the kernel checks that. */
 const POST_EVENT = 'channel.post.requested';
@@ -240,7 +244,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
-  'Each job has one message here that keeps itself up to date. Only failures and questions make a sound.',
+  'Each job has one silent message here that keeps itself up to date. You get a new message only when a job failed or needs you.',
   'Details under a card shows the technical text.',
 ].join('\n');
 
@@ -377,7 +381,7 @@ export function eyesOutcome(stages: Stage[]): string | undefined {
 
 /**
  * The message an event gets of its own, with a sound: a failure, or something the person has to do. Undefined for everything else, which
- * shows on the job's progress message (ADR 0030). A failed stage is not here: the job fails with the same reason right after it.
+ * shows on the job's progress message (ADR 0030). A failed stage or merge is not here: the job fails with the same reason right after it.
  */
 export function newsLine(e: BuligEvent): string | undefined {
   const p = (e.payload ?? {}) as Record<string, unknown>;
@@ -385,9 +389,6 @@ export function newsLine(e: BuligEvent): string | undefined {
   switch (e.type) {
     case 'merge.refused':
       return `${tag} merge refused: ${one(p.reason, 300)}`;
-    case 'merge.failed':
-      // The reason says what to do. Failing checks come with their names (already in the reason) and links when GitHub gave them.
-      return `${tag} merge failed: ${one(p.reason, 400)}${checkLinks(p.checks)}`;
     // Eyes (ADR 0015): what happened after the merge.
     case 'deploy.failed':
       return p.kind === 'failed' ? `${tag} deploy FAILED: ${one(p.reason, 300)}` : `${tag} deploy not confirmed (${one(p.kind, 20)}): ${one(p.reason, 300)}`;
@@ -400,13 +401,11 @@ export function newsLine(e: BuligEvent): string | undefined {
       return `${tag} revert PR not opened: ${one(p.error, 400)}${files.length ? `\nConflicting files (revert by hand):\n${files.join('\n')}` : ''}`;
     }
     case 'pipeline.failed': {
-      // A failed merge already said why, in its own message. Only the status line follows.
-      if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
       const files = bullets(p.outOfScope, MAX_FILE_LINES);
-      // Checks that kept failing on the PR come with their links too.
+      // The reason says what to do. Checks that failed come with their names (already in the reason) and links when GitHub gave them.
       const unfinished = typeof p.unfinished === 'string' && p.unfinished ? `\nThe work so far, NOT ready to merge: ${one(p.unfinished)}` : '';
       const facts = Array.isArray(p.facts) ? p.facts.slice(0, 20).filter((f): f is string => typeof f === 'string' && f !== '').map((f) => `\n${one(f, 300)}`).join('') : '';
-      return `${tag} job failed: ${one(p.reason, 300)}${unfinished}${facts}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
+      return `${tag} job failed: ${one(p.reason, 400)}${unfinished}${facts}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
     }
     default:
       return undefined;
@@ -610,18 +609,15 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         ctx.on(pattern, (e) => {
           if (e.type === 'kernel.started') {
             queueResend();
-            return later(catchUp);
+            return later(() => catchUp());
           }
           refresh(e.jobId); // before the news, so the message above a card or a failure already says the same
           if (e.type === 'approval.requested') return askForApproval(e);
           const to = e.type === 'job.status' ? (e.payload as { to?: string } | null)?.to : undefined;
           if (e.jobId && to === 'done') return sayIfDraft(e.jobId);
           if (e.jobId && to === 'failed') return awaitReason(e.jobId);
-          if (e.jobId && e.type === 'pipeline.failed') {
-            clearTimeout(reasonWaits.get(e.jobId));
-            reasonWaits.delete(e.jobId);
-          }
           const line = newsLine({ ...e, payload: blankAll(e.payload, e.jobId) });
+          if (e.jobId && line && e.type === 'pipeline.failed') return tellFailure(e.jobId, line);
           if (line) sayJob(e.jobId, line);
         });
       }
@@ -673,13 +669,14 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         refreshing.add(jobId);
         later(async () => {
           refreshing.delete(jobId);
+          unsettled.add(jobId); // until it went well
           await showProgress(jobId);
         });
       }
 
       async function showProgress(jobId: string): Promise<void> {
         const job = await ctx.jobs.get(jobId);
-        if (!job) return;
+        if (!job) return void unsettled.delete(jobId);
         const stages = await ctx.jobs.stages(jobId);
         const ended = ENDED.includes(job.status);
         const merge = stages.findLastIndex((s) => s.name === 'merge');
@@ -708,8 +705,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             ctx.log.warn(`channel-telegram: the progress message of job ${jobId} is not up to date: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        const record: ProgressRecord = { messages, ended: ended && all };
+        const record: ProgressRecord = { ...before, messages, ended: ended && all };
         if (JSON.stringify(record) !== JSON.stringify(before)) await ctx.state.set(progressKey(jobId), record);
+        if (all && (job.status !== 'failed' || record.told)) unsettled.delete(jobId);
       }
 
       /** Edit the message, or send it when there is none to edit. It never makes a sound. Gives back the id of the message that now shows the text. */
@@ -718,7 +716,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           const key = `${chat_id}:${message_id}`;
           if (showing.get(key) === text) return message_id;
           try {
-            await api.call('editMessageText', { chat_id, message_id, text });
+            // One attempt: a card may be waiting behind it, and the next event or the timer tries again.
+            await api.call('editMessageText', { chat_id, message_id, text }, { maxAttempts: 1 });
             showing.set(key, text);
             return message_id;
           } catch (err) {
@@ -737,11 +736,19 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         return sent.message_id;
       }
 
-      /** On start: bring up to date every progress message that does not yet say how its job ended. The last edit may have been lost with the process. */
-      async function catchUp(): Promise<void> {
+      /** Jobs whose message is not up to date, or whose failure has not been told, because Telegram or the store could not be reached. */
+      const unsettled = new Set<string>();
+      /**
+       * Finish what was lost: bring up to date each progress message that does not say how its job ended, and tell each failure that was
+       * not told. On start for every job with a progress message (one without is from before ADR 0030), then on the timer for `unsettled`.
+       */
+      async function catchUp(only?: string[]): Promise<void> {
         for (const job of await ctx.jobs.list()) {
+          if (only && !only.includes(job.id)) continue;
           const record = await ctx.state.get<ProgressRecord>(progressKey(job.id));
-          if (record && !record.ended) refresh(job.id);
+          if (!record && !only) continue;
+          if (!record?.ended) refresh(job.id);
+          if (job.status === 'failed' && !record?.told) awaitReason(job.id);
         }
       }
 
@@ -754,21 +761,51 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       /**
        * A job is marked failed first, and the event with the reason follows. That event can be lost, and a pack's plugin may send none
-       * (ADR 0021). A failure is never silent, so when no reason comes it is said with what the record has: the error of the last stage.
+       * (ADR 0021). A failure is never silent, so when no reason comes it is told with what the record has.
        */
       function awaitReason(jobId: string): void {
+        if (failureLines.has(jobId)) return tellFailure(jobId);
         if (reasonWaits.has(jobId)) return;
-        const timer = setTimeout(() => {
-          reasonWaits.delete(jobId);
-          sayJob(jobId, async () => {
-            const last = (await ctx.jobs.stages(jobId).catch(() => [])).findLast((s) => s.status === 'failed');
-            const error = outOf(last).error;
-            const why = last && typeof error === 'string' && error ? `: ${one(last.name, 64)} failed: ${one(blankText(error, jobId), 300)}` : ', and no reason was given';
-            return `[${short(jobId)}] job failed${why}. Send /history ${short(jobId)} to see where it stopped.`;
-          });
-        }, options.reasonWaitMs ?? 10_000);
+        const timer = setTimeout(() => tellFailure(jobId), options.reasonWaitMs ?? 30_000);
         timer.unref();
         reasonWaits.set(jobId, timer);
+      }
+
+      /** The reason of each failure that has not been told yet. Lost on a restart: then the record has to do. */
+      const failureLines = new Map<string, string>();
+      /** Tell a failure, with a sound, once. What makes it once is a mark on record, written after a chat has it, so a lost one is told later. */
+      function tellFailure(jobId: string, line?: string): void {
+        clearTimeout(reasonWaits.get(jobId));
+        reasonWaits.delete(jobId);
+        if (line) failureLines.set(jobId, line);
+        unsettled.add(jobId);
+        later(async () => {
+          const record = await ctx.state.get<ProgressRecord>(progressKey(jobId));
+          if (!record?.told) {
+            const text = shown(failureLines.get(jobId) ?? (await failureOnRecord(jobId)), jobId);
+            let reached = false;
+            for (const chat_id of await targets(jobId)) {
+              try {
+                await api.call('sendMessage', { chat_id, text });
+                reached = true;
+              } catch (err) {
+                ctx.log.warn(`channel-telegram: the failure of job ${jobId} did not reach a chat: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+            if (!reached) return;
+            await ctx.state.set(progressKey(jobId), { messages: {}, ended: false, ...record, told: true } satisfies ProgressRecord);
+          }
+          failureLines.delete(jobId);
+          if (record?.ended) unsettled.delete(jobId);
+        });
+      }
+
+      /** Why a job failed, as far as its record says: the error of the last stage that failed. */
+      async function failureOnRecord(jobId: string): Promise<string> {
+        const last = (await ctx.jobs.stages(jobId).catch(() => [])).findLast((s) => s.status === 'failed');
+        const error = outOf(last).error;
+        const why = last && typeof error === 'string' && error ? `: ${plainLine(last.name, 64)} failed: ${one(blankText(error, jobId), 300)}` : ', and no reason was given';
+        return `[${short(jobId)}] job failed${why}. Send /history ${short(jobId)} to see where it stopped.`;
       }
 
       function askForApproval(e: BuligEvent): void {
@@ -888,6 +925,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         later(async () => {
           resendQueued = false;
           await resendCards();
+          if (unsettled.size) await catchUp([...unsettled]);
         });
       }
       const resendEvery = cfg.resendCardsEverySec ?? 60;

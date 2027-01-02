@@ -1330,9 +1330,9 @@ export default definePlugin({
       return guard(e.jobId, async () => {
         const s = e.jobId && await runningStage(e.jobId, 'merge');
         if (!e.jobId || !s) return;
-        const reason = (e.payload as { reason?: string }).reason ?? 'unknown';
+        const { reason = 'unknown', checks } = e.payload as { reason?: string; checks?: unknown };
         await finish(s, 'failed', { error: reason });
-        await fail(e.jobId, `merge failed: ${reason}`);
+        await fail(e.jobId, `merge failed: ${reason}`, Array.isArray(checks) ? { checks } : {});
       });
     });
 

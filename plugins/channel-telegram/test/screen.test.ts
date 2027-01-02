@@ -44,7 +44,7 @@ describe('the Telegram screen blanks what it holds', () => {
     });
     const b = await boot(fake, { canaries: [CANARY] }, { extra: [collector] });
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-    b.d.ctx.emit('pipeline.failed', { reason: `printed ${fake.token}` }, job.id);
+    b.d.ctx.emit('merge.refused', { reason: `printed ${fake.token}` }, job.id);
     await until(() => fake.texts(CHAT).some((t) => t.includes(`[blanked]`)), 'the token line');
     expect(recorded).toEqual([]);
     b.d.ctx.emit('pipeline.failed', { reason: `found ${CANARY} here` }, job.id);
@@ -71,8 +71,8 @@ describe('the Telegram screen blanks what it holds', () => {
   it('a value written in base64 or hex', async () => {
     const fake = await startFake();
     const b = await boot(fake, { canaries: [CANARY] });
-    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
     for (const [i, f] of [Buffer.from(`k=${CANARY}`).toString('base64'), Buffer.from(CANARY).toString('hex')].entries()) {
+      const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' }); // one each: a job's failure is told once
       b.d.ctx.emit('pipeline.failed', { reason: `see ${f} end` }, job.id);
     }
     await until(() => fake.texts(CHAT).filter((t) => t.includes('job failed')).length === 2, 'two failure lines');

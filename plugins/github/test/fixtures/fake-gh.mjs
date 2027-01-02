@@ -26,9 +26,14 @@ if (group === 'pr' && sub === 'create' && state.createExists) {
 } else if (group === 'pr' && sub === 'create' && state.noDrafts && args.includes('--draft')) {
   console.error('pull request create failed: GraphQL: Draft pull requests are not supported in this repository. (createPullRequest)');
   process.exit(1);
+} else if (group === 'pr' && sub === 'create' && state.createError) {
+  // createError: what gh says when it cannot open the PR.
+  console.error(state.createError);
+  process.exit(1);
 } else if (group === 'pr' && sub === 'create') {
   console.log('Creating pull request...');
-  console.log('https://github.com/example/repo/pull/7');
+  // createNoUrl: gh exits 0 but never says where the PR is.
+  if (!state.createNoUrl) console.log('https://github.com/example/repo/pull/7');
 } else if (group === 'pr' && sub === 'checks' && args.includes('--json')) {
   // gh 2.45 (Ubuntu 24.04) has no --json on `pr checks`. The plugin must not depend on it.
   console.error('unknown flag: --json');

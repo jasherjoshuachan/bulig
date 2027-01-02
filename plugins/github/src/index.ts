@@ -815,6 +815,8 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
       };
 
       ctx.on('pr.requested', async (event: BuligEvent) => {
+        // The branch this request has put on origin. Set only once the push succeeded: from then on a failure leaves work on GitHub.
+        let pushed: string | undefined;
         try {
           const cwd = str(event.payload, 'cwd');
           const branch = str(event.payload, 'branch');
@@ -846,6 +848,7 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           );
           // followTags off: a tag the stage made, with its message, must not ride along if the operator's own config would send tags.
           must('git push', await again(() => runGit(pin, ['-c', 'push.followTags=false', '-c', NO_SUBMODULE_PUSH, 'push', 'origin', `${reviewed}:refs/heads/${branch}`], true)));
+          pushed = branch;
           await runGit(pin, ['branch', '--set-upstream-to', `origin/${branch}`, branch]); // for people who use the folder; the push does not depend on it
           const create = ['pr', 'create', '--title', title, '--body', typeof body === 'string' ? body : '', '--head', branch];
           if (cfg.baseBranch) create.push('--base', cfg.baseBranch);
@@ -874,7 +877,9 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           ctx.emit('pr.opened', { url: view.url || url, number: view.number, headSha: view.headRefOid, ...((event.payload as { draft?: unknown }).draft === true && { draft: true }), ...(screenNote && { screen: screenNote }), ...(scopeCheck && { scopeCheck }) }, event.jobId);
         } catch (err) {
           const refused = (err as { screen?: ScreenNote }).screen;
-          ctx.emit('pr.failed', { error: message(err), ...(refused && { screen: refused }) }, event.jobId);
+          // The branch comes first: the channels show only the start of an error.
+          const error = pushed === undefined ? message(err) : `branch ${pushed} was pushed to origin, but the PR step failed: ${message(err)}`;
+          ctx.emit('pr.failed', { error, ...(refused && { screen: refused }) }, event.jobId);
         }
       });
 

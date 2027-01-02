@@ -163,9 +163,9 @@ describe('checks before the merge card', () => {
 
     await new Promise((res) => setTimeout(res, 300));
     expect(r.cards('merge')).toHaveLength(1);
-    // With the real github plugin: the checks it read, and its report of what the PR changes.
+    // With the real github plugin: the checks it read, and its report of what the PR changes, which found nothing to warn about.
     expect(r.cards('merge')[0]).toContain('✅ GitHub checks passed (1)');
-    expect(r.cards('merge')[0]).toContain('✅ Only files you approved were changed');
+    expect(r.cards('merge')[0]).not.toMatch(/Changed without your approval|could not check which files/);
     expect((await r.k.history(job.id)).filter((e) => e.type === 'merge.requested')).toHaveLength(1);
     expect((await r.k.history(job.id)).some((e) => e.type === 'merge.refused')).toBe(false);
     expect(mergeCalls(r)).toHaveLength(0);

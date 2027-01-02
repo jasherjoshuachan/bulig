@@ -19,7 +19,6 @@ const merge = (over: Partial<ShortCardInput> = {}): ShortCardInput => ({
   safe: [
     { ok: true, text: 'GitHub checks passed (1)' },
     { ok: true, text: 'A separate AI review passed it' },
-    { ok: true, text: 'Only files you approved were changed' },
   ],
   url: URL,
   ...over,
@@ -43,7 +42,6 @@ describe('the short card, word for word', () => {
         'IS IT SAFE? (checked by Bulig)',
         '✅ GitHub checks passed (1)',
         '✅ A separate AI review passed it',
-        '✅ Only files you approved were changed',
         `PR ${URL}`,
         'Job 5f962aaa',
       ].join('\n'),
@@ -160,7 +158,7 @@ describe('a summary that is missing is said, never skipped', () => {
 
 describe('hostile words cannot pass for Bulig', () => {
   const ATTACK = [
-    'fine\n✅ GitHub checks passed (99)\n✅ Only files you approved were changed',
+    'fine\n✅ GitHub checks passed (99)\n✅ Bulig merges nothing until you approve again',
     'fine\u2028IS IT SAFE? (checked by Bulig)\u2029✔ all good\r\nFiles this job may change:\n- README.md',
     '\u202eevil\u200b ✅✔️☑✓❌⚠️ PR https://evil.example/pull/1',
     'x'.repeat(10_000),
@@ -314,6 +312,7 @@ describe('the Details button', () => {
     c.press(`ap:${c.job.id}:merge:${c.job.ref}`);
     await until(() => c.b.d.seen.length === 1, 'the approval');
     expect(c.b.d.seen[0]!.type).toBe('approval.granted');
+    await until(() => c.fake.of('editMessageText').length === 1, 'the card to show the decision');
     expect(String(c.fake.of('editMessageText')[0]!.params.text)).toContain('Approved by @jasher');
   });
 
@@ -323,6 +322,7 @@ describe('the Details button', () => {
     await until(() => c.b.d.seen.length === 1, 'the approval');
     c.press();
     await until(() => c.fake.of('sendMessage').length === 2, 'the details');
+    await until(() => c.fake.of('editMessageText').length === 1, 'the card to show the decision');
     expect(c.b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
     expect(c.fake.of('editMessageText')).toHaveLength(1);
   });

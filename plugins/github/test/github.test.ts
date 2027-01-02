@@ -786,6 +786,41 @@ describe('pr.requested', () => {
     expect(git(h.origin, 'diff', '--name-only', `${base}...${sha}`)).toBe('a.txt');
   });
 
+  it('claims nothing when the stage gave the PR two merge bases, which can hide a file put back to an older version (ADR 0029)', async () => {
+    const h = await setup();
+    const sha = (() => {
+      // Each commit a year after the one before: git compares with the newest merge base.
+      const at = (year: number) => vi.stubEnv('GIT_COMMITTER_DATE', `${year}-01-01T00:00:00Z`);
+      try {
+        // Main took in two lines of work: one fixed a.txt, the newer one still holds it as it was.
+        at(2030);
+        git(h.repo, 'checkout', '-q', '-b', 'side');
+        writeFileSync(join(h.repo, 'a.txt'), 'the fix\n');
+        git(h.repo, 'commit', '-q', '-am', 'fix a.txt');
+        const fixed = git(h.repo, 'rev-parse', 'HEAD');
+        at(2031);
+        git(h.repo, 'checkout', '-q', 'main');
+        git(h.repo, 'commit', '-q', '--allow-empty', '-m', 'other work');
+        const other = git(h.repo, 'rev-parse', 'HEAD');
+        at(2032);
+        git(h.repo, 'merge', '-q', '--no-ff', '-m', 'merge the fix', 'side');
+        git(h.repo, 'push', '-q', 'origin', 'main');
+        // The stage makes its own merge of the same two, with a.txt as it was before the fix.
+        return git(h.repo, 'commit-tree', `${other}^{tree}`, '-p', other, '-p', fixed, '-m', 'by the stage');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    })();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-12' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    git(cwd, 'reset', '-q', '--hard', sha);
+    expect(git(cwd, 'diff', '--name-only', base, sha)).toBe('a.txt');
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-12', title: 'T', body: '', expectSha: sha, scope: ['new.txt'] });
+    expect((await h.waitFor('pr.opened')).payload).not.toHaveProperty('scopeCheck');
+  });
+
   it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {
     const h = await setup();
     // A link the base already holds: removing it inside the approved list is an ordinary change.

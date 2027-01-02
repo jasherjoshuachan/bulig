@@ -793,7 +793,10 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
           must('git init', await runGit(own, ['init', '--quiet', '--bare', '--template=', '.']));
           // Names and modes are all the list needs, so no file content is asked for.
           must('git fetch', await again(() => runGit(own, ['fetch', '--quiet', '--no-tags', '--filter=blob:none', url, base, reviewed], true)));
-          const diff = await runGit(own, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
+          // The stage shapes the history. With two merge bases git compares with one of them, and a file put back to that one's version would not show.
+          const shared = must('git merge-base', await runGit(own, ['merge-base', '--all', base, reviewed])).split(/\s+/);
+          if (shared.length !== 1) throw new StepError('the PR and its base have more than one merge base');
+          const diff = await runGit(own, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', shared[0]!, reviewed, '--']);
           if (diff.code !== 0) throw new StepError(`git diff failed: ${clipText(diff.stderr.trim(), 200)}`);
           const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);
           const changed = parseRawDiffZ(diff.stdout);

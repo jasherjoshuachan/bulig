@@ -83,11 +83,11 @@ describe('the merge card', () => {
     const c = await r.approve();
     expect(c.kind).toBe('merge');
     expect(c.plain).toEqual([{ from: 'review', text: 'The sign-up page now shows a total at the bottom.' }]);
-    expect(c.safe).toEqual([ok('GitHub checks passed (1)'), ok('A separate AI review passed it'), ok('Only files you approved were changed')]);
+    expect(c.safe).toEqual([ok('GitHub checks passed (1)'), ok('A separate AI review passed it')]);
     expect(c.facts).toEqual(['Checks: 1 passed.']);
     // The github plugin is asked to hold the reviewed commit against the approved list.
     expect(r.hub.find((e) => e.type === 'pr.requested')!.payload).toMatchObject({ scope: ['src/a.ts'], scopeAllow: [], allowBroadScope: false });
-    expect(render(c)).toContain('IS IT SAFE? (checked by Bulig)\n✅ GitHub checks passed (1)\n✅ A separate AI review passed it\n✅ Only files you approved were changed\nPR https://example.test/pull/1\nJob 5f962aaa');
+    expect(render(c)).toContain('IS IT SAFE? (checked by Bulig)\n✅ GitHub checks passed (1)\n✅ A separate AI review passed it\nPR https://example.test/pull/1\nJob 5f962aaa');
   });
 
   it('warns when GitHub ran no checks', async () => {
@@ -117,11 +117,10 @@ describe('the merge card', () => {
     }
   });
 
-  it('names every file the PR changes beyond the list, and does not say only approved files were changed', async () => {
+  it('names every file the PR changes beyond the list', async () => {
     const c = await (await start({}, { scopeCheck: { outside: ['.github/workflows/deploy.yml', 'secrets.txt'], outsideCount: 2, allowed: 0 } })).approve();
     expect(c.safe).toContainEqual(warn('Changed without your approval: .github/workflows/deploy.yml'));
     expect(c.safe).toContainEqual(warn('Changed without your approval: secrets.txt'));
-    expect(c.safe.some((s) => s.text.startsWith('Only files'))).toBe(false);
   });
 
   it('caps a very long list of them and says how many more', async () => {
@@ -134,15 +133,13 @@ describe('the merge card', () => {
   it('takes the report of what the PR holds over the warnings of warn-mode commits', async () => {
     // Approved later on a second card, or no longer in the PR: the report does not list it, so nothing says it was not approved.
     const c = await (await start({}, { warnOutOfScope: [['extra.ts']], scopeCheck: { outside: [], outsideCount: 0, allowed: 0 } }, { scopeMode: 'warn' })).approve();
-    expect(c.safe).toContainEqual(ok('Only files you approved were changed'));
-    expect(c.safe.some((s) => s.text.includes('extra.ts'))).toBe(false);
+    expect(c.safe.filter((s) => !s.ok)).toEqual([]);
   });
 
   it('names the warn-mode files when there is no report, leaves out the approved ones, and says it could not check', async () => {
     const c = await (await start({}, { warnOutOfScope: [['extra.ts', 'src/a.ts']], scopeCheck: null }, { scopeMode: 'warn' })).approve();
     expect(c.safe.filter((s) => s.text.startsWith('Changed without')).map((s) => s.text)).toEqual(['Changed without your approval: extra.ts']);
     expect(c.safe).toContainEqual(warn('Bulig could not check which files the PR changes'));
-    expect(c.safe.some((s) => s.text.startsWith('Only files'))).toBe(false);
   });
 
   it('puts the file warnings in the facts the terminal card and Details show, once each on the short card', async () => {
@@ -152,17 +149,15 @@ describe('the merge card', () => {
     expect((await (await start({}, { scopeCheck: null })).approve()).facts).toEqual(['Checks: 1 passed.', 'Bulig could not check which files the PR changes']);
   });
 
-  it('says so when files the settings always allow are in the PR', async () => {
+  it('gives no tick for files when the report finds nothing, files the settings always allow included', async () => {
     const c = await (await start({}, { scopeCheck: { outside: [], outsideCount: 0, allowed: 1 } }, { scopeAlwaysAllow: ['test-results/**'] })).approve();
-    expect(c.safe).toContainEqual(ok('Only files you approved, or ones the settings always allow, were changed'));
-    expect(c.safe.some((s) => s.text === 'Only files you approved were changed')).toBe(false);
+    expect(c.safe).toEqual([ok('GitHub checks passed (1)'), ok('A separate AI review passed it')]);
   });
 
-  it('claims nothing about files when there is no report of what the PR changes', async () => {
+  it('warns when there is no report of what the PR changes', async () => {
     for (const scopeCheck of [null, { outside: 'none' }, { outside: [], allowed: 0 }]) {
       const c = await (await start({}, { scopeCheck: scopeCheck as GithubBehaviour['scopeCheck'] })).approve();
-      expect(c.safe.some((s) => s.text.startsWith('Only files')), JSON.stringify(scopeCheck)).toBe(false);
-      expect(c.safe).toContainEqual(warn('Bulig could not check which files the PR changes'));
+      expect(c.safe, JSON.stringify(scopeCheck)).toContainEqual(warn('Bulig could not check which files the PR changes'));
     }
   });
 

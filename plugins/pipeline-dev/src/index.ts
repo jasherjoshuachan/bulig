@@ -369,12 +369,13 @@ export default definePlugin({
       return n ? [warning(`${n === 1 ? '1 thing the AI said has no record behind it' : `${n} things the AI said have no record behind them`}. See Details.`)] : [];
     };
     /**
-     * What is known about the files, from the github plugin's look at the reviewed commit on origin (everything the PR changes,
-     * a commit a stage made itself included) and from the warn-mode commits. A tick only when that look happened and found nothing.
+     * The files nobody approved, from the github plugin's look at the reviewed commit on origin (a commit a stage made itself
+     * included) and from the warn-mode commits. Warnings only: a look that found nothing earns no tick, because a stage writes the
+     * history that look reads (ADR 0029).
      */
     const fileLines = (stages: Stage[]): SafeLine[] => {
       const check = outputOf(lastOf(stages, 'pr') ?? ({ output: null } as Stage)).scopeCheck;
-      // The report is the whole truth about the PR. Without one, the warn-mode files nobody has approved since are still named.
+      // The report goes before the warn-mode commits: it leaves out a file approved since, or no longer in the PR. Without one, they are still named.
       const approved = scopeOf(stages) ?? [];
       const outside = check ? check.outside : warnedFiles(stages).filter((f) => !matchesScope(f, approved));
       const unread = check ? [] : [warning('Bulig could not check which files the PR changes')];
@@ -384,7 +385,7 @@ export default definePlugin({
         const more = total > named.length ? [warning(`${total - named.length} more files were changed without your approval. The PR lists them all`)] : [];
         return [...named, ...more, ...unread];
       }
-      return check ? [proven(check.allowed ? 'Only files you approved, or ones the settings always allow, were changed' : 'Only files you approved were changed')] : unread;
+      return unread;
     };
     /** What is proven first, then the warnings, each in the order given. */
     const inOrder = (safe: SafeLine[]): SafeLine[] => [...safe.filter((s) => s.ok), ...safe.filter((s) => !s.ok)];

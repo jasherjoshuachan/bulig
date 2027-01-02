@@ -419,7 +419,6 @@ WHAT CHANGED (the AI's words)
 IS IT SAFE? (checked by Bulig)
 ✅ GitHub checks passed (1)
 ✅ A separate AI review passed it
-✅ Only files you approved were changed
 PR https://github.com/you/shop/pull/1
 Job 5f962aaa
 ```

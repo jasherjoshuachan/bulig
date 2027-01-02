@@ -58,6 +58,8 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
     let repoPath = '';
     let cwd = '';
     let branch = '';
+    // The branch this request has put on origin. Set only once the push succeeded: from then on a failure leaves work on GitHub.
+    let pushed: string | undefined;
     // Leave nothing behind locally: the worktree and the local branch. The branch on origin stays (the PR needs it).
     const clean = async () => {
       if (!repoPath || !cwd) return;
@@ -172,6 +174,7 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       if (sent.action === 'refuse') throw new RevertError(refusalText(sent.note, 'Nothing was pushed and no PR was opened.', sent.why), undefined, sent.note);
       const flagged = sent.action === 'flag' ? sent.note : door.action === 'flag' ? door.note : undefined;
       must('git push', await again(() => runGit(cwd, ['-c', 'push.followTags=false', '-c', NO_SUBMODULE_PUSH, 'push', 'origin', `${headSha}:refs/heads/${branch}`], true)));
+      pushed = branch;
       const made = await again(() => runGh(cwd, ['pr', 'create', '--title', title, '--body', body, '--head', branch, '--base', base]));
       const out = made.code !== 0 && /already exists/i.test(made.stderr + made.stdout) ? made.stderr + made.stdout : must('gh pr create', made);
       const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
@@ -184,7 +187,10 @@ export function onRevertRequested({ ctx, runGit, runGh, again, identity, assertP
       await clean().catch(() => {});
       const conflicts = err instanceof RevertError ? err.conflicts : undefined;
       const screened = err instanceof RevertError ? err.screen : undefined;
-      ctx.emit('revert.failed', { error: err instanceof Error ? err.message : String(err), ...(conflicts && { conflicts }), ...(screened && { screen: screened }) }, event.jobId);
+      const cause = err instanceof Error ? err.message : String(err);
+      // The branch comes first, in the words pr.failed uses: the channels show only the start of an error.
+      const error = pushed === undefined ? cause : `branch ${pushed} was pushed to origin, but the PR step failed: ${cause}`;
+      ctx.emit('revert.failed', { error, ...(conflicts && { conflicts }), ...(screened && { screen: screened }) }, event.jobId);
     }
   };
 }

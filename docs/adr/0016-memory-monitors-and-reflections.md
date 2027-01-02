@@ -35,7 +35,9 @@ Text that came from a job (a PR, a log, a review) is data, never instructions.
    plugin writes repo-scoped lessons from structured fields only, never from free text a model wrote: a check command that failed and
    later passed (fact), a review stage that sent the job back to build, counted by stage and attempt and not quoting the reviewer
    (fact), a person's deny of a named stage (correction; today's `approval.denied` carries no reason, so the lesson says which stage
-   was denied and nothing more), a revert offered by Eyes (fact), a gate warning that repeated (fact; the lesson names only the gate,
+   was denied and nothing more. Addendum, 2 Jan 2027: [ADR 0026](0026-ask-for-one-more-file.md) asks for more files under the
+   `approve-plan` name too, so a denial of that question is kept as "A person refused more files for an approved plan.", still with no
+   file names), a revert offered by Eyes (fact), a gate warning that repeated (fact; the lesson names only the gate,
    the stage and the count, because the warning lines quote the model's own claims). Each lesson is a short template sentence built
    from those fields, then screened (point 2). A field a model chose, such as the check command's text, is kept as data: capped at 200
    characters and shown only inside the fenced block of point 5. A person can add or remove records through a channel command: the

@@ -57,6 +57,7 @@ not the review, not the plan, not a gate's warning lines, not a command's output
 | A check command that failed and later passed | fact | `stage.completed` evidence from an evidence source: a `run` record that failed, then the same command passing | A check command failed in the build stage and later passed in the test stage of the same job. (command in `data`) |
 | A review stage that sent the job back to build | fact | a failed `test` or `review` stage with a later `build` stage | The review stage sent the job back to build 2 times (review attempts 1 and 2). |
 | A person's deny of a named stage | correction | an `approve-*` stage closed failed with `deniedBy` (a cancel is not a deny) | A person denied the approve-plan stage. |
+| A person's refusal of more files | correction | an `approve-plan` stage closed failed with `deniedBy`, when the last `plan`, `approve-plan` or `test` stage before it (interrupted ones skipped) is a `test` stage with files in `extraScope`. It replaces the sentence above, and the file names are not kept | A person refused more files for an approved plan. |
 | A revert offered by Eyes | fact | an `approve-revert` stage, and the `live` or `deploy` stage that failed before it | Eyes offered a revert after the live stage failed. |
 | A gate warning that repeated | fact | two or more attempts of one stage whose output kept gate warnings (`unverified` for gate-evidence, `promises` for gate-promise) | gate-evidence warned on the build stage 2 times in one job. |
 

@@ -107,6 +107,17 @@ const nonEmptyList = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
 const REVIEWERS = ['test', 'review'];
 
 /**
+ * Whether the approve-plan question asked after these stages was for more files (ADR 0026), not for the plan itself: both use the
+ * same stage name. It was when a test stage that named extra files came last before it. A stage cut off by a restart is skipped, as
+ * the pipeline does. The file names are a model's, so only their presence is read.
+ */
+function askedForFiles(before: readonly Stage[]): boolean {
+  const asker = before.filter((s) => !outputOf(s).interrupted).findLast((s) => s.name === 'plan' || s.name === 'approve-plan' || s.name === 'test');
+  const extra = asker?.name === 'test' ? outputOf(asker).extraScope : undefined;
+  return Array.isArray(extra) && extra.some((x) => typeof x === 'string' && x !== '');
+}
+
+/**
  * The lessons one finished job proves, from its stages (oldest first, as the job API returns them) and its tracked runs. Five
  * kinds, as ADR 0016 point 3 lists them; each sentence is a template over names and counts.
  */
@@ -134,9 +145,14 @@ export function lessonsFor(stages: readonly Stage[], track: JobTrack): Lesson[] 
     }
   }
 
-  // 3. A person's deny of a named stage (correction). approval.denied carries no reason, so the lesson names the stage only.
-  const denied = new Set(stages.filter((s) => /^approve-[a-z]{1,20}$/.test(s.name) && s.status === 'failed' && typeof outputOf(s).deniedBy === 'string').map((s) => s.name));
-  for (const name of denied) out.push({ type: 'correction', text: `A person denied the ${name} stage.` });
+  // 3. A person's deny of a named stage (correction). approval.denied carries no reason, so the lesson says only what was refused.
+  const denied = new Set(
+    stages.flatMap((s, i) => {
+      if (!/^approve-[a-z]{1,20}$/.test(s.name) || s.status !== 'failed' || typeof outputOf(s).deniedBy !== 'string') return [];
+      return [s.name === 'approve-plan' && askedForFiles(stages.slice(0, i)) ? 'A person refused more files for an approved plan.' : `A person denied the ${s.name} stage.`];
+    }),
+  );
+  for (const text of denied) out.push({ type: 'correction', text });
 
   // 4. A revert offered by Eyes (fact): an approve-revert stage was opened. Names the Eyes stage that failed before it, if any.
   const offer = stages.findIndex((s) => s.name === 'approve-revert');

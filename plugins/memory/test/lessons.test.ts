@@ -134,6 +134,64 @@ describe('lessons from the stages', () => {
     expect(lessons).toEqual([{ type: 'correction', text: 'A person denied the approve-plan stage.' }]);
   });
 
+  describe('a refused plan and a refused request for more files share the approve-plan stage', () => {
+    const PLAN = 'A person denied the approve-plan stage.';
+    const FILES = 'A person refused more files for an approved plan.';
+    const deny = () => st('approve-plan', 'failed', { deniedBy: 'channel-telegram' });
+    const cut = (name: string) => st(name, 'failed', { interrupted: true, error: 'process stopped mid-stage' });
+    const asks = (status: Stage['status'] = 'failed', extraScope: unknown = ['docs/a.md']) => st('test', status, { result: HOSTILE, extraScope });
+    const approved = [st('worktree'), st('plan'), st('critique'), st('approve-plan', 'passed', { grantedBy: 'channel-telegram' }), st('build'), st('sync')];
+    const corrections = (stages: Stage[]) => lessonsFor(stages, empty()).filter((l) => l.type === 'correction').map((l) => l.text);
+
+    it.each<[string, Stage[]]>([
+      ['after the plan check', [st('plan'), st('critique'), deny()]],
+      ['of a small plan, with no plan check', [st('plan'), deny()]],
+      ['asked again after a restart', [st('plan'), st('critique'), cut('approve-plan'), deny()]],
+    ])('a first plan refused keeps its sentence: %s', (_, stages) => {
+      expect(corrections(stages)).toEqual([PLAN]);
+    });
+
+    it.each<[string, Stage[]]>([
+      ['the test failed', [...approved, asks(), deny()]],
+      ['the test passed and named a stale document', [...approved, asks('passed'), deny()]],
+      ['the question was asked again after a restart', [...approved, asks(), cut('approve-plan'), deny()]],
+      ['a reset came between', [...approved, asks(), st('reset'), deny()]],
+      ['an interrupted test came between', [...approved, asks(), cut('test'), deny()]],
+      ['an earlier round asked for nothing', [...approved, st('test', 'failed', { result: 'x' }), st('build'), st('sync'), asks(), deny()]],
+    ])('more files refused says so, and not that the plan was refused: %s', (_, stages) => {
+      expect(corrections(stages)).toEqual([FILES]);
+    });
+
+    it('more files approved and then the merge refused names the merge only', () => {
+      const denyMerge = st('approve-merge', 'failed', { deniedBy: 'channel-telegram' });
+      expect(corrections([...approved, asks('passed'), st('approve-plan'), st('docs'), st('review'), denyMerge])).toEqual(['A person denied the approve-merge stage.']);
+      // The request is the last thing before the merge question here: the sentence still goes by the stage that was refused.
+      expect(corrections([...approved, asks(), denyMerge])).toEqual(['A person denied the approve-merge stage.']);
+    });
+
+    it('a request for more files that was cancelled or only interrupted is not a refusal', () => {
+      expect(corrections([...approved, asks(), st('approve-plan', 'failed', { cancelled: true })])).toEqual([]);
+      expect(corrections([...approved, asks(), cut('approve-plan')])).toEqual([]);
+    });
+
+    it('without a file named by the last test stage, the plan sentence is kept', () => {
+      for (const extra of [undefined, null, [], 'docs/a.md', { 0: 'a' }, ['', null, 3]]) {
+        expect(corrections([...approved, st('test', 'failed', { extraScope: extra }), deny()]), JSON.stringify(extra)).toEqual([PLAN]);
+      }
+      for (const output of [null, 'x', ['docs/a.md']]) expect(corrections([...approved, st('test', 'failed', output), deny()])).toEqual([PLAN]);
+      expect(corrections([...approved, st('review', 'failed', { extraScope: ['docs/a.md'] }), deny()])).toEqual([PLAN]);
+      // A request that was already answered, or came before a new plan, is not what this question asked.
+      expect(corrections([...approved, asks(), st('approve-plan'), deny()])).toEqual([PLAN]);
+      expect(corrections([...approved, asks(), st('plan'), deny()])).toEqual([PLAN]);
+    });
+
+    it('no name or text from the record enters the sentence, so two jobs share one lesson', () => {
+      const refused = (file: string, by: string) => lessonsFor([...approved, asks('passed', [file]), st('approve-plan', 'failed', { deniedBy: by, result: HOSTILE })], empty());
+      expect(refused(HOSTILE, HOSTILE)).toEqual([{ type: 'correction', text: FILES }]);
+      expect(refused('docs/b.md', 'channel-cli')).toEqual(refused(HOSTILE, HOSTILE));
+    });
+  });
+
   it('a revert offered by Eyes names the stage that failed before it', () => {
     expect(lessonsFor([st('merge'), st('deploy'), st('live', 'failed'), st('approve-revert', 'running')], empty())).toEqual([
       { type: 'fact', text: 'Eyes offered a revert after the live stage failed.' },

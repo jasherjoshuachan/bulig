@@ -273,7 +273,8 @@ with a reason that says so. HEAD is not read at all after the checks, so a HEAD 
 shallow, and unless `refs/heads/<branch>` is the reviewed commit (a stage that committed on the branch and detached HEAD at a clean commit
 is refused there). The push names the commit itself (`<reviewed sha>:refs/heads/<branch>`) with `push.followTags` off, so what leaves
 is the reviewed commit and its ancestry, and the door reads every object that push sends, and no tag. Every kernel git call also ignores replace refs (`core.useReplaceRefs=false` in `HARDENING`), because
-`refs/replace/*` is shared by every worktree of a repository, so a stage in any job can write one. The revert PR takes its base the same
+`refs/replace/*` is shared by every worktree of a repository, so a stage in any job can write one. For the same reason it ignores
+`info/grafts` (`GIT_GRAFT_FILE=/dev/null`) and the commit-graph cache (`core.commitGraph=false`): both can name false parents for a commit. The revert PR takes its base the same
 way (`ls-remote` of the qualified branch, the id used for the ancestry check and for the new branch), reads the real objects, screens
 the revert commit with the same object walk against that base id before it pushes, and pushes the commit it just read from a branch that
 must be at it, with `push.followTags` off. The commit door reads the commit it is about to extend by id too. What still uses a short name, because it is not a screen:

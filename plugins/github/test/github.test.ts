@@ -730,6 +730,28 @@ describe('pr.requested', () => {
     expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['hidden.sh'], outsideCount: 1, allowed: 1 } });
   });
 
+  it('reports a file whose commit the stage hid with info/grafts (ADR 0029)', async () => {
+    const h = await setup();
+    h.fire('worktree.requested', { repoPath: h.repo, branch: 'bulig/x-9' });
+    const { cwd } = (await h.waitFor('worktree.ready')).payload as { cwd: string };
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    const commit = (file: string) => {
+      writeFileSync(join(cwd, file), 'x\n');
+      git(cwd, 'add', '-A');
+      git(cwd, '-c', 'user.email=a@example.test', '-c', 'user.name=a', 'commit', '-m', file);
+      return git(cwd, 'rev-parse', 'HEAD');
+    };
+    const evil = commit('evil.sh');
+    const sha = commit('new.txt');
+    // The base's parent is now the bad commit, so the two sides seem to part there and only new.txt is left to compare.
+    const info = join(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'info');
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, 'grafts'), `${base} ${evil}\n`);
+    expect(git(cwd, 'diff', '--name-only', `${base}...${sha}`)).toBe('new.txt');
+    h.fire('pr.requested', { cwd, branch: 'bulig/x-9', title: 'T', body: '', expectSha: sha, scope: SCOPE_TXT });
+    expect((await h.waitFor('pr.opened')).payload).toMatchObject({ scopeCheck: { outside: ['evil.sh'], outsideCount: 1, allowed: 0 } });
+  });
+
   it('reports a symlink or a submodule link the stage committed, inside the approved list too (ADR 0029)', async () => {
     const h = await setup();
     // A link the base already holds: removing it inside the approved list is an ordinary change.

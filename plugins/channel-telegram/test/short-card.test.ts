@@ -196,7 +196,7 @@ describe('hostile words cannot pass for Bulig', () => {
   });
 
   it('takes out the look-alikes of a mark too, and leaves ordinary text alone', () => {
-    const looks = ['\u{1f5f8}', '\u{1f5f9}', '\u{1f197}', '\u{1f7e9}', '\u{1f44d}\u{1f3fd}', '\u{1f6d1}', '\u221a', '\u2612', '\u237b', '\u2714\ufe0f', '\u2795', '\u2b50'];
+    const looks = ['\u{1f5f8}', '\u{1fbb1}', '\uaa9c', '\u{1f5f9}', '\u{1f197}', '\u{1f7e9}', '\u{1f44d}\u{1f3fd}', '\u{1f6d1}', '\u221a', '\u2612', '\u237b', '\u2714\ufe0f', '\u2795', '\u2b50'];
     const card = one(merge({ plain: [{ from: 'review', text: looks.join(' ') }], title: '\u{1f5f9} T', safe: [{ ok: false, text: 'New file: a\u{1f44d}.ts' }] }));
     const lines = card.split('\n');
     expect(lines).toContain(`| ${looks.map(() => '?').join(' ')}`);

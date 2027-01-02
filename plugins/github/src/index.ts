@@ -777,6 +777,9 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
         try {
           // The worktree is not looked at: a link in the PR shows by its mode below, and is named there rather than ending the report.
           const rules = readScopeRules(payload, undefined);
+          // A shallow file ends the history where it says, which can move the point the two sides are compared from.
+          const shallow = await runGit(pin, ['rev-parse', '--is-shallow-repository']);
+          if (shallow.code !== 0 || shallow.stdout.trim() !== 'false') return undefined;
           const diff = await runGit(pin, ['diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', `${base}...${reviewed}`, '--']);
           if (diff.code !== 0) return undefined;
           const matches = (path: string, list: string[]) => isRepoPath(path) && matchesScope(path, list);

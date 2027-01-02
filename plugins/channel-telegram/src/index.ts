@@ -227,7 +227,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
-  'Details under a card shows the whole of it.',
+  'Details under a card shows the technical text.',
 ].join('\n');
 
 /**

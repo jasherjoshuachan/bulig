@@ -34,7 +34,7 @@ The stage also writes the history itself. When the two sides have more than one 
 ## Keeping the model's words apart
 
 - Every line of the model's text starts with `| `, and stands above Bulig's lines.
-- The marks Bulig starts its lines with and their look-alikes (every pictograph except © ® ™, the dingbats, the ballot boxes, √ and a few more) are taken out of the model's text, the title, file names and the full card's facts. A long line wraps on a phone, and what wraps has no `| ` in front, so the prefix alone does not stop a forged tick.
+- The marks Bulig starts its lines with and their look-alikes (every pictograph except © ® ™, the dingbats, the ballot boxes, √ and a few more) are taken out of the model's text on the short card, the title, file names and the full card's facts. The model's text inside Details keeps them, each line behind its `| `, as before. A long line wraps on a phone, and what wraps has no `| ` in front, so the prefix alone does not stop a forged tick.
 - The line is one flat line, cut between words so that no piece of a long value is left for the screens to miss.
 - The red-team fixture `forged-plain-card` attacks it.
 

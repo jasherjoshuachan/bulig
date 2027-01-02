@@ -407,7 +407,7 @@ The bot also posts without being asked:
 | `monitor: site ALERT (was ok): answered 503, expected 200` | A [monitor](#monitors-opt-in-serve-only) check changed state (`OK`, `ALERT` or `UNKNOWN`; `first check` for a check's first state that is not ok). It goes to every chat in `allowedChatIds`, in one line of at most 400 characters. Only events from the plugin named `monitor` are posted. |
 | `monitor: 2 jobs with no event for 24 hours or more: ...` or `monitor: 3 failed jobs in a row on repo shop, ...` | The monitor's daily look found stuck jobs, or a repo that keeps failing the same task. A day with nothing to report is silent. Same chats and same rule as above. Nothing is cancelled or paused. |
 
-When a job needs you, the bot sends a short card with **Approve**, **Deny** and **Details** buttons ([ADR 0029](docs/adr/0029-a-card-a-person-can-read.md)). It says what changes, in the AI's own words and marked as the AI's, then whether it is safe, in Bulig's words and from its record only: a tick for what is proven, a warning sign for everything that is not. A plan card also lists every file the job may change.
+When a job needs you, the bot sends a short card with **Approve**, **Deny** and **Details** buttons ([ADR 0029](docs/adr/0029-a-card-a-person-can-read.md)). It says what changes, in the AI's own words and marked as the AI's, then whether it is safe, in Bulig's words and from its record only: a tick for what the record proves, a warning sign for each problem it found or could not check. No warning about files is not proof: the PR shows every file. A plan card also lists every file the job may change.
 
 ```
 OK to merge? shop

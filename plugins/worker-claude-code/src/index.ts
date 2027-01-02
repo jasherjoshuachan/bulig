@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { open, opendir, type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { inspect } from 'node:util';
 import { definePlugin, type BuligEvent } from '@bulig/plugin-sdk';
 import { clipText, noFileMentions } from '@bulig/text';
 import { MIN_SECRET_CHARS, blankSecrets, blankTokens, refusalError, screenLine } from '@bulig/secret-scan';
@@ -35,6 +36,7 @@ export interface StageRequest {
 
 export interface WorkerConfig {
   claudeBin?: string;
+  /** How long a stage may run, in ms, from 1 to 86400000 (a day). Past it the run is stopped and the stage fails. Default 1200000 (20 minutes). */
   timeoutMs?: number;
   /** Extra flags added to every run. A --setting-sources here keeps only `user`: a repository's own files are never loaded (ADR 0017 step 9). */
   extraArgs?: string[];
@@ -49,7 +51,7 @@ export interface WorkerConfig {
    * an entry that names one is dropped.
    */
   allowDomains?: string[];
-  /** On stop, how long a run gets after SIGTERM before it is killed with SIGKILL, in ms. Default 10000. */
+  /** On stop, how long a run gets after SIGTERM before it is killed with SIGKILL, in ms, from 0 to 3600000 (an hour). Default 10000. */
   stopGraceMs?: number;
   /**
    * Where stages come from. "direct" (the default) runs every stage.requested, as always. "gateway" is set by the CLI when worker-gateway
@@ -64,7 +66,7 @@ export interface WorkerConfig {
    * Set false to leave installing to the stage.
    */
   installPackages?: boolean;
-  /** How long that install may take, in ms. Past it the install is stopped, a warning is logged, and the stage runs anyway. Default 300000 (5 minutes). */
+  /** How long that install may take, in ms, from 1 to 86400000 (a day). Past it the install is stopped, a warning is logged, and the stage runs anyway. Default 300000 (5 minutes). */
   installTimeoutMs?: number;
   /**
    * Canary values this worker planted (ADR 0017 point 5): screened for like the login and the passEnv values, and reported as `canary`.
@@ -1962,6 +1964,34 @@ export function screenedPayload(type: 'stage.completed' | 'stage.failed', stage:
 }
 
 /**
+ * The timing settings: the least, the most and the default of each. The upper limits keep every timer, what is added to it included
+ * (RUN_TOKEN_MARGIN_MS, the last wait in stop()), below the 2^31 - 1 ms Node can wait: a longer timer fires at once.
+ */
+const TIMINGS = {
+  timeoutMs: [1, 86_400_000, DEFAULT_TIMEOUT_MS],
+  stopGraceMs: [0, 3_600_000, STOP_GRACE_MS],
+  installTimeoutMs: [1, 86_400_000, DEFAULT_INSTALL_TIMEOUT_MS],
+} as const;
+type Timing = keyof typeof TIMINGS;
+
+/**
+ * Every timing setting, checked. Only a setting that is left out gets its default; anything but a whole number in range is refused by
+ * name. Exported so `bulig worker`, which reads the same config, refuses the same values.
+ */
+export function readTimings(cfg: Readonly<Record<string, unknown>>): Record<Timing, number> {
+  const read = (key: Timing): number => {
+    const [min, max, byDefault] = TIMINGS[key];
+    const v = cfg[key];
+    if (v === undefined) return byDefault;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max) return v;
+    // inspect for the rest: JSON shows NaN and Infinity as null.
+    const shown = typeof v === 'string' ? JSON.stringify(v) : inspect(v, { depth: 0, breakLength: Infinity });
+    throw new Error(`worker-claude-code: ${key} must be a whole number from ${min} to ${max}, not ${clipText(shown, 100)}`);
+  };
+  return { timeoutMs: read('timeoutMs'), stopGraceMs: read('stopGraceMs'), installTimeoutMs: read('installTimeoutMs') };
+}
+
+/**
  * A worker. Each one tracks its own Claude processes, so stop() ends exactly those and nothing else.
  * The default export is one shared instance for normal use.
  */
@@ -1996,11 +2026,12 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
       ctx.require('claude.run');
       ctx.require('fs.worktree');
       const cfg = ctx.config as WorkerConfig;
+      // First, so a refused start leaves this instance as it was.
+      const { timeoutMs, stopGraceMs, installTimeoutMs } = readTimings(ctx.config);
       const dropped = droppedSourcesWarning(cfg.extraArgs);
       if (dropped) ctx.log.warn(`worker-claude-code: ${dropped}`);
       const bin = cfg.claudeBin ?? 'claude';
-      const timeoutMs = cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-      graceMs = cfg.stopGraceMs ?? STOP_GRACE_MS;
+      graceMs = stopGraceMs;
       stopping = false;
 
       // A job that was cancelled or failed must not keep a Claude running in its worktree: the worktree is removed
@@ -2095,7 +2126,7 @@ export function createWorker(deps: { installRunner?: InstallRunner; /** The scre
             const installed = await installPackages(req.cwd, {
               pin,
               enabled: cfg.installPackages,
-              timeoutMs: cfg.installTimeoutMs,
+              timeoutMs: installTimeoutMs,
               allowDomains: cfg.allowDomains,
               runner: deps.installRunner,
               log: { info: (line) => ctx.log.info(line), warn: (line) => ctx.log.warn(line) },

@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, w
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CANARY_MARKER } from '@bulig/secret-scan';
+import { readTimings } from '@bulig/worker-claude-code';
 import { startRemoteWorker } from '@bulig/worker-gateway/client';
 import { ConfigError, canariesOf, credentialCanaries, loadConfig } from './config.ts';
 import type { Io } from './commands.ts';
@@ -141,6 +142,14 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
   } catch (err) {
     if (!(err instanceof ConfigError && err.message.startsWith('No config found'))) throw err;
   }
+  // The check the in-process worker makes at start, before anything is written. The shared config is refused as a whole, so a bad
+  // stopGraceMs stops this worker too, although only the in-process one uses it.
+  let timings: ReturnType<typeof readTimings>;
+  try {
+    timings = readTimings(claude);
+  } catch (err) {
+    throw new ConfigError((err as Error).message);
+  }
   const strs = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : undefined);
 
   // The same rule `bulig serve` applies: a bad list or a canary under the screen's floor stops the start, naming the place and never the value.
@@ -166,12 +175,12 @@ export async function cmdWorker(args: string[], io: Io): Promise<number> {
     maxPatchBytes: maxPatch,
     allowHttpHosts: values['allow-http-host'],
     claudeBin: values['claude-bin'] ?? (typeof claude.claudeBin === 'string' ? claude.claudeBin : undefined),
-    timeoutMs: typeof claude.timeoutMs === 'number' ? claude.timeoutMs : undefined,
+    timeoutMs: timings.timeoutMs,
     extraArgs: strs(claude.extraArgs),
     passEnv,
     allowDomains: strs(claude.allowDomains),
     installPackages: typeof claude.installPackages === 'boolean' ? claude.installPackages : undefined,
-    installTimeoutMs: typeof claude.installTimeoutMs === 'number' ? claude.installTimeoutMs : undefined,
+    installTimeoutMs: timings.installTimeoutMs,
     canaries,
     env: io.env as NodeJS.ProcessEnv | undefined,
     log: (line) => io.err(`bulig worker: ${line}`),

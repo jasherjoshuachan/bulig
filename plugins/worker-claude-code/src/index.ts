@@ -285,9 +285,12 @@ export function hardenEnv(env: NodeJS.ProcessEnv, ghConfigDir: string): NodeJS.P
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_GRAFT_FILE: '/dev/null',
     // Same as `git -c credential.helper=`: an empty value clears every helper set at any other level.
-    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: 'credential.helper',
     GIT_CONFIG_VALUE_0: '',
+    // Or git prints a hint about the empty grafts file above, into the output of every script and test a stage runs.
+    GIT_CONFIG_KEY_1: 'advice.graftFileDeprecated',
+    GIT_CONFIG_VALUE_1: 'false',
   };
 }
 

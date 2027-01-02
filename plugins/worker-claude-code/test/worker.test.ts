@@ -45,7 +45,7 @@ import worker, {
   MAX_PACKAGE_JSON_BYTES,
   run,
 } from '../src/index.ts';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 
@@ -826,8 +826,30 @@ describe('hardenEnv (layer 2)', () => {
     expect(env).toMatchObject({ GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/bin/false' });
   });
   it('clears the credential helper the way git -c credential.helper= does', () => {
-    expect(env).toMatchObject({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' });
+    expect(env).toMatchObject({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' });
     expect('GIT_CONFIG_VALUE_0' in env).toBe(true); // empty, not missing: missing would leave the helper alone
+  });
+  it('makes real git read the real commits, past a replace ref and a graft, and say nothing extra', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bulig-harden-'));
+    try {
+      const run = (...args: string[]) => {
+        const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: dir, encoding: 'utf8', env: hardenEnv(buildEnv(process.env), dir) });
+        expect([args, r.status, r.stderr]).toEqual([args, 0, '']);
+        return r.stdout.trim();
+      };
+      run('init', '-q', '-b', 'main');
+      run('commit', '-q', '--allow-empty', '-m', 'one');
+      writeFileSync(join(dir, 'a.txt'), 'x\n');
+      run('add', 'a.txt');
+      run('commit', '-q', '-m', 'two');
+      run('update-ref', `refs/replace/${run('rev-parse', 'HEAD~1')}`, 'HEAD');
+      mkdirSync(join(dir, '.git', 'info'), { recursive: true });
+      writeFileSync(join(dir, '.git', 'info', 'grafts'), `${run('rev-parse', 'HEAD')}\n`);
+      expect(run('log', '--format=%s')).toBe('two\none');
+      expect(run('diff', '--name-only', 'HEAD~1', 'HEAD')).toBe('a.txt');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('drops the ssh agent and any other git or gh setting that came in', () => {
     expect(env).not.toHaveProperty('SSH_AUTH_SOCK');
@@ -1436,7 +1458,7 @@ describe('worker-claude-code plugin', () => {
         expect((env as unknown as { __GH_DIR_ENTRIES: string[] }).__GH_DIR_ENTRIES).toEqual([]); // and it was empty while the child ran
         expect(env).toMatchObject({
           GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/bin/false',
-          GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',
+          GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',
         });
         expect(env).not.toHaveProperty('SSH_AUTH_SOCK'); // even passEnv cannot bring it back
         expect(env.HOME).toBe(saved.HOME);

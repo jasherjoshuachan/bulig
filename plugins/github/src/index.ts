@@ -36,7 +36,7 @@ export interface GithubConfig {
   allowNoChecks?: boolean;
   /** Base branch for new PRs. Default is the repo's default branch. */
   baseBranch?: string;
-  /** How many times to try a push or a PR call that fails in a way that looks temporary, 1 to 10. Default 3. A commit reads the base branch with four more. */
+  /** How many times to try a push or a PR call that fails in a way that looks temporary, 1 to 10. Default 3. A commit tries to read the base branch at least 7 times. */
   tries?: number;
   /** Wait before the second try, in ms, 0 to 600000. It doubles each time. Default 2000. */
   retryDelayMs?: number;
@@ -621,10 +621,10 @@ export function createGithub(deps: { screen?: ScreenFn } = {}): Plugin {
 
       /**
        * The base branch tip the reviewer's diff is measured against. With an origin it comes from the remote itself (see remoteBase), so
-       * a name a stage wrote does not move it. The read gets more tries than other calls, about two minutes of them by default: a job
+       * a name a stage wrote does not move it. The read gets at least 7 tries, about two minutes of them by default: a job
        * that fails here loses work that was paid for. Without an origin there is no PR, and the local base branch is used by name.
        */
-      const baseTip = async (pin: GitPin): Promise<string | undefined> => ((await hasOrigin(pin)) ? remoteBase(pin, tries + 4) : resolveBase(pin, false));
+      const baseTip = async (pin: GitPin): Promise<string | undefined> => ((await hasOrigin(pin)) ? remoteBase(pin, Math.max(tries, 7)) : resolveBase(pin, false));
 
       // Where the commit `rev` left the base branch. The reviewer diffs against it, so a history with more than one such commit is refused:
       // a diff from one of them can leave a change out.

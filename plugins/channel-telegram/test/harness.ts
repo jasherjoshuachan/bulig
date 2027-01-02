@@ -107,7 +107,7 @@ export async function boot(
   const warnings: string[] = [];
   const errors: string[] = [];
   const dbPath = opts.dbPath ?? join(tempDir(), 'bulig.sqlite');
-  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }), ...(opts.cancelWaitMs !== undefined && { cancelWaitMs: opts.cancelWaitMs }), ...(opts.screen !== undefined && { screen: opts.screen }) });
+  const plugin = createTelegramChannel({ ...(opts.fetch && { fetch: opts.fetch }), sleep: opts.sleep ?? (async () => {}), ...(opts.now && { now: opts.now }), ...(opts.memoryWaitMs !== undefined && { memoryWaitMs: opts.memoryWaitMs }), ...(opts.cancelWaitMs !== undefined && { cancelWaitMs: opts.cancelWaitMs }), ...(opts.reasonWaitMs !== undefined && { reasonWaitMs: opts.reasonWaitMs }), ...(opts.screen !== undefined && { screen: opts.screen }) });
   const kernel = createKernel({
     dbPath,
     ...(opts.storeRetryMs !== undefined && { storeRetryMs: opts.storeRetryMs }),

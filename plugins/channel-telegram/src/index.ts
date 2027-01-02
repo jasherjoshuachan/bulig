@@ -5,16 +5,18 @@ import { homedir } from 'node:os';
 import { definePlugin, type BuligEvent, type Job, type Plugin, type PluginContext, type Stage } from '@bulig/plugin-sdk';
 import { TelegramApi, TelegramError, defaultSleep, type FetchLike, type Sleep } from './api.ts';
 import { MIN_SCREEN_CHARS, UNCHECKED_TEXT, blankOutput, canaryKindsIn, mapStrings, type BlankOptions, type BlankResult } from '@bulig/secret-scan';
-import { clipText, isBlank, isDraftTitle, parseVerdict } from '@bulig/text';
-import { buildCard, buildPost, buildShortCard, chunkLines } from './card.ts';
+import { clipText, isBlank, isDraftTitle } from '@bulig/text';
+import { buildCard, buildPost, buildShortCard, chunkLines, plainLine } from './card.ts';
 
 export { chunkLines };
 import type { Server } from 'node:net';
 import { startControlSocket, stopControlSocket, type ControlReply, type ControlRequest } from './control.ts';
+import { progressText } from './progress.ts';
 import { MONITOR_EVENT, MONITOR_PLUGIN, MONITOR_REPORTS, monitorLine, monitorReportLine } from './monitor.ts';
 
 export { TelegramApi, TelegramError } from './api.ts';
 export { sendControl, type ControlReply, type ControlRequest } from './control.ts';
+export { progressText, type ProgressInput } from './progress.ts';
 export { monitorLine, monitorReportLine, MAX_MONITOR_DETAIL, MAX_MONITOR_TEXT } from './monitor.ts';
 
 /** The credential value that means "no token was installed" (the unit's SetCredential= default). */
@@ -70,6 +72,17 @@ interface CardRecord {
 }
 const cardKey = (jobId: string) => `card:${jobId}`;
 
+/**
+ * The message that follows a job (ADR 0030): its id in each chat, whether it already says how the job ended, and whether a failure of the
+ * job has been told in a message with a sound. Under progress:<jobId>.
+ */
+interface ProgressRecord {
+  messages: Record<string, number>;
+  ended: boolean;
+  told?: boolean;
+}
+const progressKey = (jobId: string) => `progress:${jobId}`;
+
 export interface TelegramChannelOptions {
   fetch?: FetchLike;
   sleep?: Sleep;
@@ -79,6 +92,8 @@ export interface TelegramChannelOptions {
   memoryWaitMs?: number;
   /** How long /cancel waits for the job to end before saying it is still open. Default 10000. */
   cancelWaitMs?: number;
+  /** How long a failed job may go without its reason before the channel tells it from the record. Default 30000: longer than a write of that reason is retried. */
+  reasonWaitMs?: number;
   /**
    * The screen run on every outgoing message (ADR 0017 point 5): a function to use in place of `blankOutput`'s (one that throws), or
    * `false` for none. For tests and the red-team control only, never read from config.
@@ -185,6 +200,9 @@ const SUBSCRIPTIONS = [
   'pipeline.failed',
 ];
 
+/** What else moves a job's progress message: the next step has begun. Apart from the list above, whose order must not change. */
+const STEP_BEGINS = ['worktree.requested', 'stage.requested', 'sync.requested', 'pr.requested', 'checks.requested', 'merge.requested', 'deploy.requested', 'live.requested', 'revert.requested', 'worktree.reset.requested'];
+
 /** A plugin's own text for the chat (ADR 0021). Emitting it needs the capability channel.post; the kernel checks that. */
 const POST_EVENT = 'channel.post.requested';
 
@@ -200,7 +218,6 @@ const bullets = (list: unknown, max: number): string[] => {
   return lines;
 };
 const clip = (s: string) => (s.length > MAX_TEXT ? `${clipText(s, MAX_TEXT - 20)}\n[cut]` : s);
-const usd = (n: unknown) => (typeof n === 'number' ? ` ($${n.toFixed(2)})` : '');
 const human = (status: string) => status.replace('_', ' ');
 const expandHome = (p: string) => (p === '~' ? homedir() : p.startsWith('~/') ? `${homedir()}/${p.slice(2)}` : p);
 
@@ -227,6 +244,7 @@ const HELP = [
   '/help                 this text',
   '',
   'Plan, merge and revert approvals arrive here with Approve and Deny buttons. Denying a revert keeps the change.',
+  'Each job has one silent message here that keeps itself up to date. A new message about a job comes only when it failed or needs you.',
   'Details under a card shows the technical text.',
 ].join('\n');
 
@@ -361,54 +379,19 @@ export function eyesOutcome(stages: Stage[]): string | undefined {
   return `After the merge: ${parts.join(', ')}.`;
 }
 
-/** The one line to show for a progress event. Undefined means say nothing. */
-export function progressLine(e: BuligEvent): string | undefined {
+/**
+ * The message an event gets of its own, with a sound: a failure, or something the person has to do. Undefined for everything else, which
+ * shows on the job's progress message (ADR 0030). A failed stage or merge is not here: the job fails with the same reason right after it.
+ */
+export function newsLine(e: BuligEvent): string | undefined {
   const p = (e.payload ?? {}) as Record<string, unknown>;
   const tag = `[${short(e.jobId)}]`;
   switch (e.type) {
-    case 'stage.completed': {
-      const verdict = ['test', 'review'].includes(String(p.stage))
-        ? parseVerdict(String(p.result ?? ''))
-        : undefined;
-      return `${tag} ${one(p.stage)} finished${verdict ? `: ${verdict}` : ''}${usd(p.costUsd)}`;
-    }
-    case 'stage.checked': {
-      // A gate (gate-evidence) found a claim with no tool-use record behind it. Say nothing when everything was backed.
-      const unverified = bullets(p.unverified, 5);
-      return unverified.length ? `${tag} ${one(p.stage)} has claims with no evidence:\n${unverified.join('\n')}\n${one(p.evidenceSummary, 200)}` : undefined;
-    }
-    case 'stage.screened': {
-      // gate-promise found a promise of later work with no live job id behind it. Say nothing when there is none.
-      const promises = bullets(p.promises, 5);
-      return promises.length ? `${tag} ${one(p.stage)} promises later work with no job id:\n${promises.join('\n')}` : undefined;
-    }
-    case 'stage.failed':
-      return `${tag} ${one(p.stage)} FAILED: ${one(p.error, 300)}`;
-    case 'worktree.failed':
-      return `${tag} could not set up a worktree: ${one(p.error, 300)}`;
-    case 'pr.opened':
-      return `${tag} PR opened${p.draft === true ? ', NOT ready to merge' : ''}: ${one(p.url)}`;
-    case 'pr.failed':
-      return `${tag} PR failed: ${one(p.error, 300)}`;
-    case 'pr.merged':
-      return `${tag} PR merged${p.number !== undefined ? ` (#${one(p.number)})` : ''}`;
     case 'merge.refused':
       return `${tag} merge refused: ${one(p.reason, 300)}`;
-    case 'merge.failed':
-      // The reason says what to do. Failing checks come with their names (already in the reason) and links when GitHub gave them.
-      return `${tag} merge failed: ${one(p.reason, 400)}${checkLinks(p.checks)}`;
     // Eyes (ADR 0015): what happened after the merge.
-    case 'deploy.done': {
-      const sha = String(p.sha ?? '').slice(0, 7);
-      const via = p.via === 'later' ? ` (in a later deploy, ${String(p.deployedSha ?? '').slice(0, 7)})` : '';
-      return `${tag} deployed: ${sha} is live${via}${safeLink(p.environmentUrl) ? ` ${String(p.environmentUrl)}` : ''}`;
-    }
     case 'deploy.failed':
       return p.kind === 'failed' ? `${tag} deploy FAILED: ${one(p.reason, 300)}` : `${tag} deploy not confirmed (${one(p.kind, 20)}): ${one(p.reason, 300)}`;
-    case 'live.passed': {
-      const n = Array.isArray(p.results) ? p.results.length : 0;
-      return `${tag} live check passed (${n} URL${n === 1 ? '' : 's'})`;
-    }
     case 'live.failed':
       return p.kind === 'failing' ? `${tag} live check FAILED: ${one(p.reason, 400)}` : `${tag} live check could not run: ${one(p.reason, 300)}`;
     case 'revert.opened':
@@ -418,16 +401,12 @@ export function progressLine(e: BuligEvent): string | undefined {
       return `${tag} revert PR not opened: ${one(p.error, 400)}${files.length ? `\nConflicting files (revert by hand):\n${files.join('\n')}` : ''}`;
     }
     case 'pipeline.failed': {
-      // A failed merge already said why, in its own message. Only the status line follows.
-      if (/^merge failed:/i.test(String(p.reason ?? ''))) return undefined;
       const files = bullets(p.outOfScope, MAX_FILE_LINES);
-      // Checks that kept failing on the PR come with their links too.
+      // The reason says what to do. Checks that failed come with their names (already in the reason) and links when GitHub gave them.
       const unfinished = typeof p.unfinished === 'string' && p.unfinished ? `\nThe work so far, NOT ready to merge: ${one(p.unfinished)}` : '';
       const facts = Array.isArray(p.facts) ? p.facts.slice(0, 20).filter((f): f is string => typeof f === 'string' && f !== '').map((f) => `\n${one(f, 300)}`).join('') : '';
-      return `${tag} job failed: ${one(p.reason, 300)}${unfinished}${facts}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
+      return `${tag} job failed: ${one(p.reason, 400)}${unfinished}${facts}${checkLinks(p.checks)}${files.length ? `\nFiles outside the approved scope:\n${files.join('\n')}` : ''}`;
     }
-    case 'job.status':
-      return ['done', 'failed', 'cancelled'].includes(String(p.to)) ? `${tag} job ${String(p.to)}` : undefined;
     default:
       return undefined;
   }
@@ -450,6 +429,9 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
   /** /remember and /forget waiting for the memory plugin's answer, by the ref they sent. Cleared on stop. */
   const memoryWaits = new Map<string, { chat: number; asked: 'add' | 'remove'; timer: ReturnType<typeof setTimeout> }>();
 
+  /** Failed jobs whose reason has not come yet. Cleared on stop. */
+  const reasonWaits = new Map<string, ReturnType<typeof setTimeout>>();
+
   return definePlugin({
     manifest: {
       name: 'channel-telegram',
@@ -457,7 +439,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
       sdk: '1',
       description: 'Run Bulig from Telegram: start jobs, watch progress, tap to approve.',
       provides: { commands: ['dev', 'status', 'history', 'cancel', 'retry', 'remember', 'forget', 'help'] },
-      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS],
+      subscribes: [...SUBSCRIPTIONS, ...MEMORY_REPLIES, MONITOR_EVENT, POST_EVENT, ...MONITOR_REPORTS, ...STEP_BEGINS],
       emits: ['approval.granted', 'approval.denied', 'cancel.requested', 'memory.add.requested', 'memory.remove.requested', 'output.screened'],
       needs: ['channel.send:telegram', 'approval.grant'],
     },
@@ -625,12 +607,19 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
 
       for (const pattern of SUBSCRIPTIONS) {
         ctx.on(pattern, (e) => {
-          if (e.type === 'kernel.started') return queueResend();
+          if (e.type === 'kernel.started') {
+            queueResend();
+            return later(() => catchUp());
+          }
+          refresh(e.jobId); // before the news, so the message above a card or a failure already says the same
           if (e.type === 'approval.requested') return askForApproval(e);
-          const line = progressLine({ ...e, payload: blankAll(e.payload, e.jobId) });
-          if (!line) return;
-          const ended = e.type === 'job.status' && (e.payload as { to?: string } | null)?.to === 'done' && e.jobId;
-          sayJob(e.jobId, ended ? async () => ((await endedAsDraft(ended)) ? `[${short(ended)}] draft finished: Bulig never merges a draft, so its PR is yours to merge` : line) : line);
+          const to = e.type === 'job.status' ? (e.payload as { to?: string } | null)?.to : undefined;
+          if (e.jobId && to === 'done') return sayIfDraft(e.jobId);
+          if (e.jobId && to === 'failed') return awaitReason(e.jobId);
+          if (e.jobId && (e.type === 'pr.merged' || e.type === 'merge.failed')) return sayIfCancelled(e.jobId, e.type === 'pr.merged', blankAll(e.payload, e.jobId));
+          const line = newsLine({ ...e, payload: blankAll(e.payload, e.jobId) });
+          if (e.jobId && line && e.type === 'pipeline.failed') return tellFailure(e.jobId, line);
+          if (line) sayJob(e.jobId, line);
         });
       }
 
@@ -665,6 +654,173 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
           if (line) say(allowed, line);
           else ctx.log.warn(`channel-telegram: a ${type} event had no summary, so it was not posted`);
         });
+      }
+
+      // Last, for the same reason. A step that begins moves the job's progress message on.
+      for (const type of STEP_BEGINS) ctx.on(type, (e) => refresh(e.jobId));
+
+      // ----- the message that follows a job (ADR 0030) -----
+
+      /** What each chat's message says now, by chat and message id. Lost on a restart: then Telegram says that nothing changed. */
+      const showing = new Map<string, string>();
+      const refreshing = new Set<string>();
+      /** Bring a job's progress message up to date. One at a time in the queue: it reads the record when it runs, so it covers every event before that. */
+      function refresh(jobId: string | undefined): void {
+        if (!jobId || refreshing.has(jobId)) return;
+        refreshing.add(jobId);
+        later(async () => {
+          refreshing.delete(jobId);
+          unsettled.add(jobId); // until it went well
+          await showProgress(jobId);
+        });
+      }
+
+      async function showProgress(jobId: string): Promise<void> {
+        const job = await ctx.jobs.get(jobId);
+        if (!job) return void unsettled.delete(jobId);
+        const stages = await ctx.jobs.stages(jobId);
+        const ended = ENDED.includes(job.status);
+        const merge = stages.findLastIndex((s) => s.name === 'merge');
+        const retryOf = await ctx.state.get<string>(`retry-of:${jobId}`);
+        const text = shown(
+          progressText({
+            jobShort: short(jobId),
+            status: job.status,
+            alias: aliasOf(job.repo),
+            title: blankText(job.title, jobId),
+            stages,
+            // Blanked before it is cut to a line. Only the stages it reads, since the others hold long texts.
+            eyes: ended && merge >= 0 ? eyesOutcome(blankAll(stages.slice(merge), jobId)) : undefined,
+            retryOf: retryOf && short(retryOf),
+          }),
+          jobId,
+        );
+        const before = await ctx.state.get<ProgressRecord>(progressKey(jobId));
+        const messages: Record<string, number> = { ...before?.messages };
+        let all = true;
+        for (const chat_id of await targets(jobId)) {
+          try {
+            messages[chat_id] = await putProgress(chat_id, messages[chat_id], text);
+          } catch (err) {
+            all = false;
+            ctx.log.warn(`channel-telegram: the progress message of job ${jobId} is not up to date: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        const record: ProgressRecord = { ...before, messages, ended: ended && all };
+        if (JSON.stringify(record) !== JSON.stringify(before)) await ctx.state.set(progressKey(jobId), record);
+        if (all && (job.status !== 'failed' || record.told)) unsettled.delete(jobId);
+      }
+
+      /** Edit the message, or send it when there is none to edit. It never makes a sound. Gives back the id of the message that now shows the text. */
+      async function putProgress(chat_id: number, message_id: number | undefined, text: string): Promise<number> {
+        if (message_id !== undefined) {
+          const key = `${chat_id}:${message_id}`;
+          if (showing.get(key) === text) return message_id;
+          try {
+            // One attempt: a card may be waiting behind it, and the next event or the timer tries again.
+            await api.call('editMessageText', { chat_id, message_id, text }, { maxAttempts: 1 });
+            showing.set(key, text);
+            return message_id;
+          } catch (err) {
+            if (!(err instanceof TelegramError) || err.code !== 400) throw err;
+            if (/not modified/i.test(err.message)) {
+              showing.set(key, text);
+              return message_id;
+            }
+            // The person deleted it, or Telegram will not edit it any more: a new one takes over.
+            if (!/message to edit not found|can't be edited|MESSAGE_ID_INVALID/i.test(err.message)) throw err;
+            showing.delete(key);
+          }
+        }
+        const sent = await api.call<{ message_id: number }>('sendMessage', { chat_id, text, disable_notification: true });
+        showing.set(`${chat_id}:${sent.message_id}`, text);
+        return sent.message_id;
+      }
+
+      /** Jobs whose message is not up to date, or whose failure has not been told, because Telegram or the store could not be reached. */
+      const unsettled = new Set<string>();
+      /**
+       * Finish what was lost: bring up to date each progress message that does not say how its job ended, and tell each failure that was
+       * not told. On start for every job with a progress message (one without is from before ADR 0030), then on the timer for `unsettled`.
+       */
+      async function catchUp(only?: string[]): Promise<void> {
+        for (const job of await ctx.jobs.list()) {
+          if (only && !only.includes(job.id)) continue;
+          const record = await ctx.state.get<ProgressRecord>(progressKey(job.id));
+          if (!record && !only) continue;
+          if (!record?.ended) refresh(job.id);
+          if (job.status === 'failed' && !record?.told) awaitReason(job.id);
+        }
+      }
+
+      /** A draft that ended at its PR leaves the person something to do, so that is said aloud. Any other good end is not. */
+      function sayIfDraft(jobId: string): void {
+        later(async () => {
+          if (await endedAsDraft(jobId)) sayJob(jobId, `[${short(jobId)}] draft finished: Bulig never merges a draft, so its PR is yours to merge`);
+        });
+      }
+
+      /** A merge that was already under way when the person cancelled the job: nothing else would say how it came out. */
+      function sayIfCancelled(jobId: string, merged: boolean, payload: unknown): void {
+        later(async () => {
+          if ((await ctx.jobs.get(jobId))?.status !== 'cancelled') return;
+          const p = (payload ?? {}) as Record<string, unknown>;
+          const what = merged ? `its PR${p.number !== undefined ? ` (#${one(p.number, 20)})` : ''} was merged all the same: the merge had already begun. The change is on the base branch` : `the merge that had already begun failed: ${one(p.reason, 400)}`;
+          sayJob(jobId, `[${short(jobId)}] the job was cancelled, but ${what}`);
+        });
+      }
+
+      /**
+       * A job is marked failed first, and the event with the reason follows. That event can be lost, and a pack's plugin may send none
+       * (ADR 0021). A failure is never silent, so when no reason comes it is told with what the record has.
+       */
+      function awaitReason(jobId: string): void {
+        if (failureLines.has(jobId)) return tellFailure(jobId);
+        if (reasonWaits.has(jobId)) return;
+        const timer = setTimeout(() => tellFailure(jobId), options.reasonWaitMs ?? 30_000);
+        timer.unref();
+        reasonWaits.set(jobId, timer);
+      }
+
+      /** The reason of each failure that has not been told yet. Lost on a restart: then the record has to do. */
+      const failureLines = new Map<string, string>();
+      /** Failures told in this run, for when the mark cannot be written: saving it is tried again, telling it is not. */
+      const toldNow = new Set<string>();
+      /** Tell a failure, with a sound, once. What makes it once is a mark on record, written after a chat has it, so a lost one is told later. */
+      function tellFailure(jobId: string, line?: string): void {
+        clearTimeout(reasonWaits.get(jobId));
+        reasonWaits.delete(jobId);
+        if (line) failureLines.set(jobId, line);
+        unsettled.add(jobId);
+        later(async () => {
+          const record = await ctx.state.get<ProgressRecord>(progressKey(jobId));
+          if (!record?.told) {
+            const text = shown(failureLines.get(jobId) ?? (await failureOnRecord(jobId)), jobId);
+            let reached = toldNow.has(jobId);
+            for (const chat_id of reached ? [] : await targets(jobId)) {
+              try {
+                await api.call('sendMessage', { chat_id, text });
+                reached = true;
+              } catch (err) {
+                ctx.log.warn(`channel-telegram: the failure of job ${jobId} did not reach a chat: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+            if (!reached) return;
+            toldNow.add(jobId);
+            await ctx.state.set(progressKey(jobId), { messages: {}, ended: false, ...record, told: true } satisfies ProgressRecord);
+          }
+          failureLines.delete(jobId);
+          toldNow.delete(jobId);
+          if (record?.ended) unsettled.delete(jobId);
+        });
+      }
+
+      /** Why a job failed, as far as its record says: the error of the last stage that failed. */
+      async function failureOnRecord(jobId: string): Promise<string> {
+        const last = (await ctx.jobs.stages(jobId).catch(() => [])).findLast((s) => s.status === 'failed');
+        const error = outOf(last).error;
+        const why = last && typeof error === 'string' && error ? `: ${plainLine(last.name, 64)} failed: ${one(blankText(error, jobId), 300)}` : ', and no reason was given';
+        return `[${short(jobId)}] job failed${why}. Send /history ${short(jobId)} to see where it stopped.`;
       }
 
       function askForApproval(e: BuligEvent): void {
@@ -784,6 +940,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         later(async () => {
           resendQueued = false;
           await resendCards();
+          if (unsettled.size) await catchUp([...unsettled]);
         });
       }
       const resendEvery = cfg.resendCardsEverySec ?? 60;
@@ -929,7 +1086,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
         try {
           const job = await createFor(chat, { repo, title, ...(body && { body }) });
           await ctx.state.set(`chat:${job.id}`, chat);
-          say([chat], `Job ${short(job.id)} started: ${blankText(title, job.id)}\nRepo ${alias}. Send /status ${short(job.id)} any time.`);
+          refresh(job.id); // the progress message is the answer
         } catch (err) {
           say([chat], `Could not start the job: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -1119,7 +1276,7 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
             throw err;
           }
           await linkRetry(job.id, old.id, chat);
-          say([chat], `Job ${short(job.id)} started from ${short(old.id)}: ${one(blankText(old.title, old.id), 200)}\nRepo ${aliasOf(old.repo)}. It will plan first and ask for your plan approval.`);
+          refresh(job.id); // the progress message is the answer, and names the job it retries
         } catch (err) {
           say([chat], `Could not start the job: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -1309,6 +1466,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Plu
     async stop() {
       for (const w of memoryWaits.values()) clearTimeout(w.timer);
       memoryWaits.clear();
+      for (const t of reasonWaits.values()) clearTimeout(t);
+      reasonWaits.clear();
       await stopControlSocket(controlServer, controlPath);
       controlServer = undefined;
       ac.abort();

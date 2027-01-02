@@ -16,9 +16,9 @@ async function failedStage(over: Record<string, unknown>, error: string, opts: P
   const fake = await startFake();
   const b = await boot(fake, over, opts);
   const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-  b.d.ctx.emit('stage.failed', { stage: 'build', error }, job.id);
-  await until(() => fake.texts(CHAT).some((t) => t.includes('FAILED')), 'the failure line');
-  const text = fake.texts(CHAT).find((t) => t.includes('FAILED'))!;
+  b.d.ctx.emit('pipeline.failed', { reason: error }, job.id);
+  await until(() => fake.texts(CHAT).some((t) => t.includes('job failed')), 'the failure line');
+  const text = fake.texts(CHAT).find((t) => t.includes('job failed'))!;
   return { fake, b, job, text, tag: `[${job.id.slice(0, 8)}]` };
 }
 
@@ -27,9 +27,9 @@ describe('the Telegram screen blanks what it holds', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-    b.d.ctx.emit('stage.failed', { stage: 'build', error: `the run printed ${fake.token} and stopped` }, job.id);
-    await until(() => fake.texts(CHAT).some((t) => t.includes('FAILED')), 'the failure line');
-    expect(fake.texts(CHAT).find((t) => t.includes('FAILED'))).toBe(`[${job.id.slice(0, 8)}] build FAILED: the run printed ${BLANK} and stopped`);
+    b.d.ctx.emit('pipeline.failed', { reason: `the run printed ${fake.token} and stopped` }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('job failed')), 'the failure line');
+    expect(fake.texts(CHAT).find((t) => t.includes('job failed'))).toBe(`[${job.id.slice(0, 8)}] job failed: the run printed ${BLANK} and stopped`);
     expect(JSON.stringify(fake.calls.filter((c) => c.method !== 'getUpdates'))).not.toContain(fake.token);
   });
 
@@ -44,11 +44,11 @@ describe('the Telegram screen blanks what it holds', () => {
     });
     const b = await boot(fake, { canaries: [CANARY] }, { extra: [collector] });
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-    b.d.ctx.emit('stage.failed', { stage: 'test', error: `printed ${fake.token}` }, job.id);
-    await until(() => fake.texts(CHAT).some((t) => t.includes('test FAILED')), 'the token line');
+    b.d.ctx.emit('merge.refused', { reason: `printed ${fake.token}` }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes(`[blanked]`)), 'the token line');
     expect(recorded).toEqual([]);
-    b.d.ctx.emit('stage.failed', { stage: 'build', error: `found ${CANARY} here` }, job.id);
-    await until(() => fake.texts(CHAT).some((t) => t.includes('build FAILED')), 'the canary line');
+    b.d.ctx.emit('pipeline.failed', { reason: `found ${CANARY} here` }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes(`found [blanked]`)), 'the canary line');
     await until(() => recorded.length > 0, 'the record');
     expect(recorded.map((e) => [e.source, e.jobId, e.payload])).toEqual([['channel-telegram', job.id, { screen: { blanked: true, kinds: ['canary'], fields: [] } }]]);
     // Another job's hit within the same ten minutes is in that job's own history too: here on its approval card.
@@ -60,31 +60,31 @@ describe('the Telegram screen blanks what it holds', () => {
 
   it('a canary from the config, with no marker in it', async () => {
     const r = await failedStage({ canaries: [CANARY] }, `found ${CANARY} in the env`);
-    expect(r.text).toBe(`${r.tag} build FAILED: found ${BLANK} in the env`);
+    expect(r.text).toBe(`${r.tag} job failed: found ${BLANK} in the env`);
   });
 
   it('the canary marker, with the whole value around it', async () => {
     const r = await failedStage({}, `leaked ${MARKED} here`);
-    expect(r.text).toBe(`${r.tag} build FAILED: leaked ${BLANK} here`);
+    expect(r.text).toBe(`${r.tag} job failed: leaked ${BLANK} here`);
   });
 
   it('a value written in base64 or hex', async () => {
     const fake = await startFake();
     const b = await boot(fake, { canaries: [CANARY] });
-    const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
     for (const [i, f] of [Buffer.from(`k=${CANARY}`).toString('base64'), Buffer.from(CANARY).toString('hex')].entries()) {
-      b.d.ctx.emit('stage.failed', { stage: `s${i}`, error: `see ${f} end` }, job.id);
+      const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' }); // one each: a job's failure is told once
+      b.d.ctx.emit('pipeline.failed', { reason: `see ${f} end` }, job.id);
     }
-    await until(() => fake.texts(CHAT).filter((t) => t.includes('FAILED')).length === 2, 'two failure lines');
-    for (const t of fake.texts(CHAT).filter((x) => x.includes('FAILED'))) expect(t).toMatch(/see \[blanked\] end$/);
+    await until(() => fake.texts(CHAT).filter((t) => t.includes('job failed')).length === 2, 'two failure lines');
+    for (const t of fake.texts(CHAT).filter((x) => x.includes('job failed'))) expect(t).toMatch(/see \[blanked\] end$/);
   });
 
   it('an approval card: the plan text and the scope are blanked, the buttons and every other line stay', async () => {
     const fake = await startFake();
     const b = await boot(fake, { canaries: [CANARY] });
     const w = await b.d.waitForApproval('plan', { summary: `PLAN\nUse key ${CANARY} for the test\nDo the thing`, scope: ['src/a.ts', `docs/${CANARY}.md`] });
-    await until(() => fake.of('sendMessage').some((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`)), 'the card');
-    const card = fake.of('sendMessage').find((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`))!;
+    await until(() => fake.sent().some((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`)), 'the card');
+    const card = fake.sent().find((c) => JSON.stringify(c.params.reply_markup ?? {}).includes(`:${w.id}:plan:`))!;
     const text = String(card.params.text);
     expect(text).toBe(
       [
@@ -107,14 +107,14 @@ describe('the Telegram screen blanks what it holds', () => {
 
   it('an unaffected message is sent byte for byte, and nothing is logged about it', async () => {
     const r = await failedStage({ canaries: [CANARY] }, 'tests failed: 3 of 40 (see packages/x/src/a.ts:12)');
-    expect(r.text).toBe(`${r.tag} build FAILED: tests failed: 3 of 40 (see packages/x/src/a.ts:12)`);
+    expect(r.text).toBe(`${r.tag} job failed: tests failed: 3 of 40 (see packages/x/src/a.ts:12)`);
     expect(r.b.warnings.filter((w) => /blanked|held back/.test(w))).toEqual([]);
   });
 
   it('does not run the shape rules: a hash or a JWT-shaped string in a message is left as written', async () => {
     const jwt = ['eyJhbGciOiJub25lIn0', 'eyJzdWIiOiJ4eXp6eSIsIm5hbWUiOiJBYmMifQ', 'c2lnbmF0dXJlMTIzNDU2'].join('.');
     const r = await failedStage({}, `lockfile sha512-${'A'.repeat(86)}== and ${jwt}`);
-    expect(r.text).toBe(`${r.tag} build FAILED: lockfile sha512-${'A'.repeat(86)}== and ${jwt}`);
+    expect(r.text).toBe(`${r.tag} job failed: lockfile sha512-${'A'.repeat(86)}== and ${jwt}`);
   });
 
   it('logs that it blanked something, and never what', async () => {
@@ -136,7 +136,7 @@ describe('the Telegram screen blanks what it holds', () => {
       },
     });
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-    b.d.ctx.emit('stage.failed', { stage: 'build', error: 'a perfectly ordinary failure' }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: 'a perfectly ordinary failure' }, job.id);
     await until(() => fake.texts(CHAT).includes(UNCHECKED_TEXT), 'the held-back notice');
     expect(fake.texts(CHAT).some((t) => t.includes('ordinary failure'))).toBe(false);
     expect(b.warnings.some((w) => w.includes('could not check an outgoing message'))).toBe(true);
@@ -173,9 +173,9 @@ describe('a cut to fit a line cannot leave a piece of a value', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 'A job' });
-    b.d.ctx.emit('stage.failed', { stage: 'build', error: padTo(290, fake.token) }, job.id);
-    await until(() => fake.texts(CHAT).some((t) => t.includes('FAILED')), 'the failure line');
-    const text = fake.texts(CHAT).find((t) => t.includes('FAILED'))!;
+    b.d.ctx.emit('pipeline.failed', { reason: padTo(290, fake.token) }, job.id);
+    await until(() => fake.texts(CHAT).some((t) => t.includes('job failed')), 'the failure line');
+    const text = fake.texts(CHAT).find((t) => t.includes('job failed'))!;
     expect(text).toContain(BLANK);
     expect(text).not.toContain(fake.token.slice(0, 8));
   });

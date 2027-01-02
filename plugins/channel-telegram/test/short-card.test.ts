@@ -238,8 +238,8 @@ describe('the short card as Telegram sends it', () => {
     const fake = await startFake();
     const b = await boot(fake, { repos: { site: '/r' } });
     const job = await b.d.waitForApproval('merge', payload);
-    await until(() => fake.of('sendMessage').length === 1, 'the card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'the card');
+    const sent = fake.sent()[0]!.params;
     expect(sent.text).toBe(['OK to merge? site', '"Fix the thing"', '', "WHAT CHANGED (the AI's words)", `| ${PLAIN}`, '', 'IS IT SAFE? (checked by Bulig)', '✅ GitHub checks passed (1)', `PR ${URL}`, `Job ${job.id.slice(0, 8)}`].join('\n'));
     const rows = buttonsOf(sent);
     expect(rows.map((r) => r.map((x) => x.text))).toEqual([['✅ Approve', '❌ Deny'], ['Details']]);
@@ -252,8 +252,8 @@ describe('the short card as Telegram sends it', () => {
     const fake = await startFake();
     const b = await boot(fake);
     await b.d.waitForApproval('merge', { summary: 'REVIEW\nok', url: URL, facts: ['Checks: 1 passed.'] });
-    await until(() => fake.of('sendMessage').length === 1, 'the card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'the card');
+    const sent = fake.sent()[0]!.params;
     expect(sent.text).toContain('approval needed: merge');
     expect(sent.text).toContain('Checks: 1 passed.');
     expect(buttonsOf(sent)).toHaveLength(1);
@@ -264,8 +264,8 @@ describe('the short card as Telegram sends it', () => {
     const canary = 'held-value-1234567890';
     const b = await boot(fake, { canaries: [canary] });
     await b.d.waitForApproval('merge', { plain: [{ from: 'review', text: `uses ${canary}` }], safe: [{ ok: false, text: `New file: ${canary}` }] });
-    await until(() => fake.of('sendMessage').length === 1, 'the card');
-    const text = String(fake.of('sendMessage')[0]!.params.text);
+    await until(() => fake.sent().length === 1, 'the card');
+    const text = String(fake.sent()[0]!.params.text);
     expect(text).not.toContain(canary);
     expect(text).toContain('| uses [blanked]');
     expect(text).toContain('⚠️ New file: [blanked]');
@@ -277,7 +277,7 @@ describe('the short card as Telegram sends it', () => {
     fake.fail('sendMessage', { kind: 'status', status: 400, body: { ok: false, error_code: 400, description: 'Bad Request' } });
     await b.d.waitForApproval('plan', { plain: [], safe: [], scope: Array.from({ length: 100 }, (_, i) => `src/${i}/${'d'.repeat(170)}.ts`) });
     await until(() => fake.texts().some((t) => /no buttons/.test(t)), 'the notice');
-    expect(fake.of('sendMessage').some((m) => m.params.reply_markup !== undefined)).toBe(false);
+    expect(fake.sent().some((m) => m.params.reply_markup !== undefined)).toBe(false);
   });
 });
 
@@ -286,8 +286,8 @@ describe('the Details button', () => {
     const fake = await startFake();
     const b = await boot(fake, { canaries: ['held-value-1234567890'] });
     const job = await b.d.waitForApproval('merge', { ...payload, ...over });
-    await until(() => fake.of('sendMessage').length === 1, 'the card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'the card');
+    const sent = fake.sent()[0]!.params;
     const press = (data = `dt:${job.id}:merge:${job.ref}`, from?: Record<string, string | number | boolean>) => fake.press(CHAT, sent.__id, sent.text, data, from);
     const answers = () => fake.of('answerCallbackQuery').map((c) => String(c.params.text));
     return { fake, b, job, sent, press, answers };
@@ -296,15 +296,15 @@ describe('the Details button', () => {
   it('sends the full card without buttons, and changes and emits nothing', async () => {
     const c = await card({ summary: 'REVIEW\nThe full review, with file names. held-value-1234567890' });
     c.press();
-    await until(() => c.fake.of('sendMessage').length === 2, 'the details');
-    const full = c.fake.of('sendMessage')[1]!.params;
+    await until(() => c.fake.sent().length === 2, 'the details');
+    const full = c.fake.sent()[1]!.params;
     expect(full.chat_id).toBe(CHAT);
     expect(full.reply_markup).toBeUndefined();
     expect(full.text).toContain(`[${c.job.id.slice(0, 8)}] approval needed: merge`);
     expect(full.text).toContain('| The full review, with file names. [blanked]');
     expect(full.text).toContain('Checks: 1 passed.');
     expect(c.answers()).toEqual(['Details below.']);
-    expect(c.fake.of('editMessageText')).toEqual([]);
+    expect(c.fake.edits()).toEqual([]);
     expect(c.fake.of('editMessageReplyMarkup')).toEqual([]);
     expect(c.b.d.seen).toEqual([]);
     expect((await c.b.d.ctx.jobs.get(c.job.id))!.status).toBe('awaiting_approval');
@@ -312,8 +312,8 @@ describe('the Details button', () => {
     c.press(`ap:${c.job.id}:merge:${c.job.ref}`);
     await until(() => c.b.d.seen.length === 1, 'the approval');
     expect(c.b.d.seen[0]!.type).toBe('approval.granted');
-    await until(() => c.fake.of('editMessageText').length === 1, 'the card to show the decision');
-    expect(String(c.fake.of('editMessageText')[0]!.params.text)).toContain('Approved by @jasher');
+    await until(() => c.fake.edits().length === 1, 'the card to show the decision');
+    expect(String(c.fake.edits()[0]!.params.text)).toContain('Approved by @jasher');
   });
 
   it('still answers after the approval, and never approves', async () => {
@@ -321,10 +321,10 @@ describe('the Details button', () => {
     c.press(`ap:${c.job.id}:merge:${c.job.ref}`);
     await until(() => c.b.d.seen.length === 1, 'the approval');
     c.press();
-    await until(() => c.fake.of('sendMessage').length === 2, 'the details');
-    await until(() => c.fake.of('editMessageText').length === 1, 'the card to show the decision');
+    await until(() => c.fake.sent().length === 2, 'the details');
+    await until(() => c.fake.edits().length === 1, 'the card to show the decision');
     expect(c.b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
-    expect(c.fake.of('editMessageText')).toHaveLength(1);
+    expect(c.fake.edits()).toHaveLength(1);
   });
 
   it('refuses a user not on the list, and a bot that is on it', async () => {
@@ -333,7 +333,7 @@ describe('the Details button', () => {
     c.press(undefined, { id: 111, is_bot: true });
     await until(() => c.answers().length === 2, 'two refusals');
     expect(c.answers()).toEqual(['You are not allowed to approve or deny.', 'You are not allowed to approve or deny.']);
-    expect(c.fake.of('sendMessage')).toHaveLength(1);
+    expect(c.fake.sent()).toHaveLength(1);
     expect(c.b.d.seen).toEqual([]);
   });
 
@@ -341,9 +341,9 @@ describe('the Details button', () => {
     const c = await card();
     c.fake.press(-5, c.sent.__id, 'x', `dt:${c.job.id}:merge:${c.job.ref}`);
     c.press(`dt:${c.job.id}:merge:${c.job.ref}`);
-    await until(() => c.fake.of('sendMessage').length === 2, 'the details, once');
+    await until(() => c.fake.sent().length === 2, 'the details, once');
     expect(c.answers()).toHaveLength(1);
-    expect(c.fake.of('sendMessage')[1]!.params.chat_id).toBe(CHAT);
+    expect(c.fake.sent()[1]!.params.chat_id).toBe(CHAT);
   });
 
   it('says the details are gone for another stage, another kind, no stage, and a job with no card', async () => {
@@ -351,15 +351,15 @@ describe('the Details button', () => {
     await c.b.d.ctx.jobs.finishStage(c.job.stageId, 'failed', { interrupted: true });
     const again = await c.b.d.ctx.jobs.startStage(c.job.id, 'approve-merge');
     c.b.d.ctx.emit('approval.requested', { jobId: c.job.id, kind: 'merge', stageId: again.id, ...payload }, c.job.id);
-    await until(() => c.fake.of('sendMessage').length === 2, 'the newer card');
+    await until(() => c.fake.sent().length === 2, 'the newer card');
     c.press();
     c.press(`dt:${c.job.id}:plan:${stageRef(again.id)}`);
     c.press(`dt:${c.job.id}:merge`);
     c.press(`dt:00000000-0000-0000-0000-000000000000:merge:${c.job.ref}`);
     await until(() => c.answers().length === 4, 'four answers');
     expect(new Set(c.answers())).toEqual(new Set(['The details are no longer kept.']));
-    expect(c.fake.of('sendMessage')).toHaveLength(2);
-    expect(c.fake.of('editMessageText')).toEqual([]);
+    expect(c.fake.sent()).toHaveLength(2);
+    expect(c.fake.edits()).toEqual([]);
     expect(c.b.d.seen).toEqual([]);
   });
 });

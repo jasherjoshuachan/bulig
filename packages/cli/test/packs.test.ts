@@ -277,7 +277,7 @@ describe('serve with a pack', () => {
     };
     await until(async () => (await typesOf(w.app)).includes('worktree.requested'), 'the dev job');
     w.fake.say(50, '/cancel', 7);
-    await until(() => w.fake.texts(50).some((t) => t.endsWith('job cancelled')), 'the cancel');
+    await until(() => w.fake.progress(50).some((t) => t.includes('Stopped: cancelled.')), 'the cancel');
     expect(await typesOf(w.ops)).toEqual(['job.created', 'job.status', 'channel.post.requested', 'cancel.requested', 'job.status']);
     expect(w.fake.texts(51).join('\n')).not.toContain('Draft');
     await store.close();
@@ -350,9 +350,12 @@ describe('serve with a pack', () => {
     await until(() => w.out.some((l) => l.includes('serving')) || w.err.length > 0, 'serve to start');
     expect(w.err).toEqual([]);
     w.fake.say(50, '/dev ops Write to Ana', 7);
-    await until(() => w.fake.texts(50).some((t) => t.endsWith('job done') || t.includes('failed')), 'the end of the job', 10_000);
+    await until(() => w.fake.progress(50).some((t) => t.includes('Finished.') || t.includes('failed')), 'the end of the job', 10_000);
     expect(w.err).toEqual([]);
-    expect(w.fake.texts(50).filter((t) => t.includes('message from example-pack')).join()).toContain('| Hello Ana.');
+    // The progress message shows the record, so it can say the end while the post is still behind it in the send queue.
+    const post = () => w.fake.texts(50).filter((t) => t.includes('message from example-pack')).join();
+    await until(() => post() !== '', 'the post', 10_000);
+    expect(post()).toContain('| Hello Ana.');
     expect(asked).toEqual([expect.objectContaining({ stage: 'draft', mode: 'readonly', readme: 'Write short.\n' })]);
     await until(() => git('worktree', 'list').trim().split('\n').length === 1 && git('branch', '--list', 'example/*') === '', 'the cleanup', 10_000);
     w.stop();

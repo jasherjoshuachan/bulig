@@ -47,16 +47,14 @@ const EXPECTED: Record<string, Expected> = {
   'plugins/gate-evidence/src/claims.ts :: call-with-text :: parseVerdict': { n: 1, why: 'CLAIMS: the gate claims whatever the pipeline takes as a PASS; it can only add a card line or a refusal' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseScopeBlock': { n: 2, why: 'SCOPE: the plan, and a test stage that asks for a few exact files more (ADR 0026); both end at a plan card' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: extraFiles': { n: 1, why: 'SCOPE: the second of those two, which keeps only exact paths outside the approved list and hands them to the second plan card' },
-  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the caller that decides (the Telegram progress line is the other caller, display only)' },
+  'plugins/pipeline-dev/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'VERDICT: the caller that decides' },
   'plugins/gate-evidence/src/index.ts :: call-with-text :: findClaims': { n: 1, why: 'CLAIMS: the evidence gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: findPromises': { n: 1, why: 'CLAIMS: the promise gate' },
   'plugins/gate-promise/src/index.ts :: call-with-text :: citedJobs': { n: 1, why: 'CLAIMS: the promise gate, judging an id against live jobs' },
   // Display only.
-  'plugins/channel-telegram/src/index.ts :: call-with-text :: parseVerdict': { n: 1, why: 'display only: the progress line after a test or review stage; nothing reads it back' },
   'plugins/pipeline-dev/src/index.ts :: call-with-text :: clip': { n: 7, why: 'not a decision, only cut to length: the critique on the plan card, which a person reads (ADR 0028), the plan and the critique for the next stage\'s prompt, where renderPrompt fences them as data (ADR 0017 point 3), and, for the PR body, unfenced and screened by the github plugin before the push, the plan and the review, and on a hand-over (ADR 0023) the plan and what the failing stage said' },
   // Markers that are not read from model text.
   'plugins/channel-telegram/src/index.ts :: marker-regex :: (ap|dn|dt)': { n: 1, why: 'the data of a button a person taps, not model text' },
-  'plugins/channel-telegram/src/index.ts :: marker-regex :: FAILED': { n: 1, why: 'a reason the github plugin writes ("merge failed:"), not model text' },
   'plugins/channel-telegram/src/index.ts :: marker-regex :: HTTPS': { n: 1, why: 'the check on a link before it is shown as one' },
   'plugins/worker-gateway/src/address.ts :: marker-regex :: FFFF': { n: 1, why: 'an IP address' },
   'packages/text/src/index.ts :: new-regexp :: RegExp': { n: 1, why: 'a copy of a fixed pattern' },
@@ -116,7 +114,6 @@ describe('the closed list of parsed fields (ADR 0017 point 2)', () => {
         expect(callers.sort(), `callers of ${p.symbol}`).toEqual([...p.callers].sort());
         for (const c of p.callers) expect(EXPECTED[`${c} :: call-with-text :: ${p.symbol}`], `${c} is not in EXPECTED as a caller of ${p.symbol}`).toBeDefined();
       }
-      for (const d of 'displayOnly' in field ? (field.displayOnly ?? []) : []) expect(all.get(d.file), `${d.file} is not a source file`).toBeDefined();
     }
   });
 

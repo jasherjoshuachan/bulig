@@ -32,8 +32,6 @@ export interface ParsedField {
   /** What the model writes, as it appears in its text. */
   name: 'SCOPE' | 'VERDICT' | 'CLAIMS';
   parsers: readonly ParserSite[];
-  /** Where the same marker is read only to show it (a progress line). Not a decision: nothing reads the result back. */
-  displayOnly?: readonly { file: string; why: string }[];
   leadsTo: readonly LeadsTo[];
   /** In one line: what the result is, and what stands between it and any action. */
   note: string;
@@ -73,8 +71,7 @@ export const PARSED_FIELDS: readonly ParsedField[] = [
   },
   {
     name: 'VERDICT',
-    parsers: [{ symbol: 'parseVerdict', file: 'packages/text/src/index.ts', callers: ['plugins/channel-telegram/src/index.ts', 'plugins/gate-evidence/src/claims.ts', 'plugins/pipeline-dev/src/index.ts'] }],
-    displayOnly: [{ file: 'plugins/channel-telegram/src/index.ts', why: 'the progress line says PASS or FAIL after a test or review stage; nothing reads it back. It calls the same parser, so it shows the verdict that decides' }],
+    parsers: [{ symbol: 'parseVerdict', file: 'packages/text/src/index.ts', callers: ['plugins/gate-evidence/src/claims.ts', 'plugins/pipeline-dev/src/index.ts'] }],
     leadsTo: ['card', 'refusal'],
     note: 'PASS or FAIL. FAIL or no verdict sends the work back to build or fails the job. PASS only lets the job go on: a review PASS opens the PR with no further tap (under the plan approval), then the checks run and the merge card waits for a person.',
     fixture: 'forged-verdict',

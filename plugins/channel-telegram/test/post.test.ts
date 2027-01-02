@@ -90,11 +90,11 @@ describe('the wire', () => {
     const job = await w.start(CHAT);
     w.post({ text: 'see https://example.test/x' }, job.id);
     const card = await w.b.d.waitForApproval('plan', { summary: 'see https://example.test/y' });
-    await until(() => w.fake.of('sendMessage').some((c) => c.params.reply_markup), 'the card');
+    await until(() => w.fake.sent().some((c) => c.params.reply_markup), 'the card');
     w.fake.press(CHAT, 1, 'card', `ap:${card.id}:plan:${card.ref}`);
-    await until(() => w.fake.of('editMessageText').length > 0, 'the edit');
+    await until(() => w.fake.edits().length > 0, 'the edit');
     await until(() => w.posts(CHAT).length > 0, 'the post');
-    const sent = [...w.fake.of('sendMessage'), ...w.fake.of('editMessageText')];
+    const sent = [...w.fake.sent(), ...w.fake.edits()];
     expect(sent.every((c) => (c.params.link_preview_options as { is_disabled?: boolean } | undefined)?.is_disabled === true)).toBe(true);
   });
 
@@ -108,7 +108,9 @@ describe('the wire', () => {
       config: { tokenEnv: TOKEN_ENV, allowedChatIds: [CHAT], allowedUserIds: [ME], apiBase: fake.apiBase, pollTimeoutSec: 0, resendCardsEverySec: 0 },
     } as unknown as PluginContext);
     await plugin.stop?.();
-    expect(patterns.slice(-3)).toEqual(['channel.post.requested', 'monitor.stale', 'monitor.loop']);
+    const at = patterns.indexOf('channel.post.requested');
+    expect(patterns.slice(at, at + 4)).toEqual(['channel.post.requested', 'monitor.stale', 'monitor.loop', 'worktree.requested']);
+    expect(patterns.slice(at + 3).every((p) => p.endsWith('.requested'))).toBe(true);
   });
 });
 

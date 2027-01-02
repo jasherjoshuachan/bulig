@@ -173,7 +173,7 @@ It's off for every repo until I give it an eyes entry.
 
 ## Consequences
 
-- A merge to a repo with Eyes set up is followed by a deploy line, a live check line, and either "job done" or a revert card.
+- A merge to a repo with Eyes set up is followed by a deploy line, a live check line, and either "job done" or a revert card. In Telegram the good news is on the job's progress message since [ADR 0030](0030-one-message-per-job.md).
 - "job done" comes later than today, by the deploy time plus the settle and the checks. A repo with no Eyes entry gets one extra
   skipped stage and ends at once, as before.
 - A live check that fails never changes the site on its own. The worst outcome without a tap is a Telegram message.

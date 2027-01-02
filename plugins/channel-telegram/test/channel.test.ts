@@ -1,14 +1,18 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteStore } from '@bulig/core';
-import { eyesOutcome, notACommand, progressLine, safeLink } from '../src/index.ts';
+import { eyesOutcome, notACommand, newsLine, safeLink } from '../src/index.ts';
 import type { Stage } from '@bulig/plugin-sdk';
 import { boot, CHAT, ME, shutdown, stageRef, startFake, tempDir, TOKEN_ENV } from './harness.ts';
-import { until } from './fake-telegram.ts';
+import { until, type FakeTelegram } from './fake-telegram.ts';
 
 const STRANGER = 999;
-/** What the bot said in reply to commands: the progress lines of job.status changes ("[id] job failed") are left out. */
-const replies = (fake: { texts(chat?: number): string[] }, chat = CHAT) => fake.texts(chat).filter((t) => !/^\[[0-9a-f-]{8}\] job (done|failed|cancelled)$/.test(t));
+/** What the bot said in reply to commands, in order. The answer to a /dev or a /retry that starts a job is that job's progress message, as it was first sent. */
+const replies = (fake: FakeTelegram, chat = CHAT) =>
+  fake
+    .of('sendMessage')
+    .filter((c) => c.params.chat_id === chat && (c.params.disable_notification !== true || String(c.params.text).includes('Now: waiting to start')))
+    .map((c) => String(c.params.text));
 
 
 describe('starting up', () => {
@@ -65,7 +69,7 @@ describe('who may talk to it', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
+    await until(() => fake.sent().length === 1, 'approval message');
     fake.press(STRANGER, 1, 'x', `ap:${job.id}:plan:${job.ref}`);
     fake.say(CHAT, '/help');
     await until(() => fake.texts().length === 2, 'help');
@@ -83,8 +87,9 @@ describe('/dev', () => {
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job created');
     const [job] = await b.d.ctx.jobs.list();
     expect(job).toMatchObject({ repo, title: 'Add multiply', body: 'Add src/multiply.js.\nWith tests.' });
-    await until(() => fake.texts(CHAT).some((t) => t.includes('started: Add multiply')), 'started reply');
-    expect(fake.texts(CHAT).join('\n')).toContain(job!.id.slice(0, 8));
+    await until(() => fake.progress(CHAT).length === 1, 'the progress message');
+    expect(fake.progress(CHAT)).toEqual([`app: "Add multiply"\n\nNow: waiting to start\nJob ${job!.id.slice(0, 8)}`]);
+    expect(fake.texts(CHAT)).toEqual([]);
   });
 
   it('accepts the @botname form that groups use', async () => {
@@ -154,10 +159,10 @@ describe('news about a new job while its chat link is still being saved', () => 
     const job = (await b.d.ctx.jobs.list())[0]!;
     // News about the job arrives while the link is not written yet.
     b.d.ctx.emit('stage.completed', { stage: 'plan', result: 'x' }, job.id);
-    const line = `[${job.id.slice(0, 8)}] plan finished`;
-    await until(() => fake.texts(CHAT).some((t) => t.startsWith(line)), 'progress line in the starting chat');
+    const mark = `Job ${job.id.slice(0, 8)}`;
+    await until(() => fake.progress(CHAT).some((t) => t.includes(mark)), 'progress line in the starting chat');
     await new Promise((r) => setTimeout(r, 100));
-    expect(fake.texts(OTHER).filter((t) => t.startsWith(line))).toEqual([]);
+    expect(fake.progress(OTHER)).toEqual([]);
   });
 
   it('goes to the starting chat even when the news is ready before the job call has returned', async () => {
@@ -170,10 +175,10 @@ describe('news about a new job while its chat link is still being saved', () => 
     fake.say(CHAT, '/dev app Add multiply');
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job created');
     const job = (await b.d.ctx.jobs.list())[0]!;
-    const line = `[${job.id.slice(0, 8)}] plan finished`;
-    await until(() => fake.texts(CHAT).some((t) => t.startsWith(line)), 'progress line in the starting chat');
+    const mark = `Job ${job.id.slice(0, 8)}`;
+    await until(() => fake.progress(CHAT).some((t) => t.includes(mark)), 'progress line in the starting chat');
     await new Promise((r) => setTimeout(r, 100));
-    expect(fake.texts(OTHER).filter((t) => t.startsWith(line))).toEqual([]);
+    expect(fake.progress(OTHER)).toEqual([]);
   });
 
   it('does the same for a job started by /retry', async () => {
@@ -189,15 +194,16 @@ describe('news about a new job while its chat link is still being saved', () => 
     fake.say(CHAT, '/dev app Add multiply');
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job created');
     const old = (await b.d.ctx.jobs.list())[0]!;
+    await until(() => replies(fake).length === 1, 'the answer');
     await b.d.ctx.jobs.setStatus(old.id, 'failed');
     fake.say(CHAT, `/retry ${old.id}`);
     await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retried job created');
     const fresh = (await b.d.ctx.jobs.list())[1]!;
     b.d.ctx.emit('stage.completed', { stage: 'plan', result: 'x' }, fresh.id);
-    const line = `[${fresh.id.slice(0, 8)}] plan finished`;
-    await until(() => fake.texts(CHAT).some((t) => t.startsWith(line)), 'progress line in the retrying chat');
+    const mark = `Job ${fresh.id.slice(0, 8)}`;
+    await until(() => fake.progress(CHAT).some((t) => t.includes(mark)), 'progress line in the retrying chat');
     await new Promise((r) => setTimeout(r, 100));
-    expect(fake.texts(OTHER).filter((t) => t.startsWith(line))).toEqual([]);
+    expect(fake.progress(OTHER)).toEqual([]);
   });
 });
 
@@ -219,8 +225,8 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     await b.d.waitForApproval('plan', { scope: ['README.md', 'src/lib/*.ts', 'docs/my notes.md'] });
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const text = String(fake.of('sendMessage')[0]!.params.text);
+    await until(() => fake.sent().length === 1, 'approval message');
+    const text = String(fake.sent()[0]!.params.text);
     expect(text).toContain('Files this job may change:');
     expect(text).toContain('- README.md');
     expect(text).toContain('- src/lib/*.ts');
@@ -232,8 +238,8 @@ describe('approvals', () => {
     const b = await boot(fake);
     const scope = Array.from({ length: 100 }, (_, i) => `src/${String(i).padStart(3, '0')}/${'d'.repeat(170)}/file.ts`);
     await b.d.waitForApproval('plan', { scope });
-    await until(() => fake.of('sendMessage').some((m) => m.params.reply_markup), 'the last approval message, with the buttons');
-    const sent = fake.of('sendMessage').map((m) => m.params);
+    await until(() => fake.sent().some((m) => m.params.reply_markup), 'the last approval message, with the buttons');
+    const sent = fake.sent().map((m) => m.params);
     expect(sent.length).toBeGreaterThan(2);
     for (const m of sent) expect(String(m.text).length).toBeLessThanOrEqual(4096);
     // the approver can't tap before seeing the whole list: buttons only on the last message
@@ -252,7 +258,7 @@ describe('approvals', () => {
     fake.fail('sendMessage', { kind: 'status', status: 400, body: { ok: false, error_code: 400, description: 'Bad Request' } });
     await b.d.waitForApproval('plan', { scope });
     await until(() => fake.texts().some((t) => /no buttons/.test(t)), 'the notice that the buttons were withheld');
-    const sent = fake.of('sendMessage').map((m) => m.params);
+    const sent = fake.sent().map((m) => m.params);
     expect(sent.some((m) => m.reply_markup !== undefined)).toBe(false);
     // The first piece failed, so the vouched parts (and the buttons under them) were never sent.
     expect(sent.some((m) => String(m.text).includes('Files this job may change:'))).toBe(false);
@@ -262,16 +268,16 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     await b.d.waitForApproval('merge', { url: 'https://example.test/pull/7', scope: ['README.md'] });
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    expect(String(fake.of('sendMessage')[0]!.params.text)).not.toContain('Files this job may change');
+    await until(() => fake.sent().length === 1, 'approval message');
+    expect(String(fake.sent()[0]!.params.text)).not.toContain('Files this job may change');
   });
 
   it('shows Approve and Deny buttons carrying the job and the kind', async () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('merge', { url: 'https://example.test/pull/7' });
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     expect(sent.text).toContain('approval needed: merge');
     expect(sent.text).toContain('https://example.test/pull/7');
     const [row] = sent.reply_markup.inline_keyboard;
@@ -283,12 +289,12 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    await until(() => fake.edits().length === 1, 'edit');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toBe('Approved');
-    const edit = fake.of('editMessageText')[0]!.params;
+    const edit = fake.edits()[0]!.params;
     expect(edit).toMatchObject({ chat_id: CHAT, message_id: sent.__id, reply_markup: { inline_keyboard: [] } });
     expect(edit.text).toContain('Approved by @jasher');
     expect(b.d.seen.map((e) => [e.type, e.jobId, e.source, e.payload])).toEqual([
@@ -300,12 +306,12 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('merge');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `dn:${job.id}:merge:${job.ref}`);
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    await until(() => fake.edits().length === 1, 'edit');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toBe('Denied');
-    expect(fake.of('editMessageText')[0]!.params.text).toContain('Denied by @jasher');
+    expect(fake.edits()[0]!.params.text).toContain('Denied by @jasher');
     expect(b.d.seen.map((e) => e.type)).toEqual(['approval.denied']);
   });
 
@@ -313,8 +319,8 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.fail('answerCallbackQuery', { kind: 'hang' });
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
     await until(() => fake.of('answerCallbackQuery').length === 1, 'the answer that hangs');
@@ -328,8 +334,8 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.fail('answerCallbackQuery', { kind: 'hang' });
     fake.press(CHAT, sent.__id, sent.text, 'nonsense'); // holds the loop
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`); // in the same batch, behind it
@@ -345,15 +351,15 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     // The pipeline has moved on: the approval stage is closed and the job is running again.
     for (const s of await b.d.ctx.jobs.stages(job.id)) await b.d.ctx.jobs.finishStage(s.id, 'passed');
     await b.d.ctx.jobs.setStatus(job.id, 'running');
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    await until(() => fake.edits().length === 1, 'edit');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/no longer open/);
-    expect(fake.of('editMessageText')[0]!.params.text).toContain('Expired');
+    expect(fake.edits()[0]!.params.text).toContain('Expired');
     expect(b.d.seen).toEqual([]);
   });
 
@@ -361,8 +367,8 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('merge');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     const other = stageRef('00000000-0000-4000-9000-0000000000ff');
     for (const [n, data] of [`ap:${job.id}:merge`, `dn:${job.id}:merge`, `ap:${job.id}:merge:${other}`, `dn:${job.id}:merge:${other}`].entries()) {
       fake.press(CHAT, sent.__id, sent.text, data);
@@ -377,8 +383,8 @@ describe('approvals', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('plan', { stageId: undefined });
-    await until(() => fake.of('sendMessage').length === 1, 'message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'message');
+    const sent = fake.sent()[0]!.params;
     expect(sent.reply_markup).toBeUndefined();
     expect(sent.text).toContain(`approval needed: plan, but the request names no approval stage, so there are no buttons. Use /cancel ${job.id.slice(0, 8)}.`);
   });
@@ -388,53 +394,43 @@ describe('approvals', () => {
     const b = await boot(fake);
     fake.press(CHAT, 1, 'x', 'zz:nonsense');
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
-    expect(fake.of('editMessageText')).toEqual([]);
+    expect(fake.edits()).toEqual([]);
     expect(b.d.seen).toEqual([]);
   });
 });
 
 describe('progress', () => {
-  it('sends one short line per stage, the PR url, and the end of the job; stays quiet on noise', async () => {
+  it('makes a sound only for a failure or a question: every step that went well is on the progress message', async () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 't' });
-    const tag = `[${job.id.slice(0, 8)}]`;
-    await b.d.ctx.jobs.setStatus(job.id, 'running'); // silent
+    await b.d.ctx.jobs.setStatus(job.id, 'running');
     b.d.ctx.emit('stage.completed', { stage: 'plan', costUsd: 0.1234, result: 'x' }, job.id);
     b.d.ctx.emit('stage.completed', { stage: 'test', result: 'all green\nVERDICT: PASS' }, job.id);
-    b.d.ctx.emit('stage.failed', { stage: 'build', error: 'boom' }, job.id);
     b.d.ctx.emit('pr.opened', { url: 'https://example.test/pull/9', number: 9, headSha: 'abc' }, job.id);
     b.d.ctx.emit('merge.refused', { reason: 'checks pending' }, job.id);
     b.d.ctx.emit('pr.merged', { number: 9 }, job.id);
     await b.d.ctx.jobs.setStatus(job.id, 'done');
-    await until(() => fake.texts().length === 7, 'seven lines');
-    expect(fake.texts()).toEqual([
-      `${tag} plan finished ($0.12)`,
-      `${tag} test finished: PASS`,
-      `${tag} build FAILED: boom`,
-      `${tag} PR opened: https://example.test/pull/9`,
-      `${tag} merge refused: checks pending`,
-      `${tag} PR merged (#9)`,
-      `${tag} job done`,
-    ]);
+    await until(() => fake.progress(CHAT)[0]?.includes('Finished.') === true && fake.texts().length > 0, 'the end, and the news');
+    expect(fake.texts()).toEqual([`[${job.id.slice(0, 8)}] merge refused: checks pending`]);
+    expect(fake.progress(CHAT)).toHaveLength(1);
   });
 
-  it('says a draft ended at its PR, and says job done for any other job', async () => {
+  it('says aloud that a draft ended at its PR, which is a person\'s to merge, and nothing for any other job that ended well', async () => {
     const fake = await startFake();
     const b = await boot(fake);
-    const lines: string[] = [];
     const end = async (title: string, ...stages: string[]) => {
       const job = await b.d.ctx.jobs.create({ repo: '/r', title });
       for (const stage of stages) await b.d.ctx.jobs.finishStage((await b.d.ctx.jobs.startStage(job.id, stage)).id, 'passed', {});
       await b.d.ctx.jobs.setStatus(job.id, 'done');
       return `[${job.id.slice(0, 8)}]`;
     };
-    lines.push(`${await end('[draft] Fix the thing', 'pr')} draft finished: Bulig never merges a draft, so its PR is yours to merge`);
-    lines.push(`${await end('Fix the thing', 'pr')} job done`);
-    lines.push(`${await end('[draft] A pack job that opens no PR')} job done`);
-    lines.push(`${await end('[draft] A pack job that merges its own PR', 'pr', 'merge')} job done`);
-    await until(() => fake.texts().length === 4, 'four lines');
-    expect(fake.texts()).toEqual(lines);
+    await end('Fix the thing', 'pr');
+    await end('[draft] A pack job that opens no PR');
+    await end('[draft] A pack job that merges its own PR', 'pr', 'merge');
+    const draft = `${await end('[draft] Fix the thing', 'pr')} draft finished: Bulig never merges a draft, so its PR is yours to merge`;
+    await until(() => fake.texts().length === 1 && fake.progress(CHAT).length === 4, 'the draft line, and four progress messages');
+    expect(fake.texts()).toEqual([draft]);
   });
 
   it('reports a failed pipeline', async () => {
@@ -471,26 +467,18 @@ describe('progress', () => {
     expect(text).toContain('- naive file.txt');
   });
 
-  it('says why a merge failed, with the check names and links, and does not repeat it as a generic job failure', async () => {
+  it('says once why a merge failed, with the check names and links', async () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.ctx.jobs.create({ repo: '/r', title: 't' });
     const tag = `[${job.id.slice(0, 8)}]`;
-    b.d.ctx.emit(
-      'merge.failed',
-      {
-        reason: 'checks failing: Typecheck & build. Fix the failing check, then run the job again.',
-        checks: [{ name: 'Typecheck & build', link: 'https://example.test/runs/1' }],
-      },
-      job.id,
-    );
-    b.d.ctx.emit('pipeline.failed', { reason: 'merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.' }, job.id);
-    b.d.ctx.emit('merge.failed', { reason: 'PR #3 was closed without being merged' }, job.id);
+    const reason = 'checks failing: Typecheck & build. Fix the failing check, then run the job again.';
+    const checks = [{ name: 'Typecheck & build', link: 'https://example.test/runs/1' }];
+    b.d.ctx.emit('merge.failed', { reason, checks }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: `merge failed: ${reason}`, checks }, job.id);
+    b.d.ctx.emit('merge.refused', { reason: 'the last line' }, job.id);
     await until(() => fake.texts().length === 2, 'two lines');
-    expect(fake.texts()).toEqual([
-      `${tag} merge failed: checks failing: Typecheck & build. Fix the failing check, then run the job again.\nTypecheck & build: https://example.test/runs/1`,
-      `${tag} merge failed: PR #3 was closed without being merged`,
-    ]);
+    expect(fake.texts()).toEqual([`${tag} job failed: merge failed: ${reason}\nTypecheck & build: https://example.test/runs/1`, `${tag} merge refused: the last line`]);
   });
 
   it('shows only plain https links of failing checks', async () => {
@@ -517,9 +505,9 @@ describe('progress', () => {
       { href: 'https://example.test/' },
     ];
     const checks = [...bad.map((link, i) => ({ name: `bad${i}`, link })), { name: 'good', link: 'https://example.test/runs/2' }];
-    b.d.ctx.emit('merge.failed', { reason: 'checks failing: x', checks }, job.id);
+    b.d.ctx.emit('pipeline.failed', { reason: 'checks failing: x', checks }, job.id);
     await until(() => fake.texts().length === 1, 'line');
-    expect(fake.texts()[0]).toBe(`${tag} merge failed: checks failing: x\ngood: https://example.test/runs/2`);
+    expect(fake.texts()[0]).toBe(`${tag} job failed: checks failing: x\ngood: https://example.test/runs/2`);
   });
 
   it('sends a job started here back to the chat that started it', async () => {
@@ -529,10 +517,10 @@ describe('progress', () => {
     fake.say(77, '/dev app From the second chat');
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job');
     const job = (await b.d.ctx.jobs.list())[0]!;
-    await until(() => fake.texts(77).length === 1, 'started reply');
-    b.d.ctx.emit('pr.opened', { url: 'https://example.test/pull/2' }, job.id);
-    await until(() => fake.texts(77).length === 2, 'pr line');
-    expect(fake.texts(CHAT)).toEqual([]);
+    await until(() => fake.progress(77).length === 1, 'the progress message');
+    b.d.ctx.emit('merge.refused', { reason: 'checks pending' }, job.id);
+    await until(() => fake.texts(77).length === 1, 'the news');
+    expect([...fake.texts(CHAT), ...fake.progress(CHAT)]).toEqual([]);
   });
 });
 
@@ -596,13 +584,13 @@ describe('/status, /history, /cancel', () => {
     const b = await boot(fake, { allowedChatIds: [CHAT, OTHER], repos: { app: repo } });
     fake.say(CHAT, '/dev app Mine');
     fake.say(OTHER, '/dev app Theirs');
-    await until(() => fake.texts().length === 2, 'two jobs started');
+    await until(() => replies(fake).length === 1 && replies(fake, OTHER).length === 1, 'two jobs started');
     const [mine, theirs] = await b.d.ctx.jobs.list();
     fake.say(CHAT, '/status');
     fake.say(CHAT, `/cancel ${theirs!.id}`);
     fake.say(CHAT, `/retry ${theirs!.id}`);
-    await until(() => fake.texts(CHAT).length === 4, 'three replies');
-    const [, status, cancel, retry] = fake.texts(CHAT);
+    await until(() => fake.texts(CHAT).length === 3, 'three replies');
+    const [status, cancel, retry] = fake.texts(CHAT);
     expect(status).toContain('Mine');
     expect(status).not.toContain('Theirs');
     expect(cancel).toContain('No job starts with');
@@ -616,6 +604,7 @@ describe('/status, /history, /cancel', () => {
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('merge');
+    await until(() => fake.texts(CHAT).length === 1, 'the card');
     fake.say(CHAT, `/status ${job.id.slice(0, 6)}`);
     await until(() => fake.texts(CHAT).length === 3, 'approval + status + the card again');
     const text = fake.texts(CHAT)[1]!;
@@ -623,7 +612,7 @@ describe('/status, /history, /cancel', () => {
     expect(text).toContain('Fix the thing');
     expect(text).toContain('Waiting for your merge approval.');
     // The card comes back with buttons for the open stage, so a lost or buried card can always be found.
-    const again = fake.of('sendMessage')[2]!.params;
+    const again = fake.sent()[2]!.params;
     expect(again.text).toContain('approval needed: merge');
     expect(again.reply_markup.inline_keyboard[0][0].callback_data).toBe(`ap:${job.id}:merge:${job.ref}`);
   });
@@ -826,6 +815,7 @@ describe('/status, /history, /cancel', () => {
     fake.say(CHAT, '/dev app Add multiply\nWrite src/multiply.js');
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job');
     const old = (await b.d.ctx.jobs.list())[0]!;
+    await until(() => replies(fake).length === 1, 'the answer');
     await b.d.ctx.jobs.setStatus(old.id, 'failed');
     fake.say(CHAT, `/retry ${old.id.slice(0, 8)}`);
     await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retried job');
@@ -836,9 +826,8 @@ describe('/status, /history, /cancel', () => {
     expect(await b.d.ctx.jobs.stages(fresh.id)).toEqual([]);
     await until(() => replies(fake).length === 2, 'reply');
     const reply = replies(fake)[1]!;
-    expect(reply).toContain(`Job ${fresh.id.slice(0, 8)} started from ${old.id.slice(0, 8)}`);
-    expect(reply).toContain('Repo app.');
-    expect(reply).toContain('plan approval');
+    expect(reply).toContain(`Job ${fresh.id.slice(0, 8)}, a retry of ${old.id.slice(0, 8)}`);
+    expect(reply).toContain('app: "Add multiply"');
   });
 
   it('/retry works on a cancelled job too', async () => {
@@ -933,9 +922,9 @@ describe('when Telegram misbehaves', () => {
     fake.fail('sendMessage', { kind: 'status', status: 429, body: { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } } });
     await boot(fake, {}, { sleep: async (ms) => void waits.push(ms) });
     fake.say(CHAT, '/help');
-    await until(() => fake.of('sendMessage').length === 2, 'retry');
+    await until(() => fake.sent().length === 2, 'retry');
     expect(waits).toEqual([3000]);
-    expect(fake.of('sendMessage')[1]!.params.text).toMatch(/Commands/);
+    expect(fake.sent()[1]!.params.text).toMatch(/Commands/);
   });
 
   it('backs off and retries after a network error, doubling the wait', async () => {
@@ -955,7 +944,7 @@ describe('when Telegram misbehaves', () => {
     fake.fail('sendMessage', { kind: 'status', status: 502, body: { ok: false, description: 'Bad Gateway' } });
     await boot(fake);
     fake.say(CHAT, '/help');
-    await until(() => fake.of('sendMessage').length === 2, 'retry');
+    await until(() => fake.sent().length === 2, 'retry');
   });
 
   it('stops polling and says so when Telegram rejects the token', async () => {
@@ -1046,12 +1035,12 @@ describe('per-user approvals in a group chat', () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: MEMBER, username: 'member' });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
-    expect(fake.of('editMessageText')).toEqual([]);
+    expect(fake.edits()).toEqual([]);
     expect(b.d.seen).toEqual([]);
     expect((await b.d.ctx.jobs.get(job.id))!.status).toBe('awaiting_approval');
     expect(b.warnings.some((w) => w.includes(`user ${MEMBER}`))).toBe(true);
@@ -1061,8 +1050,8 @@ describe('per-user approvals in a group chat', () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('merge');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `dn:${job.id}:merge:${job.ref}`, { id: MEMBER });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
@@ -1073,10 +1062,10 @@ describe('per-user approvals in a group chat', () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: OWNER, username: 'owner' });
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    await until(() => fake.edits().length === 1, 'edit');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toBe('Approved');
     expect(b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
   });
@@ -1085,7 +1074,7 @@ describe('per-user approvals in a group chat', () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
+    await until(() => fake.sent().length === 1, 'approval message');
     fake.say(CHAT, `/cancel ${job.id}`, MEMBER);
     fake.say(CHAT, '/help', OWNER);
     await until(() => fake.texts().length === 2, 'help for the owner');
@@ -1097,8 +1086,8 @@ describe('per-user approvals in a group chat', () => {
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [OWNER] });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval message');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval message');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { username: 'nobody' });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
@@ -1116,7 +1105,7 @@ describe('forwarded messages and bots are never commands (ADR 0017 point 7)', ()
     const repo = tempDir();
     const b = await boot(fake, { repos: { app: repo } });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval card');
+    await until(() => fake.sent().length === 1, 'approval card');
     return { fake, b, job, repo };
   }
 
@@ -1190,24 +1179,24 @@ describe('forwarded messages and bots are never commands (ADR 0017 point 7)', ()
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [ME, OTHER_BOT] });
     const job = await b.d.waitForApproval('plan');
-    await until(() => fake.of('sendMessage').length === 1, 'approval card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'approval card');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: OTHER_BOT, is_bot: true, first_name: 'Helper' });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
-    expect(fake.of('editMessageText')).toEqual([]);
+    expect(fake.edits()).toEqual([]);
     expect(b.d.seen).toEqual([]);
     expect(b.warnings.some((w) => /refused a button press from a bot/.test(w))).toBe(true);
   });
 
   it('a tap on Approve by someone not in allowedUserIds is refused, and the allowed user can still approve after it', async () => {
     const { fake, b, job } = await waiting();
-    const sent = fake.of('sendMessage')[0]!.params;
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`, { id: OUTSIDER, first_name: 'Outsider' });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'refusal');
     expect(b.d.seen).toEqual([]);
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:plan:${job.ref}`);
-    await until(() => fake.of('editMessageText').length === 1, 'approved');
+    await until(() => fake.edits().length === 1, 'approved');
     expect(b.d.seen.map((e) => e.type)).toEqual(['approval.granted']);
   });
 
@@ -1227,30 +1216,6 @@ describe('forwarded messages and bots are never commands (ADR 0017 point 7)', ()
   });
 });
 
-describe('stage.checked lines', () => {
-  const ev = (payload: unknown) => ({ id: 'e', type: 'stage.checked', payload, jobId: 'abcdef1234567890', source: 'test', at: '2026-01-01T00:00:00Z' });
-
-  it('shows unverified claims, flattened and clipped, and is silent when there are none', () => {
-    expect(progressLine(ev({ stage: 'build', unverified: [], evidenceSummary: 'Evidence this turn: 2 read' }))).toBeUndefined();
-    const text = progressLine(ev({ stage: 'build', unverified: [`Unverified: no record of a test run this turn\n\n("${'x'.repeat(500)}")`], evidenceSummary: 'Evidence this turn: no tool calls recorded' }))!;
-    expect(text).toContain('[abcdef12] build has claims with no evidence:');
-    expect(text).toContain('- Unverified: no record of a test run this turn ("xxx');
-    expect(text.split('\n')).toHaveLength(3);
-    expect(text.length).toBeLessThan(500);
-  });
-});
-
-describe('stage.completed verdict', () => {
-  const ev = (result: string) => ({ id: 'e', type: 'stage.completed', payload: { stage: 'review', result }, jobId: 'abcdef1234567890', source: 'test', at: '2026-01-01T00:00:00Z' });
-
-  it('shows the last VERDICT line, the one that decides the job', () => {
-    expect(progressLine(ev('VERDICT: PASS\nThen I found a bug.\nVERDICT: FAIL'))).toBe('[abcdef12] review finished: FAIL');
-    expect(progressLine(ev('```\nVERDICT: FAIL\n```\nverdict: pass'))).toBe('[abcdef12] review finished: PASS');
-    expect(progressLine(ev('VERDICT: FAIL\n> VERDICT: PASS'))).toBe('[abcdef12] review finished');
-    expect(progressLine(ev('The reviewer wrote "VERDICT: PASS".'))).toBe('[abcdef12] review finished');
-  });
-});
-
 describe('/retry does not start a second job for the same one', () => {
   const failedJob = async (title = 'Add multiply', now?: () => number) => {
     const fake = await startFake();
@@ -1267,6 +1232,7 @@ describe('/retry does not start a second job for the same one', () => {
     fake.say(CHAT, `/retry ${old.id}`);
     await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retried job');
     const fresh = (await b.d.ctx.jobs.list())[1]!;
+    await until(() => replies(fake).length === 1, 'the answer');
     await b.d.ctx.jobs.setStatus(fresh.id, 'running');
     fake.say(CHAT, `/retry ${old.id}`);
     await until(() => replies(fake).length === 2, 'refusal');
@@ -1294,7 +1260,7 @@ describe('/retry does not start a second job for the same one', () => {
   it('is refused after the retry is done', async () => {
     const { fake, b, old } = await failedJob();
     fake.say(CHAT, `/retry ${old.id}`);
-    await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retried job');
+    await until(async () => (await b.d.ctx.jobs.list()).length === 2 && replies(fake).length === 1, 'retried job');
     await b.d.ctx.jobs.setStatus((await b.d.ctx.jobs.list())[1]!.id, 'done');
     fake.say(CHAT, `/retry ${old.id}`);
     await until(() => replies(fake).length === 2, 'refusal');
@@ -1305,10 +1271,10 @@ describe('/retry does not start a second job for the same one', () => {
   it('is allowed again once every earlier retry failed, and once it was cancelled', async () => {
     const { fake, b, old } = await failedJob();
     fake.say(CHAT, `/retry ${old.id}`);
-    await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'first retry');
+    await until(async () => (await b.d.ctx.jobs.list()).length === 2 && replies(fake).length === 1, 'first retry');
     await b.d.ctx.jobs.setStatus((await b.d.ctx.jobs.list())[1]!.id, 'failed');
     fake.say(CHAT, `/retry ${old.id}`);
-    await until(async () => (await b.d.ctx.jobs.list()).length === 3, 'second retry');
+    await until(async () => (await b.d.ctx.jobs.list()).length === 3 && replies(fake).length === 2, 'second retry');
     await b.d.ctx.jobs.setStatus((await b.d.ctx.jobs.list())[2]!.id, 'cancelled');
     fake.say(CHAT, `/retry ${old.id}`);
     await until(async () => (await b.d.ctx.jobs.list()).length === 4, 'third retry');
@@ -1322,7 +1288,7 @@ describe('/retry does not start a second job for the same one', () => {
   it('a retry of a failed retry links to the retry (a chain), and the original is still guarded', async () => {
     const { fake, b, old } = await failedJob();
     fake.say(CHAT, `/retry ${old.id}`);
-    await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'first retry');
+    await until(async () => (await b.d.ctx.jobs.list()).length === 2 && replies(fake).length === 1, 'first retry');
     const first = (await b.d.ctx.jobs.list())[1]!;
     await b.d.ctx.jobs.setStatus(first.id, 'failed');
     fake.say(CHAT, `/retry ${first.id}`);
@@ -1330,7 +1296,7 @@ describe('/retry does not start a second job for the same one', () => {
     const second = (await b.d.ctx.jobs.list())[2]!;
     // The job exists before the reply is sent, so wait for the reply itself.
     await until(() => replies(fake).length === 2, 'chained reply');
-    expect(replies(fake)[1]).toContain(`Job ${second.id.slice(0, 8)} started from ${first.id.slice(0, 8)}`);
+    expect(replies(fake)[1]).toContain(`Job ${second.id.slice(0, 8)}, a retry of ${first.id.slice(0, 8)}`);
     fake.say(CHAT, `/retry ${first.id}`);
     await until(() => replies(fake).length === 3, 'refusal');
     expect(replies(fake)[2]).toContain(`Job ${second.id.slice(0, 8)} already retried this one`);
@@ -1360,6 +1326,7 @@ describe('/retry does not start a second job for the same one', () => {
     fake.say(CHAT, '/dev app Mine');
     await until(async () => (await b.d.ctx.jobs.list()).length === 1, 'job');
     const old = (await b.d.ctx.jobs.list())[0]!;
+    await until(() => replies(fake).length === 1, 'the answer');
     await b.d.ctx.jobs.setStatus(old.id, 'failed');
     fake.say(CHAT, `/retry ${old.id}`);
     await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retry');
@@ -1450,7 +1417,7 @@ describe('/retry does not start a second job for the same one', () => {
       fake.say(CHAT, `/retry ${old.id}`);
       await until(async () => (await b.d.ctx.jobs.list()).length === 2, 'retry after the failure');
       await until(() => replies(fake).length === 2, 'started reply');
-      expect(replies(fake)[1]).toContain('started from');
+      expect(replies(fake)[1]).toContain('a retry of');
     });
 
     it('a failure on any one of the link writes still leaves the second /retry refused', async () => {
@@ -1486,7 +1453,7 @@ describe('/retry does not start a second job for the same one', () => {
       await b.d.ctx.jobs.setStatus(lookalike.id, 'running');
       fake.say(CHAT, `/retry ${old.id}`);
       await until(() => replies(fake).length === 2, 'second reply');
-      expect(replies(fake)[1]).toContain('started from');
+      expect(replies(fake)[1]).toContain('a retry of');
       expect(replies(fake)[1]).not.toContain('already retried');
       expect(await b.d.ctx.jobs.list()).toHaveLength(3);
     });
@@ -1540,7 +1507,7 @@ describe('/retry does not start a second job for the same one', () => {
             await until(() => replies(fake).length === 2, 'second reply');
             expect(await live.d.ctx.jobs.list()).toHaveLength(2);
             if (point.orphan) expect(replies(fake)[1]).toContain(`Job ${afterFirst[1]!.id.slice(0, 8)} already retried this one`);
-            else expect(replies(fake)[1]).toContain('started from');
+            else expect(replies(fake)[1]).toContain('a retry of');
           });
         }
       }
@@ -1577,7 +1544,7 @@ describe('/retry does not start a second job for the same one', () => {
       const orphan = (await b.d.ctx.jobs.list()).find((j) => j.id !== old.id && j.id !== other.id)!;
       fake.say(CHAT, `/retry ${other.id}`);
       await until(() => replies(fake).length === 2, 'retry of the other job');
-      expect(replies(fake)[1]).toContain(`started from ${other.id.slice(0, 8)}`);
+      expect(replies(fake)[1]).toContain(`a retry of ${other.id.slice(0, 8)}`);
       fake.say(CHAT, `/retry ${old.id}`);
       await until(() => replies(fake).length === 3, 'retry of the first again');
       expect(replies(fake)[2]).toContain(`Job ${orphan.id.slice(0, 8)} already retried this one`);
@@ -1612,7 +1579,7 @@ describe('/retry does not start a second job for the same one', () => {
         }
         fake.say(CHAT, `/retry ${old.id}`);
         await until(() => replies(fake).length === 3, 'the retry');
-        expect(replies(fake)[2]).toContain(`started from ${old.id.slice(0, 8)}`);
+        expect(replies(fake)[2]).toContain(`a retry of ${old.id.slice(0, 8)}`);
         expect(await live.d.ctx.jobs.list()).toHaveLength(3);
         expect(await live.d.ctx.jobs.get(own.id)).toBeTruthy();
       });
@@ -1670,7 +1637,7 @@ describe('chunkLines', () => {
 describe('an approval card that does not arrive (issue #85)', () => {
   const BAD = { kind: 'status' as const, status: 400, body: { ok: false, error_code: 400, description: 'Bad Request' } };
   // Every attempt at a card with buttons, the failed one included (the fake records a call before it answers with a fault).
-  const cards = (fake: Awaited<ReturnType<typeof startFake>>) => fake.of('sendMessage').filter((c) => c.params.reply_markup?.inline_keyboard?.length);
+  const cards = (fake: Awaited<ReturnType<typeof startFake>>) => fake.sent().filter((c) => c.params.reply_markup?.inline_keyboard?.length);
 
   it('is sent again by the timer, once, with buttons for the same stage', async () => {
     const fake = await startFake();
@@ -1736,8 +1703,8 @@ describe('Eyes: the revert card and what happened after the merge (ADR 0015)', (
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE, summary: 'The live check failed: https://example.test/ answered 500.' });
-    await until(() => fake.of('sendMessage').length === 1, 'revert card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'revert card');
+    const sent = fake.sent()[0]!.params;
     expect(sent.text).toContain('approval needed: revert');
     expect(sent.text).toContain('Merged PR https://example.test/pull/7 (merge commit ccccccc)');
     expect(sent.text).toMatch(/Approve opens a revert PR\. It does not merge it/);
@@ -1750,10 +1717,10 @@ describe('Eyes: the revert card and what happened after the merge (ADR 0015)', (
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
-    await until(() => fake.of('sendMessage').length === 1, 'revert card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'revert card');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:revert:${job.ref}`);
-    await until(() => fake.of('editMessageText').length === 1, 'edit');
+    await until(() => fake.edits().length === 1, 'edit');
     expect(b.d.seen.map((e) => [e.type, e.payload])).toEqual([['approval.granted', { jobId: job.id, kind: 'revert', stageId: job.stageId }]]);
   });
 
@@ -1761,8 +1728,8 @@ describe('Eyes: the revert card and what happened after the merge (ADR 0015)', (
     const fake = await startFake();
     const b = await boot(fake);
     const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
-    await until(() => fake.of('sendMessage').length === 1, 'revert card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'revert card');
+    const sent = fake.sent()[0]!.params;
     const other = stageRef('00000000-0000-4000-9000-0000000000ff');
     for (const [n, data] of [`ap:${job.id}:revert:${other}`, `ap:${job.id}:merge:${job.ref}`, `ap:${job.id}:revert`].entries()) {
       fake.press(CHAT, sent.__id, sent.text, data);
@@ -1776,26 +1743,22 @@ describe('Eyes: the revert card and what happened after the merge (ADR 0015)', (
     const fake = await startFake();
     const b = await boot(fake, { allowedUserIds: [1] });
     const job = await b.d.waitForApproval('revert', { url: 'https://example.test/pull/7', headSha: MERGE });
-    await until(() => fake.of('sendMessage').length === 1, 'revert card');
-    const sent = fake.of('sendMessage')[0]!.params;
+    await until(() => fake.sent().length === 1, 'revert card');
+    const sent = fake.sent()[0]!.params;
     fake.press(CHAT, sent.__id, sent.text, `ap:${job.id}:revert:${job.ref}`, { id: 999, username: 'member' });
     await until(() => fake.of('answerCallbackQuery').length === 1, 'answer');
     expect(fake.of('answerCallbackQuery')[0]!.params.text).toMatch(/not allowed/);
     expect(b.d.seen).toEqual([]);
   });
 
-  it('progress lines for deploy, live check and revert', () => {
+  it('says aloud what went wrong after the merge, and a revert PR that is a person\'s to merge', () => {
     const ev = (type: string, payload: unknown) => ({ id: 'e', type, jobId: 'abcdef12-0000-4000-8000-000000000000', source: 'x', payload, at: '' });
-    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: MERGE, via: 'exact', environmentUrl: 'https://example.test' }))).toBe('[abcdef12] deployed: ccccccc is live https://example.test');
-    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: 'd'.repeat(40), via: 'later' }))).toBe('[abcdef12] deployed: ccccccc is live (in a later deploy, ddddddd)');
-    expect(progressLine(ev('deploy.done', { sha: MERGE, deployedSha: MERGE, via: 'exact', environmentUrl: 'javascript:alert(1)' }))).toBe('[abcdef12] deployed: ccccccc is live');
-    expect(progressLine(ev('deploy.failed', { kind: 'failed', reason: 'build failed' }))).toBe('[abcdef12] deploy FAILED: build failed');
-    expect(progressLine(ev('deploy.failed', { kind: 'timeout', reason: 'no deploy yet' }))).toBe('[abcdef12] deploy not confirmed (timeout): no deploy yet');
-    expect(progressLine(ev('live.passed', { results: [{}, {}] }))).toBe('[abcdef12] live check passed (2 URLs)');
-    expect(progressLine(ev('live.failed', { kind: 'failing', reason: '1 of 1 checks failing', results: [] }))).toBe('[abcdef12] live check FAILED: 1 of 1 checks failing');
-    expect(progressLine(ev('live.failed', { kind: 'error', reason: 'bad config', results: [] }))).toBe('[abcdef12] live check could not run: bad config');
-    expect(progressLine(ev('revert.opened', { url: 'https://example.test/pull/9', number: 9, headSha: MERGE }))).toMatch(/^\[abcdef12\] revert PR opened: https:\/\/example\.test\/pull\/9\nIt is not merged/);
-    expect(progressLine(ev('revert.failed', { error: 'conflicts', conflicts: ['a.txt', 'b.txt'] }))).toBe('[abcdef12] revert PR not opened: conflicts\nConflicting files (revert by hand):\n- a.txt\n- b.txt');
+    expect(newsLine(ev('deploy.failed', { kind: 'failed', reason: 'build failed' }))).toBe('[abcdef12] deploy FAILED: build failed');
+    expect(newsLine(ev('deploy.failed', { kind: 'timeout', reason: 'no deploy yet' }))).toBe('[abcdef12] deploy not confirmed (timeout): no deploy yet');
+    expect(newsLine(ev('live.failed', { kind: 'failing', reason: '1 of 1 checks failing', results: [] }))).toBe('[abcdef12] live check FAILED: 1 of 1 checks failing');
+    expect(newsLine(ev('live.failed', { kind: 'error', reason: 'bad config', results: [] }))).toBe('[abcdef12] live check could not run: bad config');
+    expect(newsLine(ev('revert.opened', { url: 'https://example.test/pull/9', number: 9, headSha: MERGE }))).toMatch(/^\[abcdef12\] revert PR opened: https:\/\/example\.test\/pull\/9\nIt is not merged/);
+    expect(newsLine(ev('revert.failed', { error: 'conflicts', conflicts: ['a.txt', 'b.txt'] }))).toBe('[abcdef12] revert PR not opened: conflicts\nConflicting files (revert by hand):\n- a.txt\n- b.txt');
   });
 
   it('/status says what the Eyes stages found', () => {
@@ -1825,7 +1788,7 @@ describe('Eyes: the revert card and what happened after the merge (ADR 0015)', (
       await b.d.ctx.jobs.finishStage(s.id, status, out);
     }
     fake.say(CHAT, `/status ${job.id.slice(0, 8)}`);
-    await until(() => fake.of('sendMessage').some((m) => String(m.params.text).includes('After the merge')), 'status');
-    expect(fake.of('sendMessage').map((m) => String(m.params.text)).find((t) => t.includes('After the merge'))).toContain('After the merge: deployed ccccccc, live check passed.');
+    await until(() => fake.sent().some((m) => String(m.params.text).includes('After the merge')), 'status');
+    expect(fake.sent().map((m) => String(m.params.text)).find((t) => t.includes('After the merge'))).toContain('After the merge: deployed ccccccc, live check passed.');
   });
 });
